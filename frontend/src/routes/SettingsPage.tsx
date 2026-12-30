@@ -1,3 +1,5 @@
+import { acceptSettingsReadback, useSettingsRecovery } from './SettingsRecovery'
+import type { SettingsDraft, SettingsRecovery } from './SettingsRecovery'
 import { SettingsSecret } from './SettingsSecret'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { useIsMutating, useMutation } from '@tanstack/react-query'
@@ -215,52 +217,30 @@ const SavedNotice = ({
 }
 
 const saveKey = ['settings-save'] as const
-interface SettingsDraft {
-  base: Document
-  draft: Document
-  authority: SettingsView['authority']
-}
 
 export default function SettingsPage() {
   const { http, queryClient } = useReviewContext()
   const drafts = useContext(DraftContext)
   const hasDraft = useContext(DraftKeysContext).has('settings')
-  // The editor that started the request may have unmounted. Apply the reply
-  // to the tab's latest committed edit, never to its old render (#3018).
-  const acceptReadback = (value: SettingsView, submitted: Document) => {
-    const current = drafts?.values.get('settings') as SettingsDraft | undefined
-    const base = clone(value.document)
-    let draft = base
-    if (current?.authority === value.authority && !same(current.draft, submitted)) {
-      // Both the server's normalisation and later keystrokes descend from the
-      // submitted document. Only here does the owner's edit take precedence.
-      draft = rebaseSettings(submitted, base, { ...current.draft, revision: base.revision })[0]
-    }
-    const kept = !same(draft, base)
-    drafts?.values.set('settings', { base, draft, authority: value.authority })
-    drafts?.mark('settings', kept)
-    return kept
-  }
+  const acceptReadback = (reply: SettingsView, submitted: Document) =>
+    acceptSettingsReadback(drafts, queryClient, reply, submitted)
   const query = useQuery({
     queryKey: ['settings'] as const,
     queryFn: (queryContext) => http.getSettings(queryContext.signal, queryWorkClass(queryContext)),
     staleTime: 15_000,
     retry: false,
   })
-  const [saved, setSaved] = useState(false)
+  const [recovery, setRecovery] = useSettingsRecovery()
+  const { saved, reconciliation, generation } = recovery
+  const setSaved = (saved: boolean) => setRecovery((current) => ({ ...current, saved }))
+  const setReconciliation = (reconciliation: typeof recovery.reconciliation) =>
+    setRecovery((current) => ({ ...current, reconciliation }))
   // Held here because the editor below remounts on every save.
   const passwordForm = useOwnerPasswordForm()
   const otherBrowsers = useState<OtherBrowsersState>({ kind: 'idle' })
   const restorePoint = useState<RestorePointState>({ kind: 'idle' })
   // A key or the password replaced on this page, while it offers the restore point's delete.
   const replaced = useState<ReplacedSecret | null>(null)
-  // `stale`: the reload met a newer build, so only reloading the tab can show the settings.
-  const [reconciliation, setReconciliation] = useState<
-    'idle' | 'checking' | 'failed' | 'stale' | 'checked'
-  >('idle')
-  const [recoveryGeneration, setRecoveryGeneration] = useState(0)
-  const [savedGeneration, setSavedGeneration] = useState(0)
-  const uncertainSubmission = useRef<Document | null>(null)
   const reconciliationTarget = useRef<HTMLDivElement>(null)
   const staleReload = useRef<HTMLButtonElement>(null)
   const loadRegion = useRef<HTMLElement>(null)
@@ -268,17 +248,21 @@ export default function SettingsPage() {
   useLayoutEffect(() => {
     ;(reconciliation === 'stale' ? staleReload : reconciliationTarget).current?.focus()
   }, [reconciliation])
-  const reconcileUncertainSave = async () => {
+  const reconcileUncertainSave = async (submitted = recovery.submitted) => {
     setSaved(false)
     setReconciliation('checking')
     const result = await query.refetch()
     if (result.isSuccess) {
       // The new editor must open on the authoritative readback, even if the
       // save failed without advancing the revision.
-      if (uncertainSubmission.current) acceptReadback(result.data, uncertainSubmission.current)
-      uncertainSubmission.current = null
-      setRecoveryGeneration((value) => value + 1)
-      setReconciliation('checked')
+      if (submitted) await acceptReadback(result.data, submitted)
+      setRecovery((current) => ({
+        ...current,
+        submitted: null,
+        status: 'idle',
+        generation: current.generation + 1,
+        reconciliation: 'checked',
+      }))
     } else setReconciliation(result.error instanceof BuildMismatchError ? 'stale' : 'failed')
   }
   if (query.data === undefined) {
@@ -370,7 +354,7 @@ export default function SettingsPage() {
         </div>
       ) : null}
       <SettingsEditor
-        key={`${query.data.authority}:${String(recoveryGeneration)}:${String(savedGeneration)}`}
+        key={`${query.data.authority}:${String(generation)}`}
         view={query.data}
         passwordForm={passwordForm}
         otherBrowsers={otherBrowsers}
@@ -380,24 +364,27 @@ export default function SettingsPage() {
           reconciliation === 'checking' || reconciliation === 'failed' || reconciliation === 'stale'
         }
         reloadEnded={reconciliation === 'failed' || reconciliation === 'stale'}
-        onSaved={(value, submitted) => {
-          const kept = acceptReadback(value, submitted)
-          queryClient.setQueryData(['settings'], value)
-          queryClient.setQueryData(['appearance'], {
-            reduced_motion: value.document.reduced_motion,
-          })
-          setReconciliation('idle')
-          if (!kept) setSavedGeneration((generation) => generation + 1)
-          setSaved(!kept)
+        onSaved={async (value, submitted) => {
+          const kept = await acceptReadback(value, submitted)
+          setRecovery((current) => ({
+            ...current,
+            reconciliation: 'idle',
+            status: kept ? 'continued' : 'idle',
+            saved: !kept,
+            generation: current.generation + (kept ? 0 : 1),
+          }))
         }}
         onEdited={() => setSaved(false)}
-        onStale={() => {
+        onStale={async () => {
           setSaved(false)
-          return query.refetch()
+          const result = await query.refetch()
+          if (!result.isSuccess && result.error instanceof BuildMismatchError)
+            setRecovery((current) => ({ ...current, buildStale: true }))
+          return result
         }}
         onUncertain={(submitted) => {
-          uncertainSubmission.current = submitted
-          return reconcileUncertainSave()
+          setRecovery((current) => ({ ...current, submitted }))
+          return reconcileUncertainSave(submitted)
         }}
       />
     </>
@@ -428,7 +415,7 @@ const SettingsEditor = ({
   saveBlocked: boolean
   /** The reload after an uncertain save failed or met a newer build: nothing is still coming. */
   reloadEnded: boolean
-  onSaved: (value: SettingsView, submitted: Document) => void
+  onSaved: (value: SettingsView, submitted: Document) => Promise<void>
   onEdited: () => void
   onStale: () => Promise<unknown>
   onUncertain: (submitted: Document) => Promise<void>
@@ -456,17 +443,33 @@ const SettingsEditor = ({
     (secret) => secret.operation === 'clear' || Boolean(secret.value),
   )
   useBlocker({
-    disabled: !secretEdits || saving,
+    disabled: !secretEdits,
     shouldBlockFn: ({ next }) =>
       next.pathname !== '/settings' &&
       !window.confirm(
-        'Leave Settings and discard unsaved key changes? Other settings drafts stay in this tab.',
+        saving
+          ? 'Leave Settings while the key change is still saving? The save continues, and this tab forgets the key.'
+          : 'Leave Settings and discard unsaved key changes? Other settings drafts stay in this tab.',
       ),
   })
-  const [status, setStatus] = useState<
-    'idle' | 'failed' | 'uncertain' | 'stale' | 'unconfirmed' | 'invalid' | 'rebased' | 'continued'
-  >('idle')
-  const [conflicts, setConflicts] = useState(0)
+  const [recovery, setRecovery] = useSettingsRecovery()
+  const { status, conflicts, buildStale } = recovery
+  const [rebaseOutcome, setRebaseOutcome] = useState<Pick<
+    SettingsRecovery,
+    'status' | 'conflicts'
+  > | null>(null)
+  // Publish a local rebase only after its render commits. The shared outcome
+  // can then wake another mount without updating its parent during render.
+  useLayoutEffect(() => {
+    if (rebaseOutcome) setRecovery((current) => ({ ...current, ...rebaseOutcome }))
+  }, [rebaseOutcome, setRecovery])
+  const setStatus = (next: SetStateAction<typeof status>) =>
+    setRecovery((current) => ({
+      ...current,
+      status: typeof next === 'function' ? next(current.status) : next,
+    }))
+  const setBuildStale = (buildStale: boolean) =>
+    setRecovery((current) => ({ ...current, buildStale }))
   const [announcement, setAnnouncement] = useState('')
   const [reviewing, setReviewing] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
@@ -479,7 +482,6 @@ const SettingsEditor = ({
   const [focusTarget, setFocusTarget] = useState<string | null>(null)
   const statusTarget = useRef<HTMLParagraphElement>(null)
   // Set once a save meets a newer build: no later save can succeed in this tab.
-  const [buildStale, setBuildStale] = useState(false)
   const statusReload = useRef<HTMLButtonElement>(null)
   const routeSection = useRef<HTMLElement>(null)
   const sectionHeading = useRef<HTMLHeadingElement>(null)
@@ -508,7 +510,10 @@ const SettingsEditor = ({
     // route. Keep the live controls mounted and the caret where it was.
     setSession(readback)
     setSecrets({})
-    setStatus(same(readback.draft, readback.base) ? 'idle' : 'continued')
+    setRebaseOutcome({
+      status: same(readback.draft, readback.base) ? 'idle' : 'continued',
+      conflicts: 0,
+    })
   } else if (view.document.revision !== base.revision) {
     const [merged, count] = rebaseSettings(base, draft, view.document)
     const kept = !same(draft, base)
@@ -525,8 +530,10 @@ const SettingsEditor = ({
     )
     setSession({ base: clone(view.document), draft: merged, authority: view.authority })
     setSecrets(pending)
-    setConflicts(count)
-    setStatus(kept || Object.keys(pending).length ? 'rebased' : 'idle')
+    setRebaseOutcome({
+      conflicts: count,
+      status: kept || Object.keys(pending).length ? 'rebased' : 'idle',
+    })
   }
   const mutation = useMutation({
     mutationKey: saveKey,
@@ -535,7 +542,7 @@ const SettingsEditor = ({
     retry: false,
     onSuccess: (value, { write: sent, submitted }) => {
       if (replacesKey(sent)) setReplaced('key')
-      onSaved(value, submitted)
+      return onSaved(value, submitted)
     },
     onError: (error, { write: sent, submitted }) => {
       // A newer build refuses the save with a 409 too; it is not a conflict to rebase.
@@ -556,7 +563,12 @@ const SettingsEditor = ({
         if (replacesKey(sent)) setReplaced('key')
         return onUncertain(submitted)
       } else {
-        setStatus('failed')
+        setRecovery((current) => ({
+          ...current,
+          status: 'failed',
+          saved: false,
+          refusal: refusalCopy(error, 'Nothing was saved. Check the values and save again.'),
+        }))
         requestAnimationFrame(() => statusTarget.current?.focus())
       }
     },
@@ -659,6 +671,7 @@ const SettingsEditor = ({
       goTo(first.fieldId)
       return
     }
+    setRecovery((current) => ({ ...current, saved: false, status: 'idle', refusal: '' }))
     mutation.mutate({
       submitted: draft,
       write: {
@@ -693,7 +706,7 @@ const SettingsEditor = ({
             ? null
             : 'Checking what was saved…'
           : status === 'failed'
-            ? refusalCopy(mutation.error, 'Nothing was saved. Check the values and save again.')
+            ? recovery.refusal
             : status === 'stale'
               ? 'Settings changed elsewhere. Loading the newer values and keeping your changes.'
               : status === 'unconfirmed'
@@ -708,8 +721,12 @@ const SettingsEditor = ({
                       ? `${String(errors.length)} ${errors.length === 1 ? 'value needs' : 'values need'} fixing before saving: ${errors[0]?.message ?? ''}`
                       : null
   useEffect(() => {
-    if (status === 'rebased' || status === 'unconfirmed') statusTarget.current?.focus()
+    if (status === 'rebased' || status === 'unconfirmed' || status === 'failed')
+      statusTarget.current?.focus()
   }, [status])
+  useEffect(() => {
+    if (buildStale) statusReload.current?.focus()
+  }, [buildStale])
   const recordRow = (fieldId: string) => ({
     fieldId,
     error: fieldError(fieldId),
@@ -1374,7 +1391,8 @@ const SettingsEditor = ({
         </div>
       </div>
       <RunningBuild running={view.running} />
-      {!locked && (changed || errors.length > 0 || (status !== 'idle' && !settled) || saving) ? (
+      {!locked &&
+      (changed || buildStale || errors.length > 0 || (status !== 'idle' && !settled) || saving) ? (
         <FinishTray
           label="Unsaved settings"
           className="settings-tray"

@@ -12,6 +12,8 @@ with edits show a count, including indirect changes. Reloading, closing the
 tab or signing out ends the draft. Keys and passwords stay out of it.
 Leaving with unsaved changes to a connection or source key asks you to
 confirm that you want to discard those changes.
+Leaving during a key save asks for confirmation. The save continues, and
+its result appears when you return.
 
 The tray lists before and after values and offers Discard all and Save
 settings. A tray taller than a third of the window scrolls with the page.
@@ -19,7 +21,8 @@ Save settings checks every value and goes to the first one that needs
 fixing. An Audiobookshelf endpoint must include `http://` or `https://` and
 a host. A successful save shows “Settings saved and in use.” If another tab
 changed settings, newer values replace edits to the same fields. The tray
-counts the conflicts.
+counts the conflicts. A refused save keeps your other edits. If no answer
+comes back, load the saved settings before saving again.
 
 During a save, key controls wait for the answer. Other edits stay in your
 draft for the next save, even if you leave Settings and return meanwhile.

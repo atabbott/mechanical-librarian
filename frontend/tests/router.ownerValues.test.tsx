@@ -2473,3 +2473,268 @@ describe('an earlier answer asked again', () => {
     )
   })
 })
+
+describe('Library entry draft reconciliation', () => {
+  it.each(['replacement', 'null', 'same', 'error'] as const)(
+    'checks remembered drafts once with a %s answer outside the current filter',
+    async (answer) => {
+      const user = userEvent.setup()
+      const http: ReviewHttp = owner(() => [contextTitle])
+      http.getCaseSuccessor = vi.fn(async () => {
+        if (answer === 'error') throw new ApiError(503, 'unavailable')
+        return answer === 'replacement' ? 'case-2' : answer === 'same' ? 'case-1' : null
+      })
+      const { router } = renderRoute(
+        '/library?lens=all&preview=case-1&field=title',
+        http,
+        createLiveStream(),
+      )
+      const panel = await screen.findByRole('region', { name: 'Your value for Title' })
+      expect(http.getCaseSuccessor).not.toHaveBeenCalled()
+      await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
+      await user.type(within(panel).getByRole('textbox'), ' Local')
+      const libraryLink = () => screen.getByRole('link', { name: 'Library' })
+      expect(libraryLink()).toHaveAccessibleDescription('Unsaved draft in this tab')
+      await user.click(screen.getByRole('link', { name: 'Activity' }))
+      await screen.findByRole('heading', { name: 'Activity' })
+      http.getLibrary = vi.fn(async () => ({ ...quietLibrary, works: [], total: 0 }))
+      await act(() =>
+        router.navigate({ to: '/library', search: { lens: 'all', q: 'another book', page: 2 } }),
+      )
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+      await waitFor(() =>
+        expect(http.getCaseSuccessor).toHaveBeenCalledExactlyOnceWith(
+          'case-1',
+          expect.any(AbortSignal),
+        ),
+      )
+      if (answer === 'replacement')
+        await waitFor(() => expect(libraryLink()).not.toHaveAccessibleDescription())
+      else expect(libraryLink()).toHaveAccessibleDescription('Unsaved draft in this tab')
+      // Filter and paging changes within the same entry cannot fan out more reads.
+      await act(() => router.navigate({ to: '/library', search: { lens: 'all', page: 1 } }))
+      expect(http.getCaseSuccessor).toHaveBeenCalledTimes(1)
+      expect(http.recordDecision).not.toHaveBeenCalled()
+    },
+  )
+
+  it('moves a still-selected cached predecessor without transferring its text', async () => {
+    const user = userEvent.setup()
+    const http: ReviewHttp = owner(() => [contextTitle])
+    let successor!: (value: string | null) => void
+    http.getCaseSuccessor = vi.fn(
+      () =>
+        new Promise<string | null>((resolve) => {
+          successor = resolve
+        }),
+    )
+    http.getCaseDetail = vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({
+      ...detail,
+      id,
+      fields: [contextTitle],
+    }))
+    const { router } = renderRoute(
+      '/library?lens=all&preview=case-1&field=title',
+      http,
+      createLiveStream(),
+    )
+    const panel = await screen.findByRole('region', { name: 'Your value for Title' })
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
+    await user.type(within(panel).getByRole('textbox'), ' Local')
+    await user.click(screen.getByRole('link', { name: 'Activity' }))
+    await screen.findByRole('heading', { name: 'Activity' })
+    await act(() =>
+      router.navigate({
+        to: '/library',
+        search: { lens: 'all', preview: 'case-1', field: 'title' },
+      }),
+    )
+    await screen.findByDisplayValue('THE SILENT ORCHARD (Disc 2) Local')
+    await act(async () => successor('case-2'))
+    await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'))
+    expect(await screen.findByRole('button', { name: 'Edit current title' })).toBeVisible()
+    expect(screen.queryByDisplayValue(/ Local/u)).toBeNull()
+    expect(screen.getByRole('link', { name: 'Library' })).not.toHaveAccessibleDescription()
+    expect(http.getCaseSuccessor).toHaveBeenCalledTimes(1)
+    expect(http.recordDecision).not.toHaveBeenCalled()
+  })
+
+  it('does not pull a later selection back or erase a newer entry from a late lookup', async () => {
+    const user = userEvent.setup()
+    const http: ReviewHttp = owner(() => [contextTitle])
+    const replies: ((value: string | null) => void)[] = []
+    http.getCaseSuccessor = vi.fn(
+      () =>
+        new Promise<string | null>((resolve) => {
+          replies.push(resolve)
+        }),
+    )
+    http.getCaseDetail = vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({
+      ...detail,
+      id,
+      fields: [contextTitle],
+    }))
+    const { router } = renderRoute(
+      '/library?lens=all&preview=case-1&field=title',
+      http,
+      createLiveStream(),
+    )
+    const edit = async (text: string) => {
+      const panel = await screen.findByRole('region', { name: 'Your value for Title' })
+      const open = within(panel).queryByRole('button', { name: 'Edit current title' })
+      if (open) await user.click(open)
+      await user.type(within(panel).getByRole('textbox'), text)
+    }
+    await edit(' First')
+    await user.click(screen.getByRole('link', { name: 'Activity' }))
+    await screen.findByRole('heading', { name: 'Activity' })
+    await act(() =>
+      router.navigate({
+        to: '/library',
+        search: { lens: 'all', preview: 'case-1', field: 'title' },
+      }),
+    )
+    await waitFor(() => expect(replies).toHaveLength(1))
+    await user.click(screen.getByRole('link', { name: 'Activity' }))
+    await screen.findByRole('heading', { name: 'Activity' })
+    await act(() =>
+      router.navigate({
+        to: '/library',
+        search: { lens: 'all', preview: 'case-1', field: 'title' },
+      }),
+    )
+    await waitFor(() => expect(replies).toHaveLength(2))
+    await screen.findByDisplayValue('THE SILENT ORCHARD (Disc 2) First')
+    await edit(' Newer')
+    await act(async () => replies[0]?.('case-2'))
+    expect(router.state.location.search.preview).toBe('case-1')
+    expect(screen.getByDisplayValue('THE SILENT ORCHARD (Disc 2) First Newer')).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Library' })).toHaveAccessibleDescription(
+      'Unsaved draft in this tab',
+    )
+    // The current entry's answer cannot overwrite an edit made after its snapshot.
+    await act(async () => replies[1]?.('case-2'))
+    expect(screen.getByDisplayValue('THE SILENT ORCHARD (Disc 2) First Newer')).toBeVisible()
+    await act(() =>
+      router.navigate({
+        to: '/library',
+        search: { lens: 'all', preview: 'case-3', field: 'title' },
+      }),
+    )
+    expect(router.state.location.search.preview).toBe('case-3')
+    expect(http.getCaseSuccessor).toHaveBeenCalledTimes(2)
+    expect(http.recordDecision).not.toHaveBeenCalled()
+  })
+})
+
+it('keeps a field added after the entry check started and checks both fields only once next entry', async () => {
+  const user = userEvent.setup()
+  const subtitle: Field = {
+    ...contextTitle,
+    destination: 'subtitle',
+    currentValue: 'A subtitle',
+    currentRaw: 'A subtitle',
+    ownerControl: control({
+      current: 'A subtitle',
+      entry: { maxCharacters: 512, suggestions: [] },
+    }),
+  }
+  const http: ReviewHttp = owner(() => [contextTitle, subtitle])
+  const replies: ((value: string | null) => void)[] = []
+  http.getCaseSuccessor = vi.fn(
+    () =>
+      new Promise<string | null>((resolve) => {
+        replies.push(resolve)
+      }),
+  )
+  const { router } = renderRoute(
+    '/library?lens=all&preview=case-1&field=title',
+    http,
+    createLiveStream(),
+  )
+  const title = await screen.findByRole('region', { name: 'Your value for Title' })
+  await user.click(within(title).getByRole('button', { name: 'Edit current title' }))
+  await user.type(within(title).getByRole('textbox'), ' Local')
+  await user.click(screen.getByRole('link', { name: 'Activity' }))
+  await screen.findByRole('heading', { name: 'Activity' })
+  await act(() =>
+    router.navigate({
+      to: '/library',
+      search: { lens: 'all', preview: 'case-1', field: 'subtitle' },
+    }),
+  )
+  await waitFor(() => expect(replies).toHaveLength(1))
+  const panel = await screen.findByRole('region', { name: 'Your value for Subtitle' })
+  await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+  await user.type(within(panel).getByRole('textbox'), 'New subtitle')
+  await act(async () => replies[0]?.('case-2'))
+  expect(screen.getByDisplayValue('New subtitle')).toBeVisible()
+  expect(router.state.location.search.preview).toBe('case-1')
+  expect(screen.getByRole('link', { name: 'Library' })).toHaveAccessibleDescription(
+    'Unsaved draft in this tab',
+  )
+  await user.click(screen.getByRole('link', { name: 'Activity' }))
+  await screen.findByRole('heading', { name: 'Activity' })
+  await act(() => router.navigate({ to: '/library', search: { lens: 'all' } }))
+  await waitFor(() => expect(replies).toHaveLength(2))
+  // A later work selection must stay selected when the old case's answer arrives.
+  await act(() => router.navigate({ to: '/library', search: { lens: 'all', preview: 'case-3' } }))
+  await act(async () => replies[1]?.('case-2'))
+  expect(router.state.location.search.preview).toBe('case-3')
+  await waitFor(() =>
+    expect(screen.getByRole('link', { name: 'Library' })).not.toHaveAccessibleDescription(),
+  )
+  expect(http.getCaseSuccessor).toHaveBeenCalledTimes(2)
+  expect(http.recordDecision).not.toHaveBeenCalled()
+})
+
+it('bounds entry requests to one at a time and one per distinct drafted case', async () => {
+  const user = userEvent.setup()
+  const http: ReviewHttp = {
+    ...owner(() => [contextTitle]),
+    getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({
+      ...detail,
+      id,
+      fields: [contextTitle],
+    })),
+  }
+  const replies: ((value: string | null) => void)[] = []
+  http.getCaseSuccessor = vi.fn(
+    () =>
+      new Promise<string | null>((resolve) => {
+        replies.push(resolve)
+      }),
+  )
+  const { router } = renderRoute(
+    '/library?lens=all&preview=case-1&field=title',
+    http,
+    createLiveStream(),
+  )
+  for (const id of ['case-1', 'case-3']) {
+    await act(() =>
+      router.navigate({ to: '/library', search: { lens: 'all', preview: id, field: 'title' } }),
+    )
+    const panel = await screen.findByRole('region', { name: 'Your value for Title' })
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
+    await user.type(within(panel).getByRole('textbox'), ' Local')
+  }
+  expect(http.getCaseSuccessor).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('link', { name: 'Activity' }))
+  await screen.findByRole('heading', { name: 'Activity' })
+  await act(() => router.navigate({ to: '/library', search: { lens: 'all' } }))
+  await waitFor(() => expect(replies).toHaveLength(1))
+  expect(http.getCaseSuccessor).toHaveBeenCalledExactlyOnceWith('case-1', expect.any(AbortSignal))
+  await act(async () => replies[0]?.(null))
+  await waitFor(() => expect(replies).toHaveLength(2))
+  expect(http.getCaseSuccessor).toHaveBeenNthCalledWith(2, 'case-3', expect.any(AbortSignal))
+  await act(async () => replies[1]?.('case-4'))
+  expect(screen.getByRole('link', { name: 'Library' })).toHaveAccessibleDescription(
+    'Unsaved draft in this tab',
+  )
+  await act(() =>
+    router.navigate({ to: '/library', search: { lens: 'all', preview: 'case-1', field: 'title' } }),
+  )
+  expect(await screen.findByDisplayValue('THE SILENT ORCHARD (Disc 2) Local')).toBeVisible()
+  expect(http.getCaseSuccessor).toHaveBeenCalledTimes(2)
+  expect(http.recordDecision).not.toHaveBeenCalled()
+})

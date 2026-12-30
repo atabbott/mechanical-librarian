@@ -1,7 +1,15 @@
-import { createContext, useContext, useLayoutEffect, useState } from 'react'
+import type { ReviewHttp } from './api/http'
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useState,
+} from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 
-type DraftKey = 'policy' | 'settings' | `field:${string}`
+type DraftKey = 'policy' | 'settings' | 'settings-recovery' | `field:${string}`
 type DraftKeys = ReadonlySet<DraftKey>
 
 // Owned by the signed-in shell. No draft goes to storage, the URL or another
@@ -10,6 +18,16 @@ export function useDraftStore() {
   const [keys, setKeys] = useState<DraftKeys>(() => new Set())
   const [store] = useState(() => ({
     values: new Map<DraftKey, unknown>(),
+    listeners: new Set<() => void>(),
+    subscribe(listener: () => void) {
+      this.listeners.add(listener)
+      return () => {
+        this.listeners.delete(listener)
+      }
+    },
+    notify() {
+      for (const listener of this.listeners) listener()
+    },
     // A decision can finish while the editor is off screen. A superseded
     // case can no longer be reached, even through the work list.
     forgetFieldDrafts(caseId: string, destination?: string) {
@@ -65,4 +83,44 @@ export function useSessionDraft<T>(
 export function useDraftIndicator(key: DraftKey, dirty: boolean) {
   const store = useContext(DraftContext)
   useLayoutEffect(() => store?.mark(key, dirty), [store, key, dirty])
+}
+
+// Once per entry, include drafts outside the visible page or filter. Snapshot
+// contents and entry lifetime keep old reads from erasing newer work.
+export function useDraftSuccessors(
+  http: ReviewHttp,
+  onSuccessor: (predecessor: string, successor: string) => void,
+) {
+  const drafts = useContext(DraftContext)
+  const confirmed = useEffectEvent(onSuccessor)
+  useEffect(() => {
+    if (!drafts) return
+    const entry = new AbortController()
+    const entries = new Map(
+      [...drafts.values]
+        .filter(([key]) => key.startsWith('field:'))
+        .map(([key, value]) => [key, JSON.stringify(value)]),
+    )
+    const cases = new Set([...entries.keys()].map((key) => key.slice(6, key.lastIndexOf(':'))))
+    void (async () => {
+      // Bound concurrency independently of the number of remembered works.
+      for (const caseId of cases) {
+        const successor = await http.getCaseSuccessor(caseId, entry.signal).catch(() => null)
+        if (entry.signal.aborted) return
+        if (successor === null || successor === caseId) continue
+        const prefix = `field:${caseId}:`
+        const live = [...drafts.values].filter(([key]) => key.startsWith(prefix))
+        const captured = [...entries.keys()].filter((key) => key.startsWith(prefix))
+        const unchanged =
+          live.length === captured.length &&
+          live.every(([key, value]) => entries.get(key) === JSON.stringify(value))
+        if (!unchanged) continue
+        drafts.forgetFieldDrafts(caseId)
+        confirmed(caseId, successor)
+      }
+    })()
+    return () => {
+      entry.abort()
+    }
+  }, [drafts, http])
 }

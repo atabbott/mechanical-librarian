@@ -84,7 +84,7 @@ import { useCaseSuccessor } from '../caseSuccessor'
 import { useLibrarySearchNavigation } from '../librarySearchNavigation'
 import { ContextualFields } from './ContextualFields'
 import { FieldFilmstrip } from './FieldFilmstrip'
-import { DraftContext } from '../sessionDraft'
+import { DraftContext, useDraftSuccessors } from '../sessionDraft'
 import { SelectedWorkHeader } from './SelectedWorkHeader'
 const noWorks: readonly LibraryWorkView[] = []
 // A pointer crossing several rows warms only the one it rests on.
@@ -412,6 +412,15 @@ export default function LibraryPage({
     ownerField,
     noticeMovedOwner,
     followed: linkPending !== null,
+  })
+  useDraftSuccessors(http, (predecessor, successor) => {
+    if (router.latestLocation.pathname !== '/library' || search.preview !== predecessor) return
+    setReconciledSuccessorIdentity(successor)
+    void navigate({
+      replace: true,
+      search: (current) =>
+        current.preview === predecessor ? { ...current, preview: successor } : current,
+    })
   })
   const completionIdentity = complete?.id === selectedReviewCaseId ? complete.identity : undefined
   const [pendingIdentity, setPendingIdentity] = useState<{

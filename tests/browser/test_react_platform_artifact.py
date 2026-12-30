@@ -5208,7 +5208,7 @@ def test_compact_and_enlarged_masthead_never_covers_content() -> None:
                     # The heading is there before the page's reads land, and
                     # until then it may hold nothing to tab to.
                     page.locator(
-                        "main :is(a[href], button:enabled, input:enabled)"
+                        "main :is(a[href], button:enabled, input:enabled):visible"
                     ).first.wait_for()
                     page.evaluate(_TWO_FRAMES)
                     cover = page.evaluate(_MASTHEAD_COVER)

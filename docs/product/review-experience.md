@@ -351,7 +351,9 @@ Leave a field, work or page and the unfinished edit stays in this tab. A dot
 marks Library and the field, and the work lists the draft. Reopen the work
 or choose Resume title draft from another field. Discard draft drops the edit.
 A new offer or decision for the field supersedes
-the old draft. Only recording your choice makes a decision.
+the old draft. When you return to Library, a confirmed replacement removes
+the old work’s drafts. A failed check keeps them. Only recording your choice
+makes a decision.
 
 Settings and Policy also keep drafts while you browse. Reloading the page,
 closing the tab or signing out ends these drafts. Keys and passwords stay

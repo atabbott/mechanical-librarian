@@ -5218,3 +5218,376 @@ describe('the libraries a metadata source is used for (#1495)', () => {
     expect(window.document.querySelector('.settings-sheet input')).toBeNull()
   })
 })
+
+function submittedSettings(http: ReviewHttp, index = 0) {
+  const write = vi.mocked(http.writeSettings).mock.calls[index]?.[0]
+  if (!write) throw new Error('Expected a Settings write')
+  return write
+}
+
+describe('Settings save recovery across routes', () => {
+  it.each([
+    ['422 away', () => new ApiError(422, 'invalid_settings'), /Nothing was saved/u, false],
+    ['CSRF away', () => new CsrfRenewedError(), /Your session was refreshed/u, false],
+    ['422 returned', () => new ApiError(422, 'invalid_settings'), /Nothing was saved/u, true],
+    ['CSRF returned', () => new CsrfRenewedError(), /Your session was refreshed/u, true],
+  ] as const)(
+    'keeps a sanitized %s refusal after leaving and returning',
+    async (_name, error, copy, returned) => {
+      const user = userEvent.setup()
+      const http = createHttp()
+      http.getSettings = vi.fn(async () => view())
+      let refuse!: (reason: unknown) => void
+      http.writeSettings = vi.fn(
+        () =>
+          new Promise<SettingsView>((_resolve, reject) => {
+            refuse = reject
+          }),
+      )
+      const prompt = vi.spyOn(window, 'confirm')
+      const { queryClient } = renderRoute('/settings', http)
+      await user.type(
+        await screen.findByRole('textbox', { name: 'Browser address' }),
+        'https://example.invalid',
+      )
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+      if (returned) {
+        await user.click(screen.getByRole('link', { name: 'Settings' }))
+        await screen.findByRole('heading', { name: 'Settings', level: 1 })
+      }
+      await act(async () => refuse(error()))
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+      if (!returned) await user.click(screen.getByRole('link', { name: 'Settings' }))
+      expect(await screen.findByRole('textbox', { name: 'Browser address' })).toHaveValue(
+        'https://example.invalid',
+      )
+      const notice = await screen.findByText(copy)
+      expect(notice).toHaveAttribute('role', 'alert')
+      await waitFor(() => expect(notice).toHaveFocus())
+      expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled()
+      expect(screen.queryByText('Settings saved and in use.')).toBeNull()
+      expect(http.writeSettings).toHaveBeenCalledOnce()
+      expect(prompt).not.toHaveBeenCalled()
+      prompt.mockRestore()
+    },
+  )
+
+  it.each([
+    ['connection', 'refusal'],
+    ['provider', 'refusal'],
+    ['connection', 'success'],
+    ['provider', 'success'],
+  ] as const)(
+    'guards a pending %s key save on cancel and confirm with %s',
+    async (kind, outcome) => {
+      const user = userEvent.setup()
+      const http = createHttp()
+      http.getSettings = vi.fn(async () => view())
+      let refuse!: (reason: unknown) => void
+      let resolve!: (value: SettingsView) => void
+      http.writeSettings = vi.fn(
+        () =>
+          new Promise<SettingsView>((done, reject) => {
+            resolve = done
+            refuse = reject
+          }),
+      )
+      const prompt = vi
+        .spyOn(window, 'confirm')
+        .mockReturnValueOnce(false)
+        .mockReturnValueOnce(true)
+      const { queryClient } = renderRoute(
+        kind === 'provider' ? '/settings?group=providers' : '/settings',
+        http,
+      )
+      const label = kind === 'provider' ? 'Hardcover API key' : 'Audiobookshelf access key'
+      await user.click(await screen.findByRole('button', { name: `Replace ${label}` }))
+      await user.type(screen.getByLabelText(`Replacement ${label}`), 'synthetic-key')
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      expect(prompt).toHaveBeenLastCalledWith(
+        'Leave Settings while the key change is still saving? The save continues, and this tab forgets the key.',
+      )
+      expect(screen.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible()
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+      expect(queryClient.isMutating()).toBe(1)
+      await act(async () =>
+        outcome === 'refusal'
+          ? refuse(new ApiError(422, 'invalid_settings'))
+          : resolve({
+              ...view(),
+              document: savedDocument(submittedSettings(http).document),
+            }),
+      )
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+      await user.click(screen.getByRole('link', { name: 'Settings' }))
+      expect(
+        await screen.findByText(
+          outcome === 'refusal' ? /Nothing was saved/u : 'Settings saved and in use.',
+        ),
+      ).toBeVisible()
+      expect(screen.queryByDisplayValue('synthetic-key')).toBeNull()
+      expect(http.writeSettings).toHaveBeenCalledOnce()
+      prompt.mockRestore()
+    },
+  )
+
+  it.each(['away', 'returned'] as const)(
+    'retains failed uncertain recovery when %s at settlement',
+    async (where) => {
+      const user = userEvent.setup()
+      const http = createHttp()
+      http.getSettings = vi.fn(async () => view())
+      let refuse!: (reason: unknown) => void
+      http.writeSettings = vi.fn(
+        () =>
+          new Promise<SettingsView>((_resolve, reject) => {
+            refuse = reject
+          }),
+      )
+      const { queryClient } = renderRoute('/settings', http)
+      await user.type(
+        await screen.findByRole('textbox', { name: 'Browser address' }),
+        'https://submitted.invalid',
+      )
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+      if (where === 'returned') {
+        await user.click(screen.getByRole('link', { name: 'Settings' }))
+        await screen.findByRole('heading', { name: 'Settings', level: 1 })
+      }
+      http.getSettings = vi.fn().mockRejectedValue(new ApiError(503, 'settings_unavailable'))
+      await act(async () => refuse(new AmbiguousMutationError()))
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+      if (where === 'away') await user.click(screen.getByRole('link', { name: 'Settings' }))
+      const failure = await screen.findByText(
+        /No answer came back, and the saved settings could not be loaded/u,
+      )
+      await waitFor(() => expect(failure.closest('[role="alert"]')).toHaveFocus())
+      expect(screen.getByRole('textbox', { name: 'Browser address' })).toHaveValue(
+        'https://submitted.invalid',
+      )
+      expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Load saved settings' })).toBeVisible()
+      http.getSettings = vi.fn(async () => view())
+      await user.click(screen.getByRole('button', { name: 'Load saved settings' }))
+      expect(await screen.findByText(/Saved settings loaded/u)).toBeVisible()
+      expect(screen.getByRole('textbox', { name: 'Browser address' })).toHaveValue('')
+      expect(http.writeSettings).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('cancels the exact older Library read before installing an acknowledgement', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    let done!: (value: SettingsView) => void
+    let earlier!: (value: SettingsView) => void
+    let signal: AbortSignal | undefined
+    http.getSettings = vi
+      .fn()
+      .mockResolvedValueOnce(view())
+      .mockImplementationOnce((s: AbortSignal) => {
+        signal = s
+        return new Promise<SettingsView>((resolve) => {
+          earlier = resolve
+        })
+      })
+      .mockResolvedValue(view())
+    http.writeSettings = vi.fn(
+      () =>
+        new Promise<SettingsView>((resolve) => {
+          done = resolve
+        }),
+    )
+    const { queryClient } = renderRoute('/settings', http)
+    await user.type(
+      await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' }),
+      '/edited',
+    )
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    await user.click(screen.getByRole('link', { name: 'Library' }))
+    await waitFor(() => expect(http.getSettings).toHaveBeenCalledTimes(2))
+    const sent = submittedSettings(http)
+    await act(async () => done({ ...view(), document: savedDocument(sent.document) }))
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+    expect(signal?.aborted).toBe(true)
+    await act(async () => earlier(view()))
+    expect(queryClient.getQueryData<SettingsView>(['settings'])?.document.revision).toBe(4)
+    await user.click(screen.getByRole('link', { name: 'Settings' }))
+    const endpoint = await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })
+    expect(endpoint).toHaveValue('https://library.invalid/edited')
+    await user.type(endpoint, '/later')
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    expect(submittedSettings(http, 1).expected_revision).toBe(4)
+    await act(async () =>
+      done({
+        ...view(),
+        document: savedDocument(submittedSettings(http, 1).document),
+      }),
+    )
+  })
+})
+
+describe('Settings settlement ordering', () => {
+  it.each([
+    ['conflict', false],
+    ['conflict', true],
+    ['uncertain', false],
+    ['uncertain', true],
+    ['build', false],
+    ['build', true],
+    ['read-build', false],
+    ['read-build', true],
+  ] as const)(
+    'keeps the %s outcome across remount (returned first: %s)',
+    async (outcome, returned) => {
+      const user = userEvent.setup()
+      const http = createHttp()
+      http.getSettings = vi.fn(async () => view())
+      let reject!: (reason: unknown) => void
+      http.writeSettings = vi.fn(
+        () =>
+          new Promise<SettingsView>((_resolve, fail) => {
+            reject = fail
+          }),
+      )
+      const { queryClient } = renderRoute('/settings', http)
+      const endpoint = await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })
+      await user.type(endpoint, '/submitted')
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+      if (returned) {
+        await user.click(screen.getByRole('link', { name: 'Settings' }))
+        await user.type(
+          await screen.findByRole('textbox', { name: 'Browser address' }),
+          'https://later.invalid',
+        )
+      }
+      const newer: SettingsView = {
+        ...view(),
+        document: { ...document, revision: 4, reduced_motion: 'always_reduced' },
+      }
+      http.getSettings =
+        outcome === 'read-build'
+          ? vi.fn().mockRejectedValue(new BuildMismatchError())
+          : vi.fn(async () => newer)
+      const error =
+        outcome === 'build'
+          ? new BuildMismatchError()
+          : outcome === 'conflict'
+            ? new ApiError(409, 'settings_revision_stale')
+            : new ApiError(0, 'unavailable')
+      await act(async () => reject(error))
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+      if (!returned) await user.click(screen.getByRole('link', { name: 'Settings' }))
+      if (outcome === 'build' || outcome === 'read-build') {
+        const reload = await screen.findByRole('button', { name: 'Reload' })
+        await waitFor(() => expect(reload).toHaveFocus())
+        expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled()
+        expect(screen.queryByRole('button', { name: 'Load saved settings' })).toBeNull()
+        expect(screen.queryByText(/Settings changed elsewhere/u)).toBeNull()
+      } else if (outcome === 'conflict') {
+        const notice = await screen.findByText(
+          /Settings changed elsewhere. Your changes were kept/u,
+        )
+        await waitFor(() => expect(notice).toHaveFocus())
+        expect(screen.getByRole('textbox', { name: 'Audiobookshelf endpoint' })).toHaveValue(
+          'https://library.invalid/submitted',
+        )
+        expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled()
+        expect(queryClient.getQueryData<SettingsView>(['settings'])?.document.revision).toBe(4)
+      } else {
+        expect(await screen.findByText(/Saved settings loaded/u)).toBeVisible()
+        expect(screen.getByRole('textbox', { name: 'Audiobookshelf endpoint' })).toHaveValue(
+          'https://library.invalid',
+        )
+      }
+      if (returned)
+        expect(screen.getByRole('textbox', { name: 'Browser address' })).toHaveValue(
+          'https://later.invalid',
+        )
+      expect(screen.queryByText('Settings saved and in use.')).toBeNull()
+      expect(http.writeSettings).toHaveBeenCalledOnce()
+    },
+  )
+
+  it.each(['store', 'file'] as const)(
+    'orders acknowledgements only within %s authority',
+    async (authority) => {
+      const user = userEvent.setup()
+      const http = createHttp()
+      let earlier!: (value: SettingsView) => void
+      http.getSettings = vi
+        .fn()
+        .mockResolvedValueOnce(view())
+        .mockImplementationOnce(
+          () =>
+            new Promise<SettingsView>((done) => {
+              earlier = done
+            }),
+        )
+        .mockResolvedValue(view())
+      let resolve!: (value: SettingsView) => void
+      http.writeSettings = vi.fn(
+        () =>
+          new Promise<SettingsView>((done) => {
+            resolve = done
+          }),
+      )
+      const { queryClient } = renderRoute('/settings', http)
+      await user.type(
+        await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' }),
+        '/submitted',
+      )
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+      await waitFor(() => expect(http.getSettings).toHaveBeenCalledTimes(2))
+      const newer: SettingsView = {
+        ...view(),
+        document: { ...document, revision: 5, reduced_motion: 'always_reduced' },
+      }
+      act(() => {
+        queryClient.setQueryData(['settings'], newer)
+      })
+      const sent = submittedSettings(http)
+      const reply: SettingsView =
+        authority === 'store'
+          ? { ...view(), document: savedDocument(sent.document) }
+          : { ...view('file'), document: { ...document, revision: 1 } }
+      await act(async () => resolve(reply))
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+      await act(async () => earlier(view()))
+      expect(queryClient.getQueryData<SettingsView>(['settings'])).toEqual(
+        authority === 'store' ? newer : reply,
+      )
+      expect(queryClient.getQueryData(['appearance'])).toEqual({
+        reduced_motion: authority === 'store' ? 'always_reduced' : 'follow_system',
+      })
+      await user.click(screen.getByRole('link', { name: 'Settings' }))
+      if (authority === 'file') {
+        expect(await screen.findByText('Set in /data/config.json')).toBeVisible()
+        expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull()
+        expect(screen.getByRole('link', { name: 'Settings' })).not.toHaveAccessibleDescription()
+      } else {
+        await user.type(
+          await screen.findByRole('textbox', { name: 'Browser address' }),
+          'https://later.invalid',
+        )
+        await user.click(screen.getByRole('button', { name: 'Save settings' }))
+        expect(submittedSettings(http, 1).expected_revision).toBe(5)
+        await act(async () =>
+          resolve({
+            ...newer,
+            document: savedDocument(submittedSettings(http, 1).document),
+          }),
+        )
+      }
+    },
+  )
+})
