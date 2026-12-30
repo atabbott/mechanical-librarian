@@ -38,6 +38,7 @@ from tests.support.correctness_stores import (
     title_report,
 )
 from tests.support.level_answers import _refused, _report, _synopsis
+from tests.support.proposal_evidence import isbn10_report
 
 ROOT = Path(__file__).resolve().parents[2]
 _RULE = "        2 if provider_consensus_title and not field_support else 1\n"
@@ -246,6 +247,8 @@ def test_covers_are_decided_again_from_their_stored_comparison(
     # A cover is never counted as a field, asking or not.
     assert document["total"]["changed_fields"] == 0
     assert "cover" not in document["total"]["attention"]["after"]["by_field"]
+    # The current cover is there and unreadable, so nothing fills unasked.
+    assert document["total"]["covers"]["after"]["automatic"] == 0
 
     def failing(*_arguments: Any, **_options: Any) -> Any:
         raise ValueError("a surprising comparison")
@@ -335,6 +338,42 @@ def test_a_field_the_book_matching_level_fills_is_replayed(tmp_path: Path) -> No
     assert emission["not_replayed"] == {}
     (work,) = emission["works"].values()
     assert work["fields"]["description"]["state"] == "fills"
+
+
+def test_a_chosen_option_decides_the_copy_without_changing_it(tmp_path: Path) -> None:
+    """An option the owner has not picked can be tried over their library
+    (#2992): Prefer ISBN-13 writes an ISBN-10 their own option keeps."""
+    database = tmp_path / "copy" / "application.sqlite3"
+    database.parent.mkdir(mode=0o700)
+    plain_store(database, [isbn10_report()])
+    given = database.read_bytes()
+
+    def isbn(options: dict[str, str]) -> dict[str, Any]:
+        scratch = tmp_path / f"options-{len(options)}"
+        scratch.mkdir(mode=0o700)
+        (work,) = replay.emit(database, scratch, options)["works"].values()
+        return dict(work["fields"]["isbn"])
+
+    assert isbn({})["state"] in {"keeps", "none"}
+    chosen = isbn({"isbn_form": "prefer_isbn13"})
+    assert chosen["state"] == "replaces"
+    assert "9780306406157" in json.dumps(chosen["value"])
+    assert database.read_bytes() == given
+
+
+@pytest.mark.parametrize("option", ["isbn_form", "isbn_form=longest", "shelf=top"])
+def test_an_option_no_build_has_is_refused(
+    tmp_path: Path, store: Path, option: str
+) -> None:
+    errors = io.StringIO()
+    code = replay.main(
+        ["emit", "--database", str(store), "--output", str(tmp_path / "out.json")]
+        + ["--option", option],
+        stderr=errors,
+    )
+    assert code == 2
+    assert "an option is not" in errors.getvalue()
+    assert not (tmp_path / "out.json").exists()
 
 
 def test_reports_of_another_schema_are_counted_and_never_upgraded(

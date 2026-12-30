@@ -167,6 +167,42 @@ describe('owner-entered values', () => {
     expect(screen.queryByRole('button', { name: 'Enter a value' })).toBeNull()
   })
 
+  it('asks again over the current value where an answer was lost and nothing is offered (#3013)', async () => {
+    const user = userEvent.setup()
+    const lost: Field = {
+      ...contextTitle,
+      classification: 'needs_attention',
+      classificationCause: 'asked_again',
+      classificationReason: 'This field needs your choice.',
+      needsAttention: true,
+      navigationRole: 'decide',
+      pinControl: { pin: 'available', unpin: false },
+      askedAgain: {
+        reason: 'target_changed',
+        earlier: {
+          outcome: 'owner_entered',
+          value: { kind: 'text', value: 'The Silent Orchard' },
+          occurred_at: 1_785_000_000,
+        },
+      },
+    }
+    const http = owner(() => [lost])
+    const panel = await open(http)
+    // Said once, in the header, over the value it is asked about.
+    expect(
+      screen.getAllByText(/Audiobookshelf shows a different value from when you entered/u),
+    ).toHaveLength(1)
+    expect(screen.queryByText('This field needs your choice.')).toBeNull()
+    expect(screen.queryByText('You decided this field. You can change it here.')).toBeNull()
+    const current = screen.getByRole('region', { name: 'Title current value' })
+    expect(current).toHaveTextContent('THE SILENT ORCHARD (Disc 2)')
+    expect(screen.queryByRole('radiogroup')).toBeNull()
+    // Two ways to answer it: a typed value, or a pin on the current one.
+    expect(within(panel).getByRole('button', { name: 'Enter a value' })).toBeVisible()
+    await user.click(within(current).getByRole('button', { name: 'Pin this value' }))
+    await waitFor(() => expect(sent(http).map(({ outcome }) => outcome)).toEqual(['pin']))
+  })
+
   it('V2 records once while busy and says a refusal beside the input', async () => {
     const user = userEvent.setup()
     let release: (() => void) | undefined
@@ -2326,7 +2362,11 @@ describe('an earlier answer asked again', () => {
     expect(subtitle).not.toHaveTextContent('Kept from your choice')
   })
 
-  it('reads a carried history event off the wire as an owner row with its kept-from line', async () => {
+  it.each([
+    ['with its kept-from line', {}, ', because the same choices were offered.'],
+    // Nothing was offered there, so no line says it was (#3013).
+    ['kept where nothing was offered', { kept_unoffered: true }, '.'],
+  ])('reads a carried history event off the wire as an owner row %s', async (_, unoffered, why) => {
     // The wire's own `human_decision_carried` event, through the client's
     // decoder and mapper, is the row History words (#2039).
     const document = caseHistory({
@@ -2335,6 +2375,7 @@ describe('an earlier answer asked again', () => {
           application: 'settled',
           kind: 'human_decision_carried',
           kept_from: at,
+          ...unoffered,
           occurred_at: at + 86_400,
           outcome: 'keep_current',
           previous_value: { kind: 'text', value: 'Kept title' },
@@ -2350,8 +2391,8 @@ describe('an earlier answer asked again', () => {
     renderRoute('/review/case-1?field=title&subview=history', { ...createHttp(), getHistory })
     const title = (await screen.findByRole('heading', { name: 'Title' })).closest('article')
     expect(title).toHaveTextContent('You kept the current value.')
-    expect(title).toHaveTextContent(
-      `Kept from your choice on ${formatDate(at, new Date())}, because the same choices were offered.`,
+    expect(title?.querySelector('.diagnostic-note')?.textContent).toBe(
+      `Kept from your choice on ${formatDate(at, new Date())}${why}`,
     )
   })
 })

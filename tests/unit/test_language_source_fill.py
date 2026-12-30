@@ -52,6 +52,14 @@ _NO_LANGUAGE = (
 _NOT_ENOUGH = "Not enough sources agree to choose a value for you."
 
 
+def _language(report):
+    return next(
+        value
+        for value in evaluate_report(report).results
+        if value.destination is TargetDestination.LANGUAGE
+    )
+
+
 def _decided(report):
     """The language proposal, its candidates and the automatic decision."""
     proposal = evaluate_report(report)
@@ -410,26 +418,79 @@ def test_a_file_language_that_cannot_be_read_stops_the_replacement(state) -> Non
     assert decision.recommendation == "manual"
 
 
-def test_an_audiobook_language_is_never_replaced_on_sources(tmp_path) -> None:
-    report = recording_language_report("english", "nl")
+# Two sources confirmed for the recording; Audnexus repeats Audible (#2992).
+_RECORDING_WITNESSES = ("audible_catalog", "audiosilo")
+
+
+def test_an_audiobook_language_two_recording_sources_contradict_is_replaced(
+    tmp_path,
+) -> None:
+    report = recording_language_report("german", "nl", authorities=_RECORDING_WITNESSES)
+    field, decisions, outcome = _field(tmp_path, report)
+
+    assert (outcome.disposition, outcome.policy_option) == (
+        "candidate",
+        "display_name:audiobook_language_replace",
+    )
+    assert field["automatic_decision"]["selected_value"]["value"] == "German"
+    assert len(decisions) == 1
+
+
+@pytest.mark.parametrize(
+    "authorities",
+    (("audible_catalog",), ("audible_catalog", "audnexus")),
+    ids=("one_source", "audible_and_audnexus"),
+)
+def test_an_audiobook_language_one_witness_states_is_never_replaced(
+    tmp_path, authorities
+) -> None:
+    report = recording_language_report("german", "nl", authorities=authorities)
     field, decisions, _ = _field(tmp_path, report)
 
     assert field["notices"] == ["field_policy_conflict"]
     assert decisions == []
 
 
+@pytest.mark.parametrize(
+    ("current", "language"),
+    (("nb", "norwegian"), ("de", "english")),
+    ids=("related_language", "file_names_a_third"),
+)
+def test_an_audiobook_language_is_kept_where_an_ebooks_would_be(
+    current, language
+) -> None:
+    """The related-language and third-language refusals are the ebook's own."""
+    report = recording_language_report(
+        language,
+        current,
+        authorities=_RECORDING_WITNESSES,
+        local=("fr",) if current == "de" else (),
+    )
+    assert _language(report).selected_alternative_id is None
+
+
+def test_an_audiobook_language_needs_sources_confirmed_for_the_recording() -> None:
+    report = recording_language_report("german", "nl", authorities=_RECORDING_WITNESSES)
+    # A runtime far from the recording's confirms neither record (ADR-0061).
+    unconfirmed = recording_language_report(
+        "german", "nl", authorities=_RECORDING_WITNESSES, duration="12000.000"
+    )
+    assert _language(unconfirmed).selected_alternative_id is None
+    assert _language(report).reasons == ("language_sources_contradict_current",)
+
+
 @pytest.mark.parametrize("current", ("en-GB", "EN-GB"))
-def test_an_audiobook_regional_tag_still_asks(tmp_path, current) -> None:
+def test_an_audiobook_regional_tag_is_written_by_name(tmp_path, current) -> None:
+    """Respelled as an ebook's is (#2992)."""
     report = recording_language_report("english", current)
     field, decisions, outcome = _field(tmp_path, report)
 
-    assert field["notices"] == ["language_display_name"]
     assert (outcome.disposition, outcome.policy_option) == (
-        "manual",
+        "candidate",
         "display_name:audiobook_language_replace",
     )
-    assert field["automatic_decision"] is None
-    assert decisions == []
+    assert field["automatic_decision"]["selected_value"]["value"] == "English"
+    assert len(decisions) == 1
 
 
 @pytest.mark.parametrize("current", (None, "und", "UND"))
@@ -451,8 +512,11 @@ def test_a_library_language_list_keeps_its_accepted_form(value) -> None:
     assert library_languages_valid((value,)) is False
 
 
-def test_an_audiobooks_language_is_never_replaced_by_its_sources(monkeypatch) -> None:
-    """The same agreeing records settle an ebook and never an audiobook."""
+def test_an_audiobooks_language_is_replaced_only_on_its_recordings_sources(
+    monkeypatch,
+) -> None:
+    """The ebook's agreeing records name no recording, so they settle an ebook
+    and never an audiobook; two records of the recording do (#2992)."""
     rule: Callable[..., Any] = proposal_set._language_sources_contradict
     asked: list[tuple[Any, ...]] = []
 
@@ -479,3 +543,54 @@ def test_an_audiobooks_language_is_never_replaced_by_its_sources(monkeypatch) ->
 
     assert rule(*evidence, ebook) is not None
     assert rule(*evidence, audiobook) is None
+    asked.clear()
+    recording = recording_language_report(
+        "german", "nl", authorities=_RECORDING_WITNESSES
+    )
+    evaluate_report(recording)
+    (arguments,) = (
+        arguments for arguments in asked if arguments[0] is TargetDestination.LANGUAGE
+    )
+    assert rule(*arguments) is not None
+
+
+def test_an_owners_answer_on_an_audiobook_language_is_never_written_over(
+    tmp_path,
+) -> None:
+    """A language two recording sources now replace never replaces the one
+    the owner kept (#2992)."""
+    from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
+    from tests.support.owner_values import OwnerStore
+
+    report = recording_language_report("german", "nl", authorities=_RECORDING_WITNESSES)
+    builtin = MetadataPolicyProfile.builtin()
+    profile = MetadataPolicyProfile.create(
+        "Languages",
+        dict(builtin.options),
+        {**dict(builtin.destinations), "language_rendering": "automatic"},
+    )
+    store = OwnerStore(tmp_path, None)
+
+    def about_to_write() -> set[str]:
+        return {
+            str(document["destination"])
+            for document in map(
+                json.loads,
+                store.repository.pending_field_effect_case_decision_documents(
+                    store.case.review_case_id
+                ),
+            )
+            if str(document.get("schema_version", "")).startswith("automatic")
+            and document["outcome"] == "candidate"
+        }
+
+    try:
+        store.activate(profile, report.target.library)
+        store.publish(report)
+        assert "language" in about_to_write()
+        store.decide("keep_current", destination="language")
+        assert "language" not in about_to_write()
+        store.publish(report)
+        assert "language" not in about_to_write()
+    finally:
+        store.close()

@@ -153,6 +153,7 @@ def test_composed_preview_uses_existing_database_without_mutation() -> None:
             "series:source_order",
             "series:all_qualified",
             "subtitle:fill_empty",
+            "subtitle:replace_descriptive",
             "isbn_form:preserve_exact",
             "isbn_form:prefer_isbn13",
             "tags:fill_empty",
@@ -178,7 +179,6 @@ def test_composed_preview_uses_existing_database_without_mutation() -> None:
         }
         assert {
             "publisher_preference:imprint",
-            "subtitle:replace_descriptive",
             "subtitle:corroborated_split",
             "series:add_qualified",
             "series:replace_qualified",
@@ -216,6 +216,8 @@ def test_composed_preview_uses_existing_database_without_mutation() -> None:
         )
         assert entries["tags:add"]["operation_scope"] == "add"
         assert entries["tags:replace"]["operation_scope"] == "replace"
+        # A promotional ebook subtitle is replaced by the sources' own (#2992).
+        assert entries["subtitle:replace_descriptive"]["operation_scope"] == "replace"
         assert "ebooks" == result["libraries"][0]["library"]
         assert [] == result["libraries"][0]["cases"]
         assert before_database == database.read_bytes()

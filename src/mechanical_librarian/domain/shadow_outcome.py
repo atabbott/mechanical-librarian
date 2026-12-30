@@ -192,6 +192,7 @@ _RICH_REFUSAL_REASONS = {
             "series_membership_incomplete",
             "series_conflicting_membership",
             "series_provider_evidence_required",
+            "series_repeats_title",
             "series_several_offered",
             "series_provider_failure_isbn",
             "series_provider_failure_work",
@@ -279,6 +280,7 @@ _REASON_CODES = _RICH_REASON_CODES | frozenset(
         "isbn_title_material_conflict",
         "no_eligible_action",
         "target_only_preservation",
+        "title_drops_series",
         "unique_supported_candidate",
         "unique_supported_preservation",
         "unsupported_destination",
@@ -482,6 +484,35 @@ def _kindle_destination(report: MetadataReport, policy_destination: str) -> str:
     return policy_destination
 
 
+def _title_strip_unkept_series(
+    current: object,
+    desired: object,
+    carried_subtitle: object,
+    report: MetadataReport,
+    proposal: ProposalSet,
+    *,
+    series_preserved: bool,
+) -> bool:
+    """Whether a new title deletes a series label the book keeps nowhere else.
+
+    The title, in a combination or not, removes a label while the same outcome
+    set leaves the series unpopulated and unfilled. A subtitle the same
+    decision writes that is the removed segment moves the label and keeps it
+    (#1252). Both media ask then (#2992).
+    """
+    removed = title_strip_series_label(
+        current, desired, strip_series_names(report, proposal)
+    )
+    return not (
+        removed is None
+        or series_preserved
+        or (
+            type(carried_subtitle) is str
+            and title_identity_key(carried_subtitle) == title_identity_key(removed)
+        )
+    )
+
+
 def _withdrawn_audiobook_identity(
     identity: str | None,
     carried_subtitle: object,
@@ -495,25 +526,20 @@ def _withdrawn_audiobook_identity(
     """Whether a qualified recording effect must reach the owner instead.
 
     Both guards only withdraw an identity, so the field is asked and never
-    gains authority: a title replacement, in a combination or not, that deletes
-    a series label while the same outcome set leaves the series unpopulated
-    and unfilled, and a narrator replacement whose cast shares nobody with the
-    recording's own file credits (#1252). The paired layout, whose elected
-    subtitle fill is the removed segment, moves the label and keeps it.
+    gains authority: a title replacement that `_title_strip_unkept_series`
+    flags, and a narrator replacement whose cast shares nobody with the
+    recording's own file credits (#1252).
     """
     if identity is None:
         return False
     if identity.endswith(":audiobook_title_replace"):
-        removed = title_strip_series_label(
-            current, desired, strip_series_names(report, proposal)
-        )
-        return not (
-            removed is None
-            or series_preserved
-            or (
-                type(carried_subtitle) is str
-                and title_identity_key(carried_subtitle) == title_identity_key(removed)
-            )
+        return _title_strip_unkept_series(
+            current,
+            desired,
+            carried_subtitle,
+            report,
+            proposal,
+            series_preserved=series_preserved,
         )
     if identity == _NARRATORS_REPLACE_IDENTITY and type(desired) in {list, tuple}:
         # An `.opf` or `.nfo` narrator withheld as Audiobookshelf's record
@@ -959,8 +985,10 @@ def _decision_policy_route(
     report: MetadataReport,
     proposal: ProposalSet,
     media_kind: str,
-) -> tuple[str | None, str | None, str]:
-    """The governing policy category, option and destination for a decision."""
+) -> tuple[str | None, str | None, str, bool]:
+    """The governing policy category, option and destination for a decision, and
+    whether its new title is withheld so as not to lose the book's series."""
+    drops_series = False
     category: str | None = _POLICY_CATEGORY_BY_DESTINATION.get(decision.destination)
     policy_option: str | None
     if decision.proposal_id in routed.independent_title:
@@ -995,6 +1023,31 @@ def _decision_policy_route(
             "unsupported" if category is None else destinations[category]
         )
         policy_option = None if category is None else options[category]
+    if (
+        media_kind != "audiobook"
+        and decision.destination == "title"
+        and decision.recommendation == "recommend_candidate"
+        and policy_destination == "automatic"
+        and _title_strip_unkept_series(
+            current_values["title"],
+            next(
+                (
+                    alternative.value.value
+                    for result in proposal.results
+                    if result.destination is TargetDestination.TITLE
+                    for alternative in result.alternatives
+                    if alternative.alternative_id == decision.candidate_id
+                ),
+                None,
+            ),
+            # An ebook's subtitle is never written by a title split.
+            None,
+            report,
+            proposal,
+            series_preserved=routing.series_preserved,
+        )
+    ):
+        drops_series = True
     if media_kind == "audiobook":
         category = _POLICY_CATEGORY_BY_DESTINATION.get(decision.destination)
         policy_option = None if category is None else options[category]
@@ -1034,16 +1087,16 @@ def _decision_policy_route(
             series_preserved=routing.series_preserved,
         ):
             identity = None
+            drops_series = decision.destination == "title"
         if identity is not None:
             category, policy_option = identity.split(":", 1)
-        else:
-            identity = None
-        policy_destination = _audiobook_destination(
-            identity if admitted_audiobook_identity(report) else None,
-            policy_destination,
-        )
+        admitted = admitted_audiobook_identity(report)
+        if not (drops_series and admitted):
+            policy_destination = _audiobook_destination(
+                identity if admitted else None, policy_destination
+            )
     policy_destination = _kindle_destination(report, policy_destination)
-    return category, policy_option, policy_destination
+    return category, policy_option, policy_destination, drops_series
 
 
 def _title_without_authority(
@@ -1080,14 +1133,15 @@ def _decision_field_outcome(
     category: str | None,
     policy_option: str | None,
     policy_destination: str,
-    withheld: bool = False,
+    withheld: str | None = None,
 ) -> ShadowFieldOutcome:
     """The disposition and identity of one decision's outcome.
 
-    A withheld decision abstains, naming no candidate.
+    A decision withheld for a reason abstains, naming no candidate, so
+    Attention asks for the field.
     """
     candidate_id = None if withheld else decision.candidate_id
-    reason_code = "no_eligible_action" if withheld else decision.reason_code
+    reason_code = withheld or decision.reason_code
     if policy_destination == "ignore":
         disposition = "ignore"
     elif policy_destination == "ask":
@@ -1371,16 +1425,18 @@ class ShadowOutcomeSet:
         for decision in decisions.decisions:
             if decision.destination in routing.rich_destinations:
                 continue
-            category, policy_option, policy_destination = _decision_policy_route(
-                decision,
-                routed=routed,
-                routing=routing,
-                destinations=destinations,
-                options=options,
-                current_values=current_values,
-                report=report,
-                proposal=proposal,
-                media_kind=media_kind,
+            category, policy_option, policy_destination, drops_series = (
+                _decision_policy_route(
+                    decision,
+                    routed=routed,
+                    routing=routing,
+                    destinations=destinations,
+                    options=options,
+                    current_values=current_values,
+                    report=report,
+                    proposal=proposal,
+                    media_kind=media_kind,
+                )
             )
             field_outcome = _decision_field_outcome(
                 decision,
@@ -1388,12 +1444,16 @@ class ShadowOutcomeSet:
                 category=category,
                 policy_option=policy_option,
                 policy_destination=policy_destination,
-                withheld=_title_without_authority(
+                withheld="title_drops_series"
+                if drops_series and policy_destination == "automatic"
+                else "no_eligible_action"
+                if _title_without_authority(
                     decision,
                     category=category,
                     policy_destination=policy_destination,
                     media_kind=media_kind,
-                ),
+                )
+                else None,
             )
             if decision.destination == "subtitle":
                 # A subtitle stands alone unless a split carries it, and a split

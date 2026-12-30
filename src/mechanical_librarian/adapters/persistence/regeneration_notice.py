@@ -57,6 +57,7 @@ from mechanical_librarian.adapters.persistence.genre_lists import (
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     answer_written_sql,
 )
+from mechanical_librarian.adapters.persistence.review_sql import result_ignored_sql
 from mechanical_librarian.adapters.persistence.transactions import ConnectionScoped
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.regeneration_notice import (
@@ -85,13 +86,15 @@ _LATEST_SQL = (
 )
 # Each answer given before the regeneration, at its first final outcome of
 # the regeneration's epoch: kept, and asked again on a field with decision
-# actions (the notice counts no field there is nothing to answer on).
+# actions, or over a value that was still to be written and was lost
+# (`lost_answer_sql`, #3013); the notice counts no other field there is
+# nothing to answer on.
 _FIRST_CASES_SQL = (
     "WITH earlier(decision_id) AS (SELECT decision_id FROM human_decisions "
     "WHERE ordinal<=:hwm UNION ALL SELECT decision_id "
     "FROM owner_authored_descriptions WHERE ordinal<=:hwm), "
     "checked AS (SELECT outcome.review_case_id,outcome.destination,"
-    "outcome.outcome,ROW_NUMBER() OVER (PARTITION BY outcome.answer_id "
+    "outcome.answer_id,outcome.outcome,ROW_NUMBER() OVER (PARTITION BY outcome.answer_id "
     "ORDER BY outcome.checked_at,outcome.review_case_id,outcome.episode) place "
     "FROM carry_outcomes outcome WHERE outcome.derived_epoch=:epoch "
     f"AND outcome.outcome NOT IN ({_PROVISIONAL}) "
@@ -99,9 +102,13 @@ _FIRST_CASES_SQL = (
     "SELECT COALESCE(SUM(checked.outcome='carried'),0),"
     "COALESCE(SUM(checked.outcome IN ('question_changed','target_changed',"
     "'asked_again','invalid') AND EXISTS (SELECT 1 FROM review_case_field_facts "
-    "facts WHERE facts.review_case_id=checked.review_case_id "
+    "facts JOIN review_cases rc ON rc.review_case_id=facts.review_case_id "
+    "WHERE facts.review_case_id=checked.review_case_id "
     "AND facts.destination=checked.destination "
-    "AND facts.has_owner_decision_actions=1)),0) "
+    "AND (facts.has_owner_decision_actions=1 OR (checked.destination<>'cover' "
+    "AND checked.outcome<>'question_changed' AND EXISTS (SELECT 1 "
+    "FROM human_decisions lost WHERE lost.decision_id=checked.answer_id) "
+    "AND NOT " + result_ignored_sql("rc", "facts.destination") + ")))),0) "
     "FROM checked WHERE checked.place=1"
 )
 # The record's answers from before the regeneration that the check runs on

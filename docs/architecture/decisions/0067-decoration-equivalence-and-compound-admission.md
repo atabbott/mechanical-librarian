@@ -663,6 +663,36 @@ before merge. ADR-0092 decision 5's #2250 exception covers this evidence.
 **Versions.** The proposal policy moves to `fixed-conservative-v65`.
 **Derived regeneration required**; no clean rebuild.
 
+### One source that disagrees, and a title with no rival (#2999)
+
+- Status: accepted (accepted by the owner on 2026-12-29)
+
+The first two rules keep an ebook's current title and never write or offer
+one. They leave out audiobooks, whose titles never go through ADR-0075's
+election.
+
+1. *One source that disagrees.* The current title is kept when the file states
+   it and no other, at least two independent sources state it with the book's
+   authors, one of them found by the book's own ISBN, and no more than one
+   source states any other title.
+2. *A title with no rival.* The current title is kept when it is the only one
+   offered and every record from the book's own ISBN states it.
+3. *Back pages.* A front-matter heading, such as "Copyright", is not read as a
+   title at the back of the file either (#2250, rule 1).
+
+Both keeps still ask when the book the owner linked has another title, when a
+record that agrees differs from the book in language, translator, adapter or
+abridger or leaves out an author the opening pages name, and when no safe
+bibliographic combination carries the title. The authors keep their own rules.
+A cover of the other work is held as before
+([ADR-0093](0093-measured-cover-rules-and-current-cover-protection.md)).
+
+**Evidence.** A replay of the builds before and after over a full library
+copy, with every title it keeps read against the sources.
+
+**Versions.** The proposal policy moves to `fixed-conservative-v71`.
+**Derived regeneration required**; no clean rebuild.
+
 ## Consequences
 
 ### Positive
@@ -779,3 +809,21 @@ its amendment. Issue #1047 lists the first under "Accepted matching
 corrections" and says the owner approved the combined implementation on
 2026-09-14. ADR-0073 mentions the second. For the second, no owner decision
 was found on record before 2026-12-24.
+
+## Amendment: written-form title rules on audiobooks (#2992)
+
+Status: accepted (accepted by the owner on 2026-12-29) (#2992)
+
+The "Media" paragraph of the #2250 amendment changes:
+
+- Now: "Title rules 2 to 4 apply to ebooks only. Audiobook title authority is
+  chosen by the effect of a write, not by the rule that proposed it (F46), so
+  an audiobook title rule would act at once under an option already qualified
+  on other evidence. Audiobooks join only with their own measurement."
+- Becomes: "Title rules 2 to 4 apply to both media. An audiobook title they
+  decide is written under the audiobook title operation its effect names
+  (F46). On an audiobook, Audible and Audnexus count as one source."
+
+The rest of the paragraph stays. The replay over a full library copy that
+[ADR-0073](0073-audiobook-decision-qualification.md) describes stands in place
+of the measurement the old sentence asked for.

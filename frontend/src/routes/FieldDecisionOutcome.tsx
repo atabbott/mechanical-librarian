@@ -19,6 +19,7 @@ import {
   offeredAnotherValue,
   ownerContext,
   selectedAutomaticLanguageForm,
+  selectedAutomaticYear,
   automaticGenresOnNoCard,
 } from '../fieldReasons'
 import { clearedSentence, destinationLabel, isolated } from '../labels'
@@ -49,9 +50,12 @@ export function SettledFieldContext({
   // an earlier decision holds in Preview says so in the server's words, and
   // "No source offered" shows only where none did.
   const held = field.classificationCause === 'held_in_preview'
+  // An answer asked again says why in the header, once, and the value it is
+  // asked over stands here with its pin (#3013).
+  const askedAgain = actionable && !field.pin && Boolean(field.askedAgain)
   const reasonShown = field.pin
     ? Boolean(field.earlierAutomaticValue)
-    : actionable ||
+    : (actionable && !askedAgain) ||
       held ||
       Boolean(field.earlierAutomaticValue) ||
       (!ownerEntry && !offeredAnotherValue(field))
@@ -72,7 +76,7 @@ export function SettledFieldContext({
           )}
         </p>
       ) : null}
-      {!actionable || field.pin ? (
+      {!actionable || field.pin || askedAgain ? (
         <ContextValue field={field} expanded={expanded} toggle={toggle} pin={pin} />
       ) : null}
     </>
@@ -290,15 +294,16 @@ export function RecordedOutcome({
   )
   const selectedProposed =
     (decision.outcome === 'accept' || decision.outcome === 'candidate') && proposed >= 0
-  const context = selectedAutomaticLanguageForm(field)
-    ? field.choiceContexts.find((item) => item.recommendation === 'recommended')
-    : selectedProposed
-      ? choiceContext(
-          field,
-          field.choiceContexts.filter((item) => item.selection === 'proposed')[proposed]
-            ?.alternativeId ?? null,
-        )
-      : choiceContext(field, null)
+  const context =
+    selectedAutomaticLanguageForm(field) || selectedAutomaticYear(field)
+      ? field.choiceContexts.find((item) => item.recommendation === 'recommended')
+      : selectedProposed
+        ? choiceContext(
+            field,
+            field.choiceContexts.filter((item) => item.selection === 'proposed')[proposed]
+              ?.alternativeId ?? null,
+          )
+        : choiceContext(field, null)
   const combinedTags = combinedAutomaticTags(field, mediaKind)
   const evidenceId = `recorded-evidence-${field.destination}`
   const valueId = `recorded-value-${field.destination}`
@@ -343,6 +348,9 @@ export function RecordedOutcome({
       {closed ? <p>{closed}</p> : null}
       {selectedAutomaticLanguageForm(field) ? (
         <p>Automatic chose this way of writing the same language.</p>
+      ) : null}
+      {selectedAutomaticYear(field) ? (
+        <p>Automatic writes only the year, as Policy says for audiobooks.</p>
       ) : null}
       {combinedTags ? (
         <p>Automatic combined the sources’ tags and kept the existing ones.</p>

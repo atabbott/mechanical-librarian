@@ -143,9 +143,8 @@ def test_a_date_precision_option_fills_an_empty_date() -> None:
     assert {"publishedDate"} == set(rows)
     date = rows["publishedDate"]
     assert date.changed
-    assert ("suggested", None, "2025-02-03", "automatic_unqualified") == _result(
-        date.active
-    )
+    # Year fills an empty audiobook date with the year alone (#2992).
+    assert ("projected", None, "2025", None) == _result(date.active)
     # Filled: Automatic writes a value where none is set.
     assert ("projected", None, "2025-02-03", None) == _result(date.draft)
 
@@ -435,7 +434,7 @@ def test_a_cover_row_is_words_from_the_stored_stage(
     assert row.draft.current_value in {None, "Has a cover"}
 
 
-def test_ignore_leaves_a_suggested_cover_alone_and_an_audiobook_fill_is_suggested() -> (
+def test_ignore_leaves_a_suggested_cover_alone_and_an_audiobook_cover_is_filled() -> (
     None
 ):
     ignored = _rows(
@@ -456,15 +455,19 @@ def test_ignore_leaves_a_suggested_cover_alone_and_an_audiobook_fill_is_suggeste
         ignored.draft.reason,
     )
 
-    # An audiobook fill is not qualified, so Automatic suggests it as Ask me does.
+    # An admitted recording's empty cover is filled as an ebook's is (#2992).
     audiobook = _rows(
         BUILTIN,
         corroborated_audiobook_report(),
         active=_draft(destinations={"cover_order": "ask"}),
         covers=(_FILLABLE,),
     )["cover"]
-    assert not audiobook.changed
-    assert "Suggests a confirmed cover" == audiobook.draft.desired_value
+    assert audiobook.changed
+    assert "Suggests a confirmed cover" == audiobook.active.desired_value
+    assert ("projected", "Fills the empty cover") == (
+        audiobook.draft.outcome,
+        audiobook.draft.desired_value,
+    )
 
 
 @pytest.mark.parametrize("stage", ("keep", "hold"))

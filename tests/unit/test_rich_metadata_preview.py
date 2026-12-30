@@ -54,6 +54,7 @@ from mechanical_librarian.domain.proposal_set import (
     evaluate_report,
 )
 from mechanical_librarian.domain.rich_metadata_preview import (
+    RichFieldPreview,
     RichMetadataPreviewError,
     compile_rich_metadata_preview,
     project_audiobook_automatic_decision_value,
@@ -78,6 +79,7 @@ from tests.support.proposal_evidence import (
     _target_work_candidate,
     _target_work_report,
     file_stated_isbn_report,
+    isbn10_report,
 )
 from tests.support.proposal_evidence import (
     bibliographic_report as _bibliographic_report,
@@ -164,9 +166,10 @@ def test_regional_synopsis_uses_stable_source_record_without_ranking_text(
 @pytest.mark.parametrize(
     ("shape", "value", "reason"),
     [
-        ("unsafe", "<script>bad()</script>", "description_quality_floor_not_met"),
-        ("malformed", {}, "description_quality_floor_not_met"),
-        ("cutoff", "A journey...", "description_quality_floor_not_met"),
+        # An unsafe or cut-off source is left out and the other fills (#2992).
+        ("unsafe", "<script>bad()</script>", None),
+        ("malformed", {}, None),
+        ("cutoff", "A journey...", None),
         ("wrong_work", None, "no_candidate"),
     ],
 )
@@ -195,9 +198,9 @@ def test_regional_synopsis_preserves_source_safety_and_work_refusals(
     proposal, fields = _target_work_preview(report)
     field = fields["description_fill"]
     assert (field.outcome, field.reason, field.desired_value) == (
-        "abstain",
-        reason,
-        None,
+        ("abstain", reason, None)
+        if reason is not None
+        else ("projected", None, products[1]["summary"])
     )
     # A fed answer naming another work keeps only its ASIN (#1257), so it
     # offers no description at all rather than an unproved one.
@@ -2113,6 +2116,136 @@ def _automatic_subtitle_fill_preview(local_claims: tuple):
     )
 
 
+def _descriptive_subtitle_preview(
+    subtitle: str, current: str | None, *, sources: int = 3
+) -> RichFieldPreview:
+    """An ebook's Automatic subtitle under Replace a promotional subtitle.
+
+    Two sources state the subtitle and a third writes it in its title, so the
+    subtitle has the second witness an ebook's needs."""
+    providers = (
+        _source(
+            "hardcover", "edition-1", titles=("Hollow Lantern",), subtitle=subtitle
+        ),
+        _source(
+            "open_library", "edition-2", titles=("Hollow Lantern",), subtitle=subtitle
+        ),
+        _source("google_books", "edition-3", titles=(f"Hollow Lantern: {subtitle}",)),
+    )[:sources]
+    report = _bibliographic_report(current_title="Hollow Lantern", providers=providers)
+    if current is not None:
+        report = MetadataReport.create(
+            target=replace(
+                report.target,
+                fields=tuple(
+                    TargetField(
+                        TargetDestination.SUBTITLE, TargetFieldState.VALUE, current
+                    )
+                    if field.destination is TargetDestination.SUBTITLE
+                    else field
+                    for field in report.target.fields
+                ),
+            ),
+            file=report.file,
+            local_claims=report.local_claims,
+            local_reasons=report.local_reasons,
+            providers=report.providers,
+        )
+    options = dict(MetadataPolicyProfile.builtin().options)
+    options["subtitle"] = "replace_descriptive"
+    destinations = dict(MetadataPolicyProfile.builtin().destinations)
+    destinations["subtitle"] = "automatic"
+    policy = resolve_policy(
+        MetadataPolicyProfile.create("Descriptive subtitle", options, destinations),
+        report.target.library,
+    )
+    proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
+    return next(
+        value
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
+        if value.field == "subtitle"
+    )
+
+
+_PROMOTIONAL = "Now a major motion picture"
+
+
+@pytest.mark.parametrize(
+    "subtitle,current,sources,expected",
+    (
+        (
+            "A Tale of the Ember Coast",
+            _PROMOTIONAL,
+            3,
+            ("projected", "A Tale of the Ember Coast", None),
+        ),
+        (
+            "A Tale of the Ember Coast",
+            _PROMOTIONAL,
+            1,
+            ("abstain", None, "ambiguous_evidence"),
+        ),
+        (
+            "A Tale of the Ember Coast",
+            "A Coastal Story",
+            3,
+            ("no_op", "A Coastal Story", "target_preserved"),
+        ),
+        (
+            "The New York Times bestseller",
+            _PROMOTIONAL,
+            3,
+            ("abstain", None, "no_candidate"),
+        ),
+        (
+            "A Tale of the Ember Coast",
+            None,
+            3,
+            ("abstain", None, "automatic_unqualified"),
+        ),
+    ),
+    ids=(
+        "promotional",
+        "one_source",
+        "not_promotional",
+        "marketing_candidate",
+        "empty",
+    ),
+)
+def test_an_ebooks_promotional_subtitle_is_replaced_by_a_witnessed_one(
+    subtitle, current, sources, expected
+) -> None:
+    """Replace a promotional subtitle now acts on ebooks, keeping their second
+    witness (#2992)."""
+    field = _descriptive_subtitle_preview(subtitle, current, sources=sources)
+
+    assert (field.outcome, field.desired_value, field.reason) == expected
+
+
+@pytest.mark.parametrize(
+    "current,written",
+    ((_PROMOTIONAL, True), ("A Coastal Story", False), (None, True)),
+)
+def test_a_persisted_descriptive_subtitle_replaces_only_a_promotional_one(
+    current, written
+) -> None:
+    value = {"kind": "text", "value": "A Tale of the Ember Coast"}
+    if not written:
+        with pytest.raises(RichMetadataPreviewError):
+            project_f20_automatic_decision_value(
+                "subtitle", "replace_descriptive", value, current
+            )
+        return
+    assert (
+        project_f20_automatic_decision_value(
+            "subtitle", "replace_descriptive", value, current
+        )
+        == value
+    )
+
+
 def test_automatic_subtitle_fill_requires_local_corroboration() -> None:
     selected = _automatic_subtitle_fill_preview(())
     assert ("abstain", "subtitle_local_corroboration_required", None) == (
@@ -3591,6 +3724,47 @@ def test_isbn_preview_keeps_a_current_isbn_beside_a_file_stated_one(
     assert field.reason not in {"file_stated_isbn", "file_page_isbn"}
 
 
+def test_prefer_isbn13_writes_an_ebooks_isbn10_as_its_sources_isbn13() -> None:
+    """The ISBN-13 a source gives for the ISBN-10 the file states (#2992)."""
+    report = isbn10_report()
+    field = _preview_field(report, "isbn_form", "prefer_isbn13")
+
+    assert (field.outcome, field.desired_value, field.reason) == (
+        "projected",
+        "9780306406157",
+        "verified_manifestation_isbn",
+    )
+    kept = _preview_field(report, "isbn_form", "preserve_exact")
+    assert (kept.outcome, kept.desired_value) == ("no_op", "0306406152")
+
+
+@pytest.mark.parametrize(
+    "provider_values,local",
+    (
+        (("0306406152",), ("0306406152", "valid_isbn_10")),
+        (("9780140328721",), ("0306406152", "valid_isbn_10")),
+        # The only ISBN on offer is another edition's, so nothing but the
+        # comparison with the current one refuses it.
+        (("9780140328721",), ("9780140328721", "valid_isbn_13")),
+        (("0306406152",), ("9780306406157", "valid_isbn_13")),
+    ),
+    ids=(
+        "no_isbn13",
+        "other_family",
+        "other_family_offered_alone",
+        "isbn13_only_in_the_file",
+    ),
+)
+def test_prefer_isbn13_keeps_an_isbn10_no_source_gives_as_isbn13(
+    provider_values, local
+) -> None:
+    field = _preview_field(
+        isbn10_report(provider_values, local), "isbn_form", "prefer_isbn13"
+    )
+
+    assert (field.outcome, field.desired_value) == ("no_op", "0306406152")
+
+
 @pytest.mark.parametrize(
     "state", (TargetFieldState.MISSING, TargetFieldState.NULL, TargetFieldState.EMPTY)
 )
@@ -4495,17 +4669,21 @@ def test_an_audiobook_credit_or_fragment_candidate_misses_the_floor(
     )
 
 
-def test_an_ebook_credit_line_candidate_is_not_held_to_the_audiobook_floor() -> None:
+@pytest.mark.parametrize(
+    "summary",
+    ("Narrated by Example Narrator", "N/A", "No description available.", "Unabridged"),
+)
+def test_an_ebook_placeholder_candidate_misses_the_floor(summary: str) -> None:
+    """A source's own placeholder is no description on an ebook either (#3015)."""
     from tests.support.ebook_synopsis import synopsis_report as ebook_synopsis_report
 
-    _, fields = _target_work_preview(
-        ebook_synopsis_report(summaries=("Narrated by Example Narrator",))
-    )
+    _, fields = _target_work_preview(ebook_synopsis_report(summaries=(summary,)))
 
     field = fields["description_fill"]
-    assert (field.outcome, field.desired_value) == (
-        "projected",
-        "Narrated by Example Narrator",
+    assert (field.outcome, field.reason, field.desired_value) == (
+        "abstain",
+        "description_quality_floor_not_met",
+        None,
     )
 
 

@@ -37,7 +37,7 @@ def test_current_records_match_runtime_permissions():
         "F20": F20_PASSING_AUTOMATIC_OPTIONS,
         "F46": audio.F46_PASSING_AUTOMATIC_OPTIONS,
     }
-    assert [len(current[f]) for f in ("F19A", "F20", "F46")] == [11, 13, 72]
+    assert [len(current[f]) for f in ("F19A", "F20", "F46")] == [11, 14, 75]
     # The F46 record is left exactly as measured, so it still names the cover
     # replacement the measured cover rules retired (#1363); nothing else.
     retired = {
@@ -63,7 +63,7 @@ def test_all_dispositions_and_public_summary_keep_exact_authority():
         (ROOT / records.REFERENCE / records.RECORDS["F20"][0]).read_bytes()
     )
     assert document["authority"]["dispositions"] == dict(F20_OPTION_DISPOSITIONS)
-    assert len(F20_OPTION_DISPOSITIONS) == 19
+    assert len(F20_OPTION_DISPOSITIONS) == 20
     assert F20_OPTION_DISPOSITIONS["tags:off"] == "policy_only"
     summary = public_summary()
     assert {entry["candidate_sha256"] for entry in summary} == {

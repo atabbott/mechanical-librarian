@@ -340,12 +340,12 @@ def test_a_source_without_the_article_pairs_its_series_with_the_article_form() -
 
 def test_no_safe_combination_leaves_affected_results_unresolved() -> None:
     report = _bibliographic_report(
-        current_title="Mistborn Secret History",
+        current_title="Secret History (Mistborn)",
         providers=(
             _source(
                 "catalogue",
                 "edition-1",
-                titles=("Mistborn Secret History",),
+                titles=("Secret History (Mistborn)",),
                 series="Mistborn",
             ),
         ),

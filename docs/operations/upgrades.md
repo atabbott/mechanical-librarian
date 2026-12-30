@@ -330,11 +330,13 @@ the change; nothing is deleted until you confirm.
 
 ### After a regeneration
 
-Preparation reads every configured library from the start, reusing stored
-provider and reviewer answers, and a preparation pause you set stays. The first read of
+Preparation reads every library from the start, reusing stored
+provider and reviewer answers, and a preparation pause stays. The first read of
 each work keeps your answer on a field when it asks the same question, and
-asks again when the choices or the value in Audiobookshelf changed. A title,
-subtitle or series answer given before 0.40.0 is also asked again when the
+asks again when the choices or the value in Audiobookshelf changed. Where the
+field no longer offers a choice, only a changed value or a stopped write asks
+again. A title,
+subtitle or series answer given before 0.40.0 is asked again when the
 choices for another of the three changed. A cover
 you chose that is not yet written is asked again unless the work's new covers
 include the same picture and Audiobookshelf still has the cover you chose it
@@ -351,8 +353,7 @@ Activity shows a notice until you dismiss it. When an upgrade reset records,
 the notice lists them first, under "The upgrade reset:". It counts the answers the latest
 run kept and asked again, and lists what every run since you last dismissed it
 set aside: each Resume request it closed,
-with its work and field; a policy change it stopped, which reads as finished
-with failures; and each description chosen before 0.40.0 and each Put back or
+with its work and field; a policy change it stopped; and each description chosen before 0.40.0 and each Put back or
 larger cover copy it asks again. It also says how many writes Audiobookshelf
 may have received just before the upgrade, each checked there as
 [Writes still under way](#writes-still-under-way) describes, how many

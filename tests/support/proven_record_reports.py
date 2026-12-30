@@ -228,6 +228,7 @@ def _ebook(
     failed_lookup: bool = False,
     empty: TargetFieldState = TargetFieldState.MISSING,
     same_isbn: tuple[ProviderCandidate, ...] = (),
+    description: str | None = None,
 ) -> MetadataReport:
     """An ebook whose ISBN lane proves `proven` and also returned `same_isbn`;
     each other record has no lane."""
@@ -240,6 +241,10 @@ def _ebook(
         authors=TargetField(TargetDestination.AUTHORS, TargetFieldState.VALUE, authors),
         description=TargetField(
             TargetDestination.DESCRIPTION, held, "Kept." if populated else None
+        )
+        if description is None
+        else TargetField(
+            TargetDestination.DESCRIPTION, TargetFieldState.VALUE, description
         ),
         series=TargetField(
             TargetDestination.SERIES,

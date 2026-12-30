@@ -790,6 +790,41 @@ def _cleared_reason_sql(answer: str) -> str:
     )
 
 
+def handed_back_sql(answer: str) -> str:
+    """Whether the owner gave up the record row `answer`, which no longer
+    carries: they withdrew the later choice over it, or a Resume of its field
+    did not finish. A retired answer, or one Book matching superseded, was not
+    given up (#3013)."""
+    return (
+        "COALESCE("
+        + _cleared_reason_sql(answer)
+        + " IN ('withdrawn','resume_failed'),0)"
+    )
+
+
+def lost_answer_sql(answer: str, case: str) -> str:
+    """Whether the owner's record row `answer` still had a value to write that
+    the question check could not carry to case `case`, on a field that offers
+    no choice there (#3013). With nothing to choose the check writes
+    `question_changed` for an answer that settles its field, and one of the
+    other outcomes only for a lost one (`check_question`)."""
+    return (
+        f"({answer}.source='human' AND {answer}.destination<>'cover' AND "
+        + _carry_outcome_sql(answer, case, "'target_changed','asked_again','invalid'")
+        + ")"
+    )
+
+
+def result_ignored_sql(case_row: str, destination: str) -> str:
+    """Whether the field `destination` of the `review_cases` row `case_row`
+    is on Ignore, which never asks."""
+    return (
+        f"EXISTS (SELECT 1 FROM json_each({case_row}.document,'$.results') on_ignore "
+        f"WHERE json_extract(on_ignore.value,'$.destination')={destination} "
+        "AND json_extract(on_ignore.value,'$.reasons[0]')='policy_ignored')"
+    )
+
+
 def asked_again_reason_sql(answer: str, case: str) -> str:
     """Why case `case` asks again over the record row `answer`, which
     `asked_again_sql` asks (contract #2039 section 3.2): no longer carried,
@@ -875,9 +910,9 @@ def record_asked_again_sql(item: str, case: str, destination: str) -> str:
 
 
 # The record's answer from an earlier case or episode that the question check
-# asks again asks its field only where the case offers the owner a decision
-# on it; with none, the answer settles the field (C2b-15, C2b-18, S16;
-# ADR-0108).
+# asks again asks its field where the case offers the owner a decision on it;
+# with none, the answer settles the field (C2b-15, C2b-18, S16; ADR-0108),
+# unless its write was lost and the field is not on Ignore (#3013).
 def _record_asks_sql(item: str = "c") -> str:
     return (
         "(result.has_owner_decision_actions=1 AND EXISTS (SELECT 1 FROM "
@@ -886,6 +921,21 @@ def _record_asks_sql(item: str = "c") -> str:
         + " AND "
         + asked_again_sql("answered", "rc.review_case_id", "result.destination")
         + "))"
+    )
+
+
+def lost_answer_asks_sql(item: str = "c") -> str:
+    return (
+        "(result.has_owner_decision_actions=0 AND EXISTS (SELECT 1 FROM "
+        "owner_field_answers lost WHERE "
+        + _record_key_sql("lost", item, "result.destination")
+        + " AND "
+        + lost_answer_sql("lost", "rc.review_case_id")
+        + " AND "
+        + asked_again_sql("lost", "rc.review_case_id", "result.destination")
+        + ") AND NOT "
+        + result_ignored_sql("rc", "result.destination")
+        + ")"
     )
 
 
@@ -982,8 +1032,11 @@ _ASKED_BESIDE_PROPOSAL_SQL = (
     "(" + _POLICY_ASK_ATTENTION_SQL + " OR EXISTS (SELECT 1 FROM "
     "current_review_case_lineages asked_case WHERE "
     "asked_case.review_case_id=rc.review_case_id AND "
+    + "("
     + _record_asks_sql(item="asked_case")
-    + ") OR "
+    + " OR "
+    + lost_answer_asks_sql(item="asked_case")
+    + ")) OR "
     + _withdrawn_asks_sql(None)
     + " OR "
     + library_edit_hold_sql("rc.review_case_id", "result.destination")
@@ -992,9 +1045,10 @@ _ASKED_BESIDE_PROPOSAL_SQL = (
 
 
 # A changed pin asks with or without alternatives, so it stands outside the
-# owner-action gate (ADR-0085, Amendment 2). An answer the record holds from
-# elsewhere asks only where the case offers a decision (C2b-15, C2b-18, S16),
-# as does a withdrawal beside Automatic's decision on the case.
+# owner-action gate (ADR-0085, Amendment 2), and so does an answer whose write
+# was lost (#3013). Any other answer the record holds from elsewhere asks only
+# where the case offers a decision (C2b-15, C2b-18, S16), as does a withdrawal
+# beside Automatic's decision on the case.
 _REVIEW_FIELD_ATTENTION_REASON_SQL = (
     "(result.has_owner_decision_actions=1 AND ((result.unresolved_choice=1 "
     "AND " + _NO_OFFER_RULE_SQL + " AND NOT " + _COVER_SUGGESTED_SQL + ") "
@@ -1022,6 +1076,8 @@ _REVIEW_FIELD_ATTENTION_REASON_SQL = (
     + _PIN_CHANGED_SQL
     + " OR "
     + _record_asks_sql()
+    + " OR "
+    + lost_answer_asks_sql()
     + " OR "
     + _WITHDRAWN_ASKS_SQL
     + ")"
@@ -1481,6 +1537,10 @@ __all__ = [
     "asked_again_sql",
     "asked_again_document_sql",
     "asked_again_reason_sql",
+    "handed_back_sql",
+    "lost_answer_asks_sql",
+    "lost_answer_sql",
+    "result_ignored_sql",
     "asked_again_unsettled_sql",
     "record_asked_again_sql",
     "carry_asked_again_sql",

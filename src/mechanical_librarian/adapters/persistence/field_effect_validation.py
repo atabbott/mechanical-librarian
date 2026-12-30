@@ -28,6 +28,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     audiobook_identity,
     identity_for_effect,
+    written_audiobook_date,
 )
 from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
@@ -100,6 +101,8 @@ from mechanical_librarian.domain.rich_metadata_preview import (
     RichMetadataPreviewError,
     audiobook_tag_union_candidate,
     automatic_description_candidate,
+    is_isbn10,
+    isbn13_of_current,
     project_audiobook_automatic_decision_value,
     project_f20_automatic_decision_value,
     select_isbn_representation,
@@ -642,6 +645,11 @@ def _automatic_decision_value(
         ):
             raise FieldEffectError("authority_binding")
     value = selected["value"]
+    if decision.policy_category == "date_precision" and type(value) is dict:
+        value = {
+            **value,
+            "value": written_audiobook_date(decision.policy_option, value.get("value")),
+        }
     if decision.policy_category == "language_rendering":
         language_candidate = next(
             (
@@ -678,6 +686,13 @@ def _automatic_decision_value(
             exact_value = select_isbn_representation(
                 report, candidate, decision.policy_option.split(":", 1)[0]
             )
+            # An ebook's current ISBN-10 is rewritten only as a source states
+            # it, so that proof is made again (#2992).
+            if report.audio is None and is_isbn10(pre_value):
+                rewrite = isbn13_of_current(report, result, pre_value)
+                if rewrite is not None and rewrite[0] is not candidate:
+                    rewrite = None
+                exact_value = None if rewrite is None else rewrite[1]
         except (StopIteration, RichMetadataPreviewError) as error:
             raise FieldEffectError("authority_binding") from error
         if exact_value is None:

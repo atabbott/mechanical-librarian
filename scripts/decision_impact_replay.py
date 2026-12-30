@@ -33,7 +33,16 @@ copy stores: its outcome and reason, the covers it leaves out, the ones that
 only a title and author match offers, and same-art groups (#1355, #1362,
 #1363). EPUB covers recovered from a malformed declaration, and each refusal,
 are counted from the stored reports, as the reading build left them (#1357).
-A rule that reads the file or asks a source again cannot show here.
+A rule that reads the file or asks a source again cannot show here. A cover
+is ``automatic`` when the build may fill it without asking where Policy sets
+Cover to Automatic: the stage fills an empty cover, on an ebook or on an
+accepted recording whose fill the qualification record names (#2992).
+
+``--option FIELD=OPTION`` decides every work as if the owner had picked that
+Policy option and set the field to Automatic, in every build. A build that does
+not qualify the option asks instead, as its Policy page would. The owner's own
+policy is not changed. Use it to see a rule that an option they have not chosen
+would switch on.
 
 ``fidelity`` says how far to trust the replay. Where the copy was written by a
 build of the same derived version, it counts the fields whose stored state is
@@ -96,16 +105,27 @@ from mechanical_librarian.application.cover_consideration import (
     SCHEMA_VERSION as CONSIDERATION_SCHEMA,
 )
 from mechanical_librarian.application.proposal_sets import CreateProposalSet
+from mechanical_librarian.domain.audiobook_corroboration import (
+    admitted_audiobook_identity,
+)
+from mechanical_librarian.domain.audiobook_decision_qualification import (
+    F46_COVER_FILL_IDENTITY,
+    F46_PASSING_AUTOMATIC_OPTIONS,
+)
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.cover_evidence import (
     EpubCoverFallback,
     EpubCoverRecoveryRefusal,
+)
+from mechanical_librarian.domain.cover_qualification_policy import (
+    cover_aware_qualified_policy_options,
 )
 from mechanical_librarian.domain.cover_rules import (
     STAGE_REASONS,
     CoverExclusion,
     CoverOutcome,
 )
+from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
     resolve_policy,
@@ -142,7 +162,7 @@ COVERS_NOT_REPLAYED: Final = (
     "comparison_without_pictures",
     "replay_failed",
 )
-_COVER_COUNTS: Final = ("title_and_author_only", "same_art")
+_COVER_COUNTS: Final = ("automatic", "title_and_author_only", "same_art")
 _NO_REASON: Final = "no_reason"
 _UNLISTED: Final = "unlisted_reason"
 _ANOTHER_VALUE: Final = "another_value"
@@ -328,6 +348,45 @@ def rebuild(path: Path) -> None:
         session.regenerate(retire_pending=True, inspection=session.inspect(None))
     finally:
         session.close()
+
+
+def choose_options(
+    repository: SQLiteMetadataReportRepository,
+    options: Mapping[str, str],
+    libraries: Collection[str],
+) -> None:
+    """Make the copy's active policy use these options, each on Automatic where
+    this build qualifies it and on Ask me where it does not."""
+    ((active, generation, document),) = repository._connection.execute(
+        "SELECT s.active_policy_id,s.generation,d.document FROM metadata_policy_state s "
+        "JOIN metadata_policy_drafts d ON d.policy_id=s.active_policy_id"
+    ).fetchall()
+    profile = json.loads(document)
+    qualified = cover_aware_qualified_policy_options()
+    for field, option in options.items():
+        profile["options"][field] = option
+        profile["destinations"][field] = (
+            "automatic" if f"{field}:{option}" in qualified else "ask"
+        )
+    try:
+        chosen = MetadataPolicyProfile.from_data(profile)
+    except ValueError:
+        raise Refusal("an option is not one this build has") from None
+    if chosen.policy_id == active:
+        return
+    resolved = [
+        (library, resolve_policy(chosen, library)) for library in sorted(libraries)
+    ]
+    repository.activate_metadata_policy(
+        repository.create_metadata_policy_draft(chosen.canonical_json),
+        active,
+        tuple(
+            (library, value.resolved_id, value.canonical_json)
+            for library, value in resolved
+        ),
+        _AT,
+        expected_active_generation=generation,
+    )
 
 
 def _report(text: str) -> MetadataReport | None:
@@ -523,7 +582,9 @@ def cover_stage(report_text: str, comparison: Mapping[str, Any]) -> Json:
             provider_fetching=comparison["provider_fetching"],
             work_identity_level=WorkIdentityLevel(comparison["work_identity_level"]),
         )
-    stage = json.loads(report.document)["stage"]
+    book = MetadataReport.from_json(report_text)
+    decided = json.loads(report.document)
+    stage = decided["stage"]
     met = {
         row["outcome"]
         for row in json.loads(comparison["identity_document"])["candidates"]
@@ -532,6 +593,17 @@ def cover_stage(report_text: str, comparison: Mapping[str, Any]) -> Json:
         "outcome": stage["outcome"],
         "reason": stage["reason"] or _NO_REASON,
         "choice": stage["choice"],
+        "automatic": stage["outcome"] == "fill"
+        and decided["actual_target_state"] == "known_empty"
+        and decided["status"] == "recommended"
+        and not automatic_excluded_format(book.file.format)
+        and (
+            book.audio is None
+            or (
+                F46_COVER_FILL_IDENTITY in F46_PASSING_AUTOMATIC_OPTIONS
+                and admitted_audiobook_identity(book)
+            )
+        ),
         "excluded": sorted({row["exclusion"] for row in stage["exclusions"]}),
         "same_art": bool(stage["groups"]),
         "title_and_author_only": "title_creator_work_match" in met
@@ -597,8 +669,11 @@ def _digest(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def emit(database: Path, scratch: Path) -> Json:
-    """What the running build decides over the copy."""
+def emit(
+    database: Path, scratch: Path, options: Mapping[str, str] | None = None
+) -> Json:
+    """What the running build decides over the copy, under the owner's policy
+    with any ``options`` chosen in place of theirs."""
     source = read_only(database)
     copy = scratch / "application.sqlite3"
     try:
@@ -625,6 +700,12 @@ def emit(database: Path, scratch: Path) -> Json:
     with contextlib.closing(open_repository(copy)) as repository:
         # A lost copy is made again, so it need not reach the disk.
         repository._connection.execute("PRAGMA synchronous=OFF")
+        if options:
+            choose_options(
+                repository,
+                options,
+                {json.loads(text)["target"]["library"] for text in texts},
+            )
         for text in texts:
             try:
                 report = _report(text)
@@ -981,6 +1062,7 @@ def markdown(document: Json) -> str:
         "## What the last build decides for covers",
         "",
         *_table(covers["outcomes"], ("outcome", "reason", "count")),
+        f"{covers['automatic']} are empty covers Automatic may fill. "
         f"{covers['title_and_author_only']} comparisons have only a title and author "
         f"match to offer. {covers['same_art']} group copies of one picture.",
         "",
@@ -1096,6 +1178,7 @@ def run(
     revisions: Sequence[str],
     repository: Path,
     ledger: bool,
+    options: Sequence[str] = (),
 ) -> None:
     """Every build's emission, side by side, then the comparison."""
     if len(revisions) < 2:
@@ -1130,6 +1213,7 @@ def run(
                     str(tree / "src"),
                     "--output",
                     str(private / f"{commit}.json"),
+                    *(f"--option={option}" for option in options),
                     *(
                         ("--rebuilt", str(rebuilt))
                         if ledger and commit == commits[-1]
@@ -1167,14 +1251,18 @@ def main(argv: list[str] | None = None, *, stderr: TextIO | None = None) -> int:
     whole.add_argument("--build", required=True, action="append", metavar="COMMIT")
     whole.add_argument("--repository", type=Path, default=ROOT)
     whole.add_argument("--ledger", action="store_true")
+    whole.add_argument("--option", action="append", default=[], metavar="FIELD=OPTION")
     one = commands.add_parser("emit", help="one build's decisions; run starts this")
     one.add_argument("--database", required=True, type=Path)
     one.add_argument("--output", required=True, type=Path)
     one.add_argument("--source", type=Path)
+    one.add_argument("--option", action="append", default=[], metavar="FIELD=OPTION")
     one.add_argument("--rebuilt", type=Path, help="a new folder for the rebuilt copy")
     arguments = parser.parse_args(argv)
     errors = sys.stderr if stderr is None else stderr
     try:
+        if any("=" not in option for option in arguments.option):
+            raise Refusal("an option is not FIELD=OPTION")
         if arguments.command == "run":
             run(
                 arguments.database,
@@ -1182,6 +1270,7 @@ def main(argv: list[str] | None = None, *, stderr: TextIO | None = None) -> int:
                 arguments.build,
                 arguments.repository,
                 arguments.ledger,
+                arguments.option,
             )
         else:
             product = Path(mechanical_librarian.__file__).resolve()
@@ -1192,7 +1281,11 @@ def main(argv: list[str] | None = None, *, stderr: TextIO | None = None) -> int:
             with tempfile.TemporaryDirectory() as directory:
                 scratch = arguments.rebuilt or Path(directory)
                 scratch.mkdir(mode=0o700, exist_ok=True)
-                _write_new(arguments.output, _json(emit(arguments.database, scratch)))
+                options = dict(option.split("=", 1) for option in arguments.option)
+                _write_new(
+                    arguments.output,
+                    _json(emit(arguments.database, scratch, options)),
+                )
     except Refusal as refusal:
         errors.write(f"decision-impact-replay: {refusal}\n")
         return 2

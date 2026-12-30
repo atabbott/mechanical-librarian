@@ -105,6 +105,7 @@ from mechanical_librarian.domain.human_decision import (
     owner_text,
     owner_value_suggestions,
     pinned_field_fingerprint,
+    policy_ignored_proposal,
     preserved_description,
     series_enterable,
     series_writable,
@@ -254,14 +255,6 @@ _CURRENT_VALUE_REFUSAL_TEXT = {
     "candidate_credit_prefixed": 'The current value starts with a credit label such as "Narrated by", so it is never confirmed for you.',
     "candidate_promotional_title": 'The current title carries an announcement such as "Now a Major Motion Picture", so it is never confirmed for you.',
 }
-# An audiobook's regional language tag is never respelled for you (#1496), so
-# the field says why instead of "no more specific reason is known" (#1593).
-_AUDIOBOOK_LANGUAGE_REGION_TEXT = (
-    "The current value names the same language with a region. Dropping the "
-    "region is never done for you on audiobooks; choose the plain language "
-    "yourself if you want it."
-)
-
 # The same reason leaves out a cover and an unconfirmed narrator credit. The
 # cover keeps its own words, so only the credit is named (#2326).
 _NARRATORS_UNCONFIRMED_TEXT = "No source confirms narrators for this recording."
@@ -449,6 +442,9 @@ class CurrentReviewCaseSnapshot:
     # again, and the earlier answer's source, outcome, value, the target
     # field its case showed and the day it was given (contract #2039 3.2).
     asked_again_answers: tuple[str, ...] = ()
+    # Those whose answer still had a value to write, lost on a field that
+    # offers no choice: asked all the same (#3013).
+    lost_answer_destinations: tuple[str, ...] = ()
     # The cover asked again here names an earlier choice whose preview the
     # earlier-choice route serves (#2154, Q2 B).
     earlier_cover_picture: bool = False
@@ -1663,6 +1659,8 @@ def _classify_field(
     # A choice no offered value answers is optional too: neither the choice
     # nor an abstention asks about it, while a pause still does (#2252).
     offer = dict(snapshot.offer_rules).get(destination)
+    # An answer whose write was lost asks with nothing to choose (#3013).
+    lost_answer = _lost_answer_asks(snapshot, proposal)
     # The measured stage's decision over a current comparison: a suggested
     # switch is optional work, never attention, and a hold (a title naming
     # another book, or a current cover whose sources do) asks (#1363 S9,
@@ -1720,6 +1718,7 @@ def _classify_field(
             )
             and bool(actions)
         )
+        or lost_answer
         or not repeated
         and (
             (
@@ -1816,7 +1815,7 @@ def _classify_field(
         # asks it again here, ahead of Automatic's abstention or decision
         # (ADR-0108, Attention; contract #2039 3.2).
         asked_again=destination in snapshot.asked_again_destinations
-        and bool(actions)
+        and (bool(actions) or lost_answer)
         and not _automatic_settles(snapshot, destination),
     )
     decided = classify(has_human_decision=other_human or own_answer)
@@ -1956,10 +1955,12 @@ def _other_human(
     return (
         decision is not None
         # With nothing to choose, an answer from elsewhere settles its field
-        # unless Automatic's decision does, under an open Resume (C2b-18).
+        # unless Automatic's decision does, under an open Resume (C2b-18), or
+        # its write was lost (#3013).
         or (
             _record_answered_elsewhere(snapshot, destination)
             and not actions
+            and destination not in snapshot.lost_answer_destinations
             and automatic_decision is None
         )
         # A field the question check left waiting reads as the owner's
@@ -2021,6 +2022,17 @@ def _record_answered_elsewhere(
         and destination not in snapshot.own_answer_destinations
         and all(row[0] != destination for row in snapshot.pins)
     )
+
+
+def _lost_answer_asks(
+    snapshot: CurrentReviewCaseSnapshot, proposal: dict[str, object]
+) -> bool:
+    """Whether the field asks again over the owner's answer that was still to
+    be written and could not be carried here, though the case offers no choice
+    (#3013). A field on Ignore is never asked."""
+    return proposal[
+        "destination"
+    ] in snapshot.lost_answer_destinations and not policy_ignored_proposal(proposal)
 
 
 def _owner_authored(selection: object) -> bool:
@@ -2576,7 +2588,10 @@ class InspectCurrentReviewCase:
         # availability is a separate exact-proposal contract; an empty
         # action list is context-only, never an implied choice envelope.
         has_owner_action = (
-            bool(actions) or cover_preparation_available or pin_state == "changed"
+            bool(actions)
+            or cover_preparation_available
+            or pin_state == "changed"
+            or _lost_answer_asks(snapshot, proposal)
         )
         needs_attention = classification.needs_attention and has_owner_action
         # A pinned field sits where it would sit without the pin (#1346).
@@ -4331,12 +4346,6 @@ def _automatic_withheld(
     if outcome is None:
         message = "Automatic has no record for this field."
     elif (
-        destination == "language"
-        and "language_display_name" in field.get("notices", ())
-        and (outcome.policy_option or "").endswith("audiobook_language_replace")
-    ):
-        message = _AUDIOBOOK_LANGUAGE_REGION_TEXT
-    elif (
         not field["proposed_values"]
         and outcome.reason_code in _CURRENT_VALUE_REFUSAL_TEXT
     ):
@@ -4608,6 +4617,24 @@ def _level_admitted(
     }
 
 
+def _recommendation_reason(
+    alternative: dict[str, object],
+    result: dict[str, object],
+    automatic_decision: dict[str, object] | None,
+) -> str:
+    """Why Automatic's choice is recommended. An audiobook's date may be
+    written as its year, so the card holds more than is written (#2992)."""
+    offered = cast("dict[str, object]", alternative["value"]).get("value")
+    selected = (automatic_decision or {}).get("selected_value")
+    if (
+        result.get("destination") == "publishedDate"
+        and type(selected) is dict
+        and selected.get("value") != offered
+    ):
+        return "Your settings write this date as its year."
+    return "Your settings choose this value."
+
+
 def _choice_contexts(
     alternatives: list[dict[str, object]],
     result: dict[str, object],
@@ -4738,9 +4765,11 @@ def _choice_contexts(
                 "limitations": _choice_limitations(alternative, result),
                 "rationale": _choice_rationale(rows),
                 "recommendation": "recommended" if recommended else "no_recommendation",
-                "recommendation_reason": (
-                    "Your settings choose this value." if recommended else ""
-                ),
+                "recommendation_reason": _recommendation_reason(
+                    alternative, result, automatic_decision
+                )
+                if recommended
+                else "",
                 "selection": "proposed",
                 "match_basis": "title_and_author"
                 if alternative_id in level_admitted

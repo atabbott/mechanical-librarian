@@ -42,7 +42,8 @@ export const fieldDecisionMode = (selected: ReviewField | undefined) => {
   const selectedOptional =
     selected !== undefined && !selectedActionable && !selectedRecorded && optionalChoice(selected)
   const selectedAdvice = selected?.destination === 'description' ? shownAdvice(selected) : null
-  // A changed pin with nothing offered asks, but has no choice to show.
+  // A changed pin, or an answer asked again, with nothing offered asks, but has
+  // no choice to show.
   const selectedPinOnly =
     selected !== undefined &&
     selectedActionable &&

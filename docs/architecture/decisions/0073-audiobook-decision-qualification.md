@@ -213,3 +213,42 @@ stands in place of the fresh measurement
 [ADR-0087](0087-operation-bound-qualification-authority.md) asks for. The known
 risk is that a record refused for its running time describes another book,
 whose genres would then be written.
+
+## Amendment: rules shared with ebooks (#2992)
+
+Status: accepted (accepted by the owner on 2026-12-29) (#2992)
+
+The two media earned Automatic separately, so a rule added to one often never
+reached the other. Where the format gives no reason for a difference, the same
+proof now leads to the same action. The audiobook record also names:
+
+- `language_rendering:display_name:audiobook_language_replace`, under the
+  conditions of [ADR-0065](0065-language-equivalence-classes.md);
+- `date_precision:year:audiobook_publisheddate_fill`: an empty date is filled
+  with the year of the work's first publication, on the evidence the full date
+  already needs. A date the audiobook already has stays (#2252);
+- `cover_order:fixed_source_order:audiobook_cover_fill`, under
+  [ADR-0059](0059-deterministic-cover-election.md).
+
+Two rules now act under operations the record already named. The written-form
+title rules of
+[ADR-0067](0067-decoration-equivalence-and-compound-admission.md) write under
+the audiobook title operation their effect names. And one description source
+that is unsafe or cut off is left out, where it used to stop the field.
+
+Two audiobook checks now guard ebooks too. A title replacement that would drop
+a series label asks while the series is kept nowhere else, and marketing copy
+is never written as a subtitle.
+
+An audiobook's publisher is still only filled. Replacing one would need the
+file to name the publisher too, and no publisher is read from an audiobook's
+files.
+
+Narrators, which publication date is meant, the ASIN, the explicit flag, what
+proves an ISBN, cover shape and the accepted recording that recording facts
+need stay different, because the media differ there.
+
+The owner decided this on 2026-12-29. A replay over a full library copy, with
+every changed value checked by AI against the source records the copy holds,
+stands in place of the fresh measurement
+[ADR-0087](0087-operation-bound-qualification-authority.md) asks for.

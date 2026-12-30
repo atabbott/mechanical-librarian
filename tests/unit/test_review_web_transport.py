@@ -4482,7 +4482,6 @@ def test_openapi_is_deterministic_and_secret_free(
             key: "not_qualified"
             for key in (
                 "publisher_preference:imprint",
-                "subtitle:replace_descriptive",
                 "series:add_qualified",
                 "series:replace_qualified",
                 "description_fill:replace_safe_plain_text",

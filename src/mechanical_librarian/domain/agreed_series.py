@@ -38,6 +38,7 @@ from mechanical_librarian.domain.metadata_report import (
     field_evidence_providers,
 )
 from mechanical_librarian.domain.proposal_set import (
+    ONE_WITNESS,
     LevelEvidence,
     bibliographic_tokens,
     series_from_claims,
@@ -52,8 +53,6 @@ from mechanical_librarian.domain.proven_record import (
     stated_number,
 )
 
-# Audnexus republishes Audible's catalogue, so the two are one witness.
-_ONE_WITNESS: Final = {"audnexus": "audible_catalog"}
 _APOSTROPHES: Final = str.maketrans("", "", "'\u2018\u2019\u02bc`")
 _WHOLE_NUMBER: Final = re.compile(r"[0-9]{1,4}(?:\.0{1,2})?")
 # What parts a title's own name from the words beside it.
@@ -196,7 +195,7 @@ def _listed(
             listed = series_from_claims(_series_claims(candidate))
             if listed:
                 yield (
-                    _ONE_WITNESS.get(authority, authority),
+                    ONE_WITNESS.get(authority, authority),
                     (provider, candidate),
                     listed,
                     not record_contradicts_book(report, provider, candidate, level),

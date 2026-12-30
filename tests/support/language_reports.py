@@ -265,31 +265,65 @@ def sourced_language_report(
     )
 
 
-def recording_language_report(language: str, current: str | None) -> MetadataReport:
+def recording_language_report(
+    language: str,
+    current: str | None,
+    *,
+    authorities: tuple[str, ...] = ("audible_catalog",),
+    local: tuple[str, ...] = (),
+    duration: str = "58200.000",
+) -> MetadataReport:
     """An audiobook whose admitted recording states a language its file does
-    not, beside the library's `current` value (#2251)."""
+    not, beside the library's `current` value (#2251).
+
+    Each of `authorities` is a source whose record of the recording, of
+    `duration` seconds, states it; `local` are languages the file's tags state
+    (#2992).
+    """
     claims = tuple(
         claim for claim in audio_local_claims() if claim.kind is not ClaimKind.LANGUAGE
+    ) + tuple(
+        LocalClaim.create(
+            kind=ClaimKind.LANGUAGE,
+            observed=value,
+            canonical=value,
+            excerpt=value,
+            applicability="not_applicable",
+            checksum="not_applicable",
+            applicability_basis="not_applicable",
+            scope=ClaimScope.EDITION,
+            basis="embedded_tag",
+            occurrence=index + 3,
+        )
+        for index, value in enumerate(local)
     )
-    base = audiobook_candidate(claims)
-    stated = ProviderClaim.create(
-        provider="catalogue",
-        candidate=base.identity,
-        kind=ClaimKind.LANGUAGE,
-        value=language,
-        state=FieldState.VALID,
-        scope=ClaimScope.EDITION,
-        applicability="not_applicable",
-        role=None,
-        raw_order=len(base.claims),
-    )
-    candidate = finalize_candidate_comparisons(
-        ProviderCandidate(
-            base.identity, "unresolved", base.claims + (stated,), base.evidence
-        ),
-        claims,
-        "catalogue",
-    )
+    providers = []
+    for index, authority in enumerate(authorities):
+        name = "catalogue" if index == 0 else f"source{index}"
+        base = audiobook_candidate(claims, provider=name, duration=duration)
+        stated = ProviderClaim.create(
+            provider=name,
+            candidate=base.identity,
+            kind=ClaimKind.LANGUAGE,
+            value=language,
+            state=FieldState.VALID,
+            scope=ClaimScope.EDITION,
+            applicability="not_applicable",
+            role=None,
+            raw_order=len(base.claims),
+        )
+        candidate = finalize_candidate_comparisons(
+            ProviderCandidate(
+                base.identity, "unresolved", base.claims + (stated,), base.evidence
+            ),
+            claims,
+            name,
+        )
+        providers.append(
+            qualified_audiobook(
+                claims, candidates=(candidate,), authority=authority, provider=name
+            )
+        )
     field = TargetField(
         TargetDestination.LANGUAGE,
         TargetFieldState.MISSING if current is None else TargetFieldState.VALUE,
@@ -308,6 +342,6 @@ def recording_language_report(language: str, current: str | None) -> MetadataRep
         file=FileFacts(0, "a" * 64, "b" * 64, "m4b"),
         local_claims=claims,
         local_reasons=("embedded_tag_duration",),
-        providers=(qualified_audiobook(claims, candidates=(candidate,)),),
+        providers=tuple(providers),
         audio=single_track_audio_facts("b" * 64),
     )

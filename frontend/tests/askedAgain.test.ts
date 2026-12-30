@@ -155,16 +155,22 @@ describe('askedAgainSentence (#2039)', () => {
 
 describe('keptFromSentence (#2039)', () => {
   it('names the day of the choice a carried answer kept', () => {
-    expect(keptFromSentence(day, 'title', now, zone)).toBe(
+    expect(keptFromSentence(day, 'title', false, now, zone)).toBe(
       'Kept from your choice on Tue 3 Nov, because the same choices were offered.',
     )
-    expect(keptFromSentence(lastYear, 'title', now, zone)).toBe(
+    expect(keptFromSentence(lastYear, 'title', false, now, zone)).toBe(
       'Kept from your choice on Tue, 4 Nov 2025, because the same choices were offered.',
     )
   })
 
+  it('gives no reason where the review offered no choices (#3013)', () => {
+    expect(keptFromSentence(day, 'title', true, now, zone)).toBe(
+      'Kept from your choice on Tue 3 Nov.',
+    )
+  })
+
   it('says a carried cover kept the same picture (#2154)', () => {
-    expect(keptFromSentence(day, 'cover', now, zone)).toBe(
+    expect(keptFromSentence(day, 'cover', false, now, zone)).toBe(
       'Kept from your choice on Tue 3 Nov, because the same cover was offered again.',
     )
   })

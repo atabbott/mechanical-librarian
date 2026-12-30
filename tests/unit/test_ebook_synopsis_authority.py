@@ -17,6 +17,8 @@ from tests.support.ebook_synopsis import publish_synopsis_preview, synopsis_repo
     [
         ("(duplicate)",),
         ("294 pages;22 cm", "(duplicate)"),
+        ("N/A",),
+        ("No description available.", "Chapter 1"),
     ],
 )
 def test_placeholders_never_create_automatic_authority(tmp_path, summaries):
@@ -68,7 +70,7 @@ def test_concise_source_election_reopens_exact_bytes(tmp_path):
         "A sequel to Synthetic Voyage.",
         "Short.",
         "294 pp.;22 cm",
-        "Chapter 1",
+        "Chapter 1 opens on a hidden city.",
     ],
 )
 def test_closed_fitness_negative_controls(value):
@@ -83,6 +85,7 @@ def test_closed_fitness_negative_controls(value):
     "summaries",
     [
         ("(duplicate)", "A voyage begins."),
+        ("N/A", "A voyage begins."),
     ],
 )
 def test_mixed_sources_select_useful_text(tmp_path, summaries):
@@ -211,6 +214,8 @@ def test_owner_placeholder_choice_attention_and_finality(tmp_path, mode, keep):
     [
         ("(duplicate)", None),
         ("294 pages;22 cm", None),
+        ("N/A", None),
+        ("N/A", "No description available."),
         ("Useful.", "Existing.\n\nParagraph."),
         ("<p>Unsafe</p>", None),
         ("Cut off...", None),
@@ -487,3 +492,44 @@ def test_current_detail_and_policy_describe_both_ambiguity_shapes(
             if f.field == "description_fill"
         )
         assert (field.outcome, field.reason) == ("abstain", "ambiguous_evidence")
+
+
+@pytest.mark.parametrize(
+    "current,written",
+    [
+        ("No description available", True),
+        ("A voyage reveals a hidden...", True),
+        ("A storm hides the...", False),
+        ("Existing text about the book.", False),
+    ],
+    ids=("placeholder", "completed_cut_off", "uncompleted_cut_off", "real_text"),
+)
+def test_a_populated_ebook_description_is_filled_only_when_it_holds_nothing(
+    tmp_path, current, written
+):
+    """A placeholder, or a cut-off text the source completes, counts as empty;
+    useful text a book already has is kept (#2992)."""
+    with closing(open_repository(tmp_path / "state.sqlite")) as repository:
+        case, _ = publish_synopsis_preview(
+            repository,
+            synopsis_report(
+                current=current, summaries=("A voyage reveals a hidden city.",)
+            ),
+        )
+        repository.persist_shadow_outcome(case, 4)
+        outcomes = [
+            json.loads(d)["outcome"]
+            for d in repository.get_review_case_decisions(case)
+            if json.loads(d)["destination"] == "description"
+        ]
+        field = next(
+            f
+            for f in InspectCurrentReviewCase(repository).run(case)["fields"]
+            if f["destination"] == "description"
+        )
+    assert outcomes == ["candidate" if written else "keep_current"]
+    if written:
+        assert field["automatic_decision"]["selected_value"] == {
+            "kind": "text",
+            "value": "A voyage reveals a hidden city.",
+        }

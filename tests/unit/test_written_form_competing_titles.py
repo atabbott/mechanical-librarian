@@ -226,7 +226,8 @@ def test_each_refusal_still_asks(current, titles, series, reason) -> None:
     assert result.selected_alternative_id is None
 
 
-def test_an_audiobook_title_is_returned_unchanged(monkeypatch) -> None:
+def test_an_audiobook_title_is_decided_as_an_ebooks_is(monkeypatch) -> None:
+    """The written-form rules decide a recording's title too (#2992)."""
     # The evidence the ebook's title rules decide, read for a recording.
     current, titles = "Saga 05 - Plain Cafe", ("Plain Caf\u00e9", "Plain Caf\u00e9")
     election = proposal_set._written_form_title_election
@@ -239,10 +240,13 @@ def test_an_audiobook_title_is_returned_unchanged(monkeypatch) -> None:
     monkeypatch.setattr(proposal_set, "_written_form_title_election", recorded)
     evaluate_report(_report(current, titles))
     (arguments,) = calls
-    _, targets, before, observations = arguments
+    _, targets, before, observations, _ = arguments
     decided, _ = election(*arguments)
     recording = _report(current, titles, file_format="m4b")
 
     assert decided.reasons == ("sources_agree_title",)
-    assert election(recording, targets, before, observations) == (before, {})
+    assert election(recording, targets, before, observations) == (
+        decided,
+        election(*arguments)[1],
+    )
     assert before.outcome is ProposalOutcome.UNRESOLVED_CHOICE

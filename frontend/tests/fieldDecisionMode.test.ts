@@ -58,3 +58,25 @@ describe('how the canvas treats a field that does not ask', () => {
     })
   })
 })
+
+describe('how the canvas treats an answer asked again (#3013)', () => {
+  const askedAgain = {
+    reason: 'target_changed',
+    earlier: { outcome: 'accept', value: { kind: 'text', value: 'Earlier' }, occurred_at: 1 },
+  } as NonNullable<Field['askedAgain']>
+
+  it.each<[string, Partial<Field>, boolean, boolean]>([
+    ['with nothing offered', { decisionActions: [] }, true, false],
+    ['with values to choose', {}, true, true],
+    [
+      'where nothing asks, as on Ignore',
+      { decisionActions: [], needsAttention: false },
+      false,
+      false,
+    ],
+  ])('%s', (...row) => {
+    const [, value, asks, choiceMode] = row
+    const asked: Field = { ...base, needsAttention: true, ownerControl: null, askedAgain, ...value }
+    expect(fieldDecisionMode(asked)).toMatchObject({ actionable: asks, choiceMode })
+  })
+})

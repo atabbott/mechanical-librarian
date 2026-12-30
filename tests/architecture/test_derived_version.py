@@ -288,9 +288,21 @@ PINNED: dict[int, tuple[str, int]] = {
     83: ("15f4fcba4e77ec1b81a9b8d78c86078032bae789e2daf4262b5debfc07513ad9", 1418),
     # The taste profile switches covers once its owner turns it on (#1418).
     84: ("8341ed205b554df4b973b84ee4ddd7ebf0a181d727aa58ebce5671e02fabebf9", 1418),
+    # Ebooks and audiobooks share ten automatic rules (#2992;
+    # fixed-conservative-v71, deterministic-shadow-decision-policy-v46). An
+    # ebook title is kept when one source disagrees or nothing else is offered
+    # (#2999), and a series the book's own title names fills an empty field
+    # (#3000).
+    85: ("e24230d81844f4e80ff16dfaae662db3b85e9cecbdf7b2e18943f867391edc10", 2992),
+    # A source's own placeholder is never an ebook's description (#3015;
+    # deterministic-shadow-decision-policy-v47).
+    86: ("c84a16a3b9e440eff7d744032e028a7e67b5a230099f60f1b4fe75b6cb1765e4", 3015),
+    # An owner's answer still to be written is carried to a review that offers
+    # no choice, and its field asks again where it cannot be (#3013).
+    87: ("5eaa30264efc04a2532e988f82560601f9c0fa55e25067a69c4e04c8348e974c", 3013),
     # A manual revision: an ebook's own ISBN record proves it when only the
     # writing of its title or authors differs (#2998).
-    85: ("8341ed205b554df4b973b84ee4ddd7ebf0a181d727aa58ebce5671e02fabebf9", 2998),
+    88: ("5eaa30264efc04a2532e988f82560601f9c0fa55e25067a69c4e04c8348e974c", 2998),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

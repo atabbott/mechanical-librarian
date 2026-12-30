@@ -27,6 +27,42 @@ brackets are GitHub issues.
   Book 2)", a series and number in front of it, or an author's initials, accents
   or middle name. A title that gives the record's series another number still
   asks (#2998).
+- **Derived regeneration required.** An answer of yours that is still waiting to
+  be written is no longer dropped when the book is read again and the field has
+  nothing left to choose, for example after an upgrade. It is written once
+  writing is allowed. If Audiobookshelf has another value by then, the field
+  asks you again. Answers an earlier upgrade dropped this way are picked up too
+  (#3013).
+- **Derived regeneration required.** Ebooks and audiobooks now share the
+  automatic rules that had no reason to differ (#2992):
+  - On audiobooks, Automatic fills an empty cover and, with "Year only for
+    audiobooks", an empty publication year. It writes a regional language such
+    as `en-GB` by its name, replaces a language that two sources confirmed for
+    the recording contradict, and settles titles that differ only in how they
+    are written. One unusable description no longer stops the others.
+  - On ebooks, Automatic no longer writes marketing copy as a subtitle, and asks
+    before a new title drops a series name the book keeps nowhere else.
+    Attention lists such a title on audiobooks too, where it was held back
+    without asking. Once the book has a series, the title is written. It fills
+    over a placeholder or cut-off description. "Replace a promotional subtitle"
+    now works, and "Prefer ISBN-13" writes an ISBN-10 as its ISBN-13 when a
+    source states it.
+  - A one-line "Sequel to…" note is never the description Automatic chooses.
+- **Derived regeneration required.** Automatic no longer writes a source's own
+  placeholder, such as "N/A" or "No description available.", as an ebook's
+  description. It uses another source's description when there is one, and you
+  can still choose the text yourself (#3015).
+- **Derived regeneration required.** A series whose name is part of the book's
+  own title, such as "Tide Cycle" for "Tide Cycle and the Glass Harbour", can
+  now fill an empty series field. It used to be held back as a repeat of the
+  title. A series still held for that reason now says so, and no longer that
+  the sources disagree (#3000).
+- **Derived regeneration required.** An ebook's title is kept without asking
+  when your file and two sources agree on it, one of them found by the book's
+  own ISBN, and only one source gives another title. A title is also no longer
+  asked when the current one is the only choice and the book's own ISBN gives
+  no other. A heading such as "Copyright" at the back of a file no longer
+  counts as a title (#2999).
 - **Derived regeneration required.** With Cover on Automatic, a cover with a
   fault is now replaced, and with "When another is preferred" and "Prefer the
   edition's cover" so is a cover the book's own edition has a better match

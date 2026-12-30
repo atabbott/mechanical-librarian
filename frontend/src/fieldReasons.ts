@@ -242,17 +242,21 @@ export const askedAgainPicture = (
       }
     : undefined
 // A carried answer's line in History: the day of the choice it kept (#2039),
-// a cover's by its picture (#2154).
+// a cover's by its picture (#2154), and no more where the review it was carried
+// to offered no choices to be the same (#3013).
 export const keptFromSentence = (
   seconds: number,
   destination: string,
+  unoffered = false,
   now: Date = new Date(),
   zone: DateZone = {},
 ) => {
   const day = formatDate(seconds, now, zone)
   return destination === 'cover'
     ? coverAskedAgainWords.keptFrom(day)
-    : `Kept from your choice on ${day}, because the same choices were offered.`
+    : unoffered
+      ? `Kept from your choice on ${day}.`
+      : `Kept from your choice on ${day}, because the same choices were offered.`
 }
 export const questionReason = (field: ReviewField, mediaKind: string) => {
   // The record's earlier answer asked again says why, ahead of all else.
@@ -292,6 +296,15 @@ export const selectedAutomaticSynopsis = (field: ReviewField, mediaKind: string)
 
 export const selectedAutomaticLanguageForm = (field: ReviewField) =>
   field.destination === 'language' &&
+  field.humanDecision === null &&
+  field.automaticDecision?.outcome === 'candidate' &&
+  !field.proposedValues.some((value) =>
+    sameSelectedValue(value, field.automaticDecision?.selected_value),
+  )
+// Under Year only an audiobook's date is written as its year, and the cards
+// offer the date as the sources give it (#2992).
+export const selectedAutomaticYear = (field: ReviewField) =>
+  field.destination === 'publishedDate' &&
   field.humanDecision === null &&
   field.automaticDecision?.outcome === 'candidate' &&
   !field.proposedValues.some((value) =>
