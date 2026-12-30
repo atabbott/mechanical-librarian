@@ -400,6 +400,46 @@ def test_the_agreed_series_replaces_another_choice_of_the_offered_lists() -> Non
     assert _cited(report, field) == {"second", "other-0"}
 
 
+@pytest.mark.parametrize(
+    ("second", "outcome", "value"),
+    [
+        pytest.param(("River Cartwright", "1"), "abstain", None, id="another-series"),
+        pytest.param(
+            ("Slough House", "3"),
+            "projected",
+            ({"name": "Slough House", "sequence": "3"},),
+            id="the-same-series",
+        ),
+        pytest.param(
+            None,
+            "projected",
+            ({"name": "Slough House", "sequence": "3"},),
+            id="no-series",
+        ),
+    ],
+)
+@pytest.mark.parametrize("named", [0, 1], ids=["first-named", "second-named"])
+@pytest.mark.parametrize("option", ["source_order", "primary_narrative"])
+def test_two_proven_records_that_give_different_series_ask(
+    option: str,
+    named: int,
+    second: tuple[str, str] | None,
+    outcome: str,
+    value: tuple[dict[str, str], ...] | None,
+) -> None:
+    """A title that holds one series' name leaves only the other in a safe
+    combination, which says nothing for either (#3014)."""
+    title = ("The Tigers of Slough House", "River Cartwright and the Tigers")[named]
+    report = _also_proven(
+        _ebook(_candidate("catalogue", title=title), title=title),
+        _candidate("second", title=title, series=second),
+    )
+
+    field = _series(report, option)
+
+    assert (field.outcome, field.desired_value) == (outcome, value)
+
+
 def test_a_number_too_long_to_read_leaves_the_series_to_the_owner() -> None:
     title = "Real Tigers: Slough House Book " + "9" * 309
     report = _ebook(_candidate("catalogue", title=title), title=title)

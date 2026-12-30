@@ -5855,7 +5855,9 @@ def provider_candidate_has_work_identity_veto(
         and not (lifted and claim.listed_credit is not None)
         for claim in candidate.claims
     ) or any(
-        work_title_has_variant_marker(claim.value)
+        work_title_has_variant_marker(
+            claim.value, subtitle=claim.kind is ClaimKind.SUBTITLE
+        )
         for claim in candidate.claims
         if claim.kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}
         and claim.state is FieldState.VALID
@@ -9721,11 +9723,12 @@ def _comparison_method(
             == _comparison_value(kind, local_value)
             else ComparisonMethod.NONE
         )
+    subtitle = kind is ClaimKind.SUBTITLE
     provider_typographic = _typographic_text(provider_value)
     local_typographic = _typographic_text(local_value)
     if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE} and (
-        work_title_has_variant_marker(provider_value)
-        or work_title_has_variant_marker(local_value)
+        work_title_has_variant_marker(provider_value, subtitle=subtitle)
+        or work_title_has_variant_marker(local_value, subtitle=subtitle)
     ):
         return ComparisonMethod.NONE
     provider_normalized = _comparison_text(provider_value)

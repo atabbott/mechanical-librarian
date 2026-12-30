@@ -562,9 +562,11 @@ fields. Everything else a wider level admits is still only offered until
   check. A work whose fills differ is proposed again from its stored report,
   with nothing read from its file, Audiobookshelf or a source. If the product
   has written to the work since that report, the work is read again first. A
-  value already written stays. A work with no case, because nothing on it was
-  left to decide, is not checked then. It gets such a fill when it is next read
-  or searched again.
+  value already written stays. A finished work with no case, because nothing on
+  it was left to decide, is proposed again from its stored report too, when one
+  of its fields the level may fill is empty and Automatic may write it (#2927).
+  The save only queues such works. A library that is not configured when the
+  level changes is checked at its next scan.
 - **What stands in place of the sample.** The owner's decision of 2026-12-27.
   On one full library every description and genre list this fills at
   `title_and_creator` was checked against public sources, not by the owner.

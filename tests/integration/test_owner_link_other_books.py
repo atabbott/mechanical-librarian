@@ -1,0 +1,312 @@
+"""Records of another book beside the one the owner linked (#2936, ADR-0104).
+
+A file can carry another book's ISBN or ASIN, which is often why the owner
+linked the right one. What that number finds decides nothing.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+
+from mechanical_librarian.adapters.providers.hardcover_metadata import (
+    HardcoverMetadataProvider,
+)
+from mechanical_librarian.application.metadata_report import ProviderBinding
+from mechanical_librarian.domain.metadata_report import (
+    ClaimKind,
+    MetadataReport,
+    TargetDestination,
+)
+from mechanical_librarian.domain.owner_link import (
+    OwnerLinkScope,
+    OwnerLinkTarget,
+)
+from mechanical_librarian.domain.proposal_set import (
+    evaluate_report,
+    names_another_book_than_the_link,
+)
+from tests.support import owner_link_audiobooks as audiobooks
+from tests.support import owner_link_preparation as prep
+from tests.support.audiobook_providers import payload
+from tests.support.hardcover_evidence import hardcover_answer
+from tests.support.linked_books import (
+    EDITION_LINK,
+    FILE_ISBN,
+    FILE_ISBN_CLAIM,
+    _open_library,
+    automatic_outcome,
+    google_volumes,
+)
+from tests.support.metadata_report_doubles import audio_result
+from tests.support.owner_links import LINKED_AUTHOR, LINKED_TITLE
+
+# The book the item itself names, which the owner says is the wrong one.
+_OTHER = (prep.LOCAL_TITLE, prep.LOCAL_AUTHOR)
+
+
+def _book(
+    identity: int, title: str, authors: tuple[str, ...], role: str | None
+) -> dict[str, object]:
+    return {
+        "id": identity,
+        "title": title,
+        "contributions": [
+            {
+                "id": identity * 10 + index,
+                "contribution": role,
+                "author": {"id": identity * 10 + index, "name": name},
+            }
+            for index, name in enumerate(authors)
+        ],
+    }
+
+
+def _hardcover(found: tuple[str, tuple[str, ...]]) -> ProviderBinding:
+    """Hardcover holding `found` under the file's ISBN alone."""
+    english = {"id": 1, "language": "English", "code2": "en", "code3": "eng"}
+    row = {
+        "id": 901,
+        "book_id": 77,
+        "isbn_13": FILE_ISBN,
+        "title": found[0],
+        "language": english,
+    }
+    book = {
+        "id": 77,
+        "title": found[0],
+        "contributions": [
+            {
+                "id": index,
+                "contribution": "Author",
+                "author": {"id": index, "name": name},
+            }
+            for index, name in enumerate(found[1], 1)
+        ],
+        "taggings": [
+            {
+                "id": 1,
+                "tag": {
+                    "id": 1,
+                    "tag": "Fantasy",
+                    "tag_category": {"id": 1, "category": "Genre"},
+                },
+            }
+        ],
+    }
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        asked = body["operationName"] == "MetadataEvidenceByIsbn"
+        known = asked and FILE_ISBN in json.dumps(body["variables"])
+        return prep._json(
+            hardcover_answer(request, [row], [book])
+            if known
+            else hardcover_answer(request, [], [])
+        )
+
+    return ProviderBinding(
+        "hardcover",
+        True,
+        lambda: HardcoverMetadataProvider(
+            "hardcover",
+            httpx.Client(transport=httpx.MockTransport(answer)),
+            65_536,
+            sleep=lambda _: None,
+            jitter=lambda: 0.0,
+        ),
+        authority="hardcover",
+    )
+
+
+def _linked_edition() -> ProviderBinding:
+    return ProviderBinding(
+        "open_library",
+        True,
+        lambda: _open_library([], "eBook"),
+        authority="open_library",
+    )
+
+
+def _ebook(
+    tmp_path: Path,
+    found: tuple[str, tuple[str, ...]],
+    linked_authors: tuple[str, ...] | None = (LINKED_AUTHOR,),
+) -> MetadataReport:
+    """An ebook linked to an edition Open Library holds, whose own ISBN finds
+    `found` at Hardcover and Google Books. Google Books also holds the linked
+    edition by `linked_authors`, which no source names when None."""
+    path = prep._store(tmp_path)
+    prep._link(path, "ebooks", "ebook", EDITION_LINK)
+    linked = (
+        () if linked_authors is None else ((prep.ISBN, LINKED_TITLE, linked_authors),)
+    )
+    report = prep._prepare_ebook(
+        path,
+        (
+            _hardcover(found),
+            google_volumes((FILE_ISBN, *found), *linked, silent=prep.ISBN),
+            _linked_edition(),
+        ),
+        (FILE_ISBN_CLAIM,),
+    )
+    link = report.owner_link
+    assert link is not None and link.outcome == "admitted"
+    assert (link.anchor is None) is (linked_authors is None)
+    return report
+
+
+@pytest.mark.parametrize(
+    ("category", "destination"),
+    [("language_rendering", "language"), ("genres", "genres")],
+    ids=["language", "genres"],
+)
+@pytest.mark.parametrize(
+    ("found", "linked_authors", "result"),
+    [
+        pytest.param(
+            (_OTHER[0], (_OTHER[1],)),
+            (LINKED_AUTHOR,),
+            "asks",
+            id="another-book",
+        ),
+        pytest.param(
+            (_OTHER[0], (_OTHER[1],)),
+            None,
+            "asks",
+            id="linked-book-without-authors",
+        ),
+        pytest.param(
+            (f"{LINKED_TITLE} (Book 2)", (LINKED_AUTHOR,)),
+            (LINKED_AUTHOR,),
+            "asks",
+            id="another-volume",
+        ),
+        pytest.param(
+            (LINKED_TITLE, (LINKED_AUTHOR,)),
+            (LINKED_AUTHOR,),
+            "fills",
+            id="the-linked-book",
+        ),
+    ],
+)
+def test_an_empty_field_is_not_filled_from_another_book(
+    tmp_path: Path,
+    category: str,
+    destination: str,
+    found: tuple[str, tuple[str, ...]],
+    linked_authors: tuple[str, ...] | None,
+    result: str,
+) -> None:
+    outcome, decided, _ = automatic_outcome(
+        tmp_path / "case",
+        _ebook(tmp_path, found, linked_authors),
+        category,
+        destination,
+    )
+    assert (outcome["disposition"] == "candidate") is (result == "fills")
+    assert (destination in decided) is (result == "fills")
+
+
+@pytest.mark.parametrize(
+    ("found", "other", "strictly_other"),
+    [
+        pytest.param(("Lena May Marsh",), False, False, id="same"),
+        pytest.param(("Lena Marsh",), False, True, id="without-the-middle-name"),
+        pytest.param(("Lena Beth Marsh",), True, True, id="another-middle-name"),
+        pytest.param(("Lena May Marsh", "Ola Finch"), False, True, id="longer-list"),
+        pytest.param(("Ola Finch",), True, True, id="someone-else"),
+    ],
+)
+def test_names_written_differently_or_listed_in_part_are_the_same_book(
+    tmp_path: Path, found: tuple[str, ...], other: bool, strictly_other: bool
+) -> None:
+    report = _ebook(tmp_path, (LINKED_TITLE, found), ("Lena May Marsh",))
+    records = [
+        (provider, candidate)
+        for provider in report.providers
+        for candidate in provider.candidates
+        if any(claim.value == FILE_ISBN for claim in candidate.claims)
+    ]
+    assert len(records) == 2
+    for provider, candidate in records:
+        assert names_another_book_than_the_link(report, provider, candidate) is other
+        assert (
+            names_another_book_than_the_link(report, provider, candidate, strict=True)
+            is strictly_other
+        )
+
+
+def test_a_record_of_the_linked_edition_never_names_another_book(
+    tmp_path: Path,
+) -> None:
+    """The owner linked the edition by its ISBN, whatever title a source
+    gives that ISBN."""
+    path = prep._store(tmp_path)
+    prep._link(path, "ebooks", "ebook", EDITION_LINK)
+    report = prep._prepare_ebook(
+        path,
+        (
+            google_volumes(
+                (prep.ISBN, "Linked Title in Another Tongue", LINKED_AUTHOR)
+            ),
+            _linked_edition(),
+        ),
+    )
+    records = [
+        (provider, candidate)
+        for provider in report.providers
+        for candidate in provider.candidates
+    ]
+    assert {provider.provider for provider, _ in records} == {
+        "google_books",
+        "open_library",
+    }
+    assert not any(
+        names_another_book_than_the_link(report, provider, candidate)
+        for provider, candidate in records
+    )
+
+
+def test_another_books_recording_decides_nothing_for_a_linked_audiobook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file carries another recording's ASIN, so Audible and Audnexus
+    answer with that recording's title, authors and narrators."""
+    product = payload("audible_search")["products"][0]
+    recording = (audiobooks.AUDIO_TITLE, audiobooks.AUDIO_AUTHOR)
+    monkeypatch.setattr(audiobooks, "AUDIO_TITLE", "Harbour Lights")
+    monkeypatch.setattr(audiobooks, "AUDIO_AUTHOR", "Bea Linked")
+    report = audiobooks._audio_report(
+        tmp_path,
+        link=OwnerLinkTarget(
+            OwnerLinkScope.WORK, "hardcover", "4321", "Harbour Lights"
+        ),
+        audio=audio_result(
+            (
+                (ClaimKind.DURATION, "58200.000", "embedded_tag", None),
+                (ClaimKind.ASIN, product["asin"], "embedded_tag", None),
+            )
+        ),
+        current={
+            TargetDestination.TITLE: "Current Name",
+            TargetDestination.AUTHORS: ("Current Person",),
+        },
+    )
+    results = {result.destination: result for result in evaluate_report(report).results}
+    offered = {
+        destination: {value.value.value for value in result.alternatives}
+        for destination, result in results.items()
+    }
+    # The recording is offered beside the linked book, whose author Hardcover
+    # names without a role, and nothing of it is chosen.
+    assert {recording[0], "Harbour Lights"} <= offered[TargetDestination.TITLE]
+    assert {(recording[1],), ("Bea Linked",)} <= offered[TargetDestination.AUTHORS]
+    assert not {
+        destination.value
+        for destination, result in results.items()
+        if result.outcome.value == "propose_change"
+    }

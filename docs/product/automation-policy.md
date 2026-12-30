@@ -253,7 +253,10 @@ asked ([ADR-0104](../architecture/decisions/0104-owner-identity-links.md)).
 The records the link brings in count like any other match, at every Book
 matching level and for every field, including a recording whose running time
 only you accepted
-([Find this book](find-this-book.md#after-a-link-changes)).
+([Find this book](find-this-book.md#after-a-link-changes)). A record that names
+another book than the linked one, often found by a wrong ISBN or ASIN in the
+file, decides nothing: its values stay choices, and a title or author that
+would go against the linked record is left to you.
 
 Agreement counts only between independent sources. Several metadata sources
 repeating one upstream record are one source, and so are package metadata and
@@ -314,7 +317,9 @@ depends on leaves the field to you, and so does:
 
 Fixed words in titles, subtitles, edition statements and contributor roles
 mark a part, translation or collection, and one they do not name is not
-refused.
+refused. A word such as "Translation" or "Abridged" in a title counts only where
+it labels the edition, as in "(Abridged)" or ": A New Translation", and not in a
+name such as "Lost in Adaptation".
 
 ### Why nothing was chosen
 
@@ -502,7 +507,9 @@ Under `primary_narrative`, `source_order` and `all_qualified`, an automatic fill
 writes one series. When the chosen list has several, an audiobook gets the first
 listed. An ebook is left to you, because Automatic cannot add the others later
 ([ADR-0119](../architecture/decisions/0119-one-identity-for-each-series.md)).
-You can accept the whole list.
+You can accept the whole list. An empty series is also left to you when two
+records proven to be this book give different series, even if the title allows
+only one of them.
 
 Before that, `primary_narrative` and `source_order` fill an empty series with
 the one the evidence agrees on. Two independent sources give its name and

@@ -1677,6 +1677,27 @@ _RETRY_ROOM_SQL = (
     + str(FIELD_EFFECT_HISTORY_LIMIT - FIELD_EFFECT_ROUND_EVENTS)
     + ")"
 )
+# An automatic change of `field_effects` that ended before anything was sent
+# because its work moved off the case, or its field changed, and whose work has
+# since returned to that case (#2944). A return opens an episode, whose
+# `event_floor` is the last write event before it, so a change that ends on the
+# case as it stands is not released. One that may have been sent never is, and
+# a cover waits to be chosen again.
+_RETURNED_CHANGE_SQL = (
+    "(field_effects.state='stale' AND field_effects.destination!='cover' "
+    "AND json_extract(field_effects.document,'$.failure') "
+    "IN ('authority','dependency','target_changed') "
+    "AND json_extract(field_effects.document,'$.plan.authority.origin')"
+    "='automatic_policy' "
+    "AND NOT EXISTS (SELECT 1 FROM field_effect_events sent "
+    "WHERE sent.plan_id=field_effects.plan_id AND sent.kind='applying') "
+    "AND (SELECT max(ended.rowid) FROM field_effect_events ended "
+    "WHERE ended.plan_id=field_effects.plan_id)<=COALESCE((SELECT "
+    "returned.event_floor FROM review_case_episodes returned "
+    "WHERE returned.review_case_id="
+    "json_extract(field_effects.document,'$.plan.authority.review_case_id')),0) "
+    "AND " + _RETRY_ROOM_SQL.replace("effect.plan_id", "field_effects.plan_id") + ")"
+)
 # A cover that stopped: it is never tried again, so it waits to be chosen
 # again (#2245).
 _COVER_STOPPED_SQL = (

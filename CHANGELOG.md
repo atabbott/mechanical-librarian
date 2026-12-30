@@ -21,6 +21,28 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** When two sources that are both this book
+  give different series, Automatic now asks. It could write one of them when
+  the title held the other's name, as "Tide Cycle and the Glass Harbour" holds
+  "Tide Cycle" (#3014).
+- **Derived regeneration required.** For a book you linked, a source record of
+  another book no longer decides anything, even when the file carries that
+  book's ISBN or ASIN. A title, author, language or other value only it gives
+  asks instead, with the linked book's value offered, and so does a linked title
+  that adds a volume number (#2936).
+- **Derived regeneration required.** A book whose own name holds a word such as
+  "Translation", "Adaptation" or "Abridged" can be matched again. The word now
+  refuses a record only where it labels the edition, as in "(Abridged)" or ": A
+  New Translation" (#3004).
+- **Derived regeneration required.** Saving a wider Book matching now also fills
+  empty descriptions, genres and series on finished books that had nothing left
+  to decide. They used to wait for their next read (#2927).
+- **Derived regeneration required.** A source tag with a hidden character in its
+  name no longer stops the whole book from being prepared. That tag is left out,
+  and a narrator or series list holding such a name is not offered (#2948).
+- An automatic change that was dropped before it was sent, because the value or
+  Book matching had changed, is made after all when the book returns to the same
+  state. A change that was sent, or that you refused, is never repeated (#2944).
 - **Derived regeneration required.** A record found by an ebook's own ISBN can
   now fill its empty series, description or genres when only the writing
   differs: several labels on the title, such as "The Glass Harbour: A Novel

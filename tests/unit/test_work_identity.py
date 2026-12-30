@@ -812,7 +812,7 @@ def test_first_author_prefix_admits_only_with_exact_ordered_authors() -> None:
         ("Ada_Example ~ Plain_Work", "Plain Work"),
         ("Ada_Example_Plain_Work", "Plain Work"),
         ("Ada_Example_-_Plain_Work", "Plain Work Two"),
-        ("Ada_Example_-_Translated_Work", "Translated Work"),
+        ("Ada_Example_-_Plain_Work_(Translated)", "Plain Work (Translated)"),
     ),
     ids=(
         "underscores_only",
@@ -988,12 +988,66 @@ def test_complete_ordered_authors_and_variant_veto_remain_identity_floor() -> No
 
 
 @pytest.mark.parametrize(
+    "title",
+    (
+        "Translation Harbour",
+        "Lost in Adaptation",
+        "Abridged Too Far",
+        "A Variant Sky",
+        "Translated from the Night",
+        "The Translated Harbour and Other Stories",
+        "The Translation",
+        "Variant",
+        "Translation: A Novel",
+    ),
+)
+def test_a_name_that_holds_a_variant_word_is_no_variant(title: str) -> None:
+    assert not work_title_has_variant_marker(title)
+    assert admit_provider_work_identity(
+        local_title=title,
+        local_authors=("Ada Example",),
+        provider_title=title,
+        provider_authors=("Ada Example",),
+        provider_work_identity="work-1",
+    ).admitted
+    # The same words are a label where they are the subtitle.
+    assert work_title_has_variant_marker(title, subtitle=True)
+
+
+@pytest.mark.parametrize(
+    "title",
+    (
+        "The Glass Harbour (Abridged)",
+        "The Glass Harbour (Abridged) [MP3]",
+        "The Glass Harbour [Adapted (Second Edition)]",
+        "The Glass Harbour (Abridged",
+        "The Glass Harbour（Abridged）",
+        "The Glass Harbour: A New Translation",
+        "The Glass Harbour - An Adaptation",
+        "The Glass Harbour—A Translation",
+        "The Glass Harbour, a New Verse Translation",
+        "The Glass Harbour A Modern English Translation",
+        "The Glass Harbour Abridged",
+        "The Glass Harbour Abridgment",
+        "The Glass Harbour Adapted Edition",
+        "The Glass Harbour Variant Text",
+        "The Glass Harbour Translated by Bea Example",
+        "The Glass Harbour / translated and edited by Bea Example",
+        "The Glass Harbour Adapted for Young Readers",
+        "Translation Harbour (Abridged)",
+    ),
+)
+def test_an_edition_label_marks_a_variant(title: str) -> None:
+    assert work_title_has_variant_marker(title)
+
+
+@pytest.mark.parametrize(
     ("local_title", "provider_title"),
     (
-        ("Plain Wórk Translatiòn", "Plain Work Translatión"),
-        ("Plain Wórk Adaptatiòn", "Plain Work Adaptatión"),
-        ("Plain Wórk Abridgemènt", "Plain Work Abridgément"),
-        ("Plain Wórk Variànt", "Plain Work Varíant"),
+        ("Plain Wórk (Translatiòn)", "Plain Work (Translatión)"),
+        ("Plain Wórk (Adaptatiòn)", "Plain Work (Adaptatión)"),
+        ("Plain Wórk (Abridgemènt)", "Plain Work (Abridgément)"),
+        ("Plain Wórk (Variànt)", "Plain Work (Varíant)"),
     ),
     ids=("translation", "adaptation", "abridgement", "variant"),
 )
@@ -1028,10 +1082,10 @@ def test_latin_fold_cannot_reveal_and_admit_a_variant_marker(
 @pytest.mark.parametrize(
     "title",
     (
-        "Plain Wórk Translatiòn",
-        "Plain Wórk Adaptatiòn",
+        "Plain Wórk New Translatiòn",
+        "Plain Wórk New Adaptatiòn",
         "Plain Wórk Abridgemènt",
-        "Plain Wórk Variànt",
+        "Plain Wórk Variànt Text",
     ),
     ids=("translation", "adaptation", "abridgement", "variant"),
 )

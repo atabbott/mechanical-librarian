@@ -1281,6 +1281,10 @@ _REVIEW_WORK_SQL = (
     # now or Retry or a changed input.
     "failure_count INTEGER NOT NULL DEFAULT 0 CHECK(failure_count BETWEEN 0 AND 5), "
     "failed_retry_at INTEGER DEFAULT 0 CHECK(failed_retry_at IS NULL OR failed_retry_at>=0), "
+    # #2927: the Book matching level under which the work last ended with no
+    # case, or was found to have nothing that level could fill.
+    "no_case_level TEXT CHECK(no_case_level IS NULL OR no_case_level IN "
+    "('identifier','title_and_creator_exact','title_and_creator')), "
     "updated_at INTEGER NOT NULL CHECK(updated_at>=0), "
     "CHECK((presentation_recovery_cycle_id IS NULL AND presentation_recovery_stage IS NULL AND presentation_recovery_outcome IS NULL) OR (presentation_recovery_cycle_id IS NOT NULL AND presentation_recovery_stage IS NOT NULL)), "
     "CHECK((state='complete')=(outcome IS NOT NULL)), "
@@ -2875,7 +2879,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 16
-DERIVED_VERSION = 89
+DERIVED_VERSION = 90
 
 
 def _whole(column: str, minimum: int) -> str:

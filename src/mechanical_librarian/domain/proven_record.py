@@ -71,6 +71,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import (
     LevelEvidence,
+    names_another_book_than_the_link,
     owner_link_holds,
     provider_candidate_represents_target_series_work,
     series_name_equivalence_key,
@@ -82,6 +83,7 @@ from mechanical_librarian.domain.work_identity import (
     decoration_names_volume,
     direct_work_title_election_matches,
     ebook_series_decoration,
+    edition_label_holds,
     series_position_title_agrees,
     work_title_has_variant_marker,
 )
@@ -853,8 +855,11 @@ def record_contradicts_book(
     Martin", "George R. R. Martin"); and a book title that is only a series
     and a position ("Culture Book 8") agrees with a record whose own series
     names that series at that position, by the same authors. Without
-    ``identifier_lookups`` the first is not read.
+    ``identifier_lookups`` the first is not read. A record of another book than
+    the one the owner linked always contradicts it (#2936).
     """
+    if names_another_book_than_the_link(report, provider, candidate):
+        return True
     context = report_work_identity_context(report)
     if context is None or (
         identifier_lookups and own_identifier_lookup(report, provider, candidate)
@@ -1072,11 +1077,18 @@ def _translation_or_adaptation(
     language is known and the record states only languages among it: an
     English edition of a translated novel is the English book (#1311).
     """
-    titles = _record_texts(candidate, _TITLE_KINDS)
+
+    def labelled(pattern: re.Pattern[str]) -> bool:
+        return any(
+            edition_label_holds(pattern, text, subtitle=kind is ClaimKind.SUBTITLE)
+            for kind in _TITLE_KINDS
+            for text in _record_texts(candidate, frozenset({kind}))
+        )
+
     if any(
         claim.kind is ClaimKind.CONTRIBUTOR and claim.role in _ADAPTATION_ROLES
         for claim in candidate.claims
-    ) or any(_ADAPTATION.search(text) is not None for text in titles):
+    ) or labelled(_ADAPTATION):
         return True
     translation = (
         any(
@@ -1087,7 +1099,7 @@ def _translation_or_adaptation(
             evidence.kind is ProviderEvidenceKind.TRANSLATION_STATEMENT
             for evidence in candidate.evidence
         )
-        or any(_TRANSLATION.search(text) is not None for text in titles)
+        or labelled(_TRANSLATION)
     )
     if not translation:
         return False

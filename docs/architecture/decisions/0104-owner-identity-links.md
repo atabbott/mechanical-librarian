@@ -345,8 +345,9 @@ decision. What follows from it:
 - **Counting sources never outvotes the link.** Where the linked record states
   another title, another volume of the series included, or other authors than
   the ones ADR-0067's written-form rules would keep or write, the field asks
-  and the linked value stays a choice. The older title and author rules, and an
-  audiobook's exact recording, are not limited this way yet (#2936).
+  and the linked value stays a choice. Every title and author rule and an
+  audiobook's exact recording are limited this way (see the
+  [#2936 amendment](#amendment-a-record-of-another-book-decides-nothing-2936)).
 - **An edition link names the book's own ISBN; the file's ISBN does not.** So
   a rule that relies on a record the book's own ISBN reached reads the linked
   record there: a name turned round (ADR-0067) and a language the sources
@@ -389,3 +390,29 @@ change. The versions are `fixed-conservative-v69`,
 `shadow-outcome-set-v13`, `cover-identity-report-v5`,
 `cover-policy-report-v7`, `cover-consideration-v13` and
 `review-case-detail-v23`.
+
+## Amendment: a record of another book decides nothing (#2936)
+
+- Status: proposed
+
+While a link stands, a record names another book when its title or authors
+contradict the linked record's. Another volume of the same series is another
+book. When either record names no authors, their titles alone are compared. The
+authors are the same when their names are only written differently ("J. R.
+Reed" and "J.R. Reed", or a middle name one record leaves out) or when one
+record lists some of the other's, except where a recording has to be proven. A
+record of the edition the owner linked, found by that edition's ISBN, never
+names another book.
+
+- **It supports no field.** Automatic writes no value that only such records
+  give, and they do not count as sources for a value the linked book also has.
+  This holds for a language, a publisher, a date, genres and every other field.
+  The value stays a choice.
+- **An ASIN that only the file and such a record state asks.** The file's number
+  is what found the other book.
+- **Titles and authors ask.** A title or authors that a rule would keep or write
+  against the linked record are left to the owner, with the linked value
+  offered. A volume number the linked title adds ("The Glass Harbour: Book 2")
+  is a difference, not decoration.
+- **Authors the linked record names without a role are offered.** They are never
+  written automatically, because the source does not say that they are authors.
