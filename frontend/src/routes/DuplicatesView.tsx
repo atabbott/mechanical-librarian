@@ -1,6 +1,6 @@
 import { Isolates } from '../components/Isolates'
-import { Link, useNavigate } from '@tanstack/react-router'
-import { useRef, useState, useSyncExternalStore } from 'react'
+import { Link, useBlocker, useNavigate } from '@tanstack/react-router'
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 import type { DuplicateGroup, DuplicatesMatch, DuplicatesView as DuplicatesRead } from '../api/http'
 import { Dropdown } from '../components/Dropdown'
@@ -113,12 +113,88 @@ function Summary({ groups }: { groups: readonly DuplicateGroup[] }) {
 const unfinished = (read: DuplicatesRead) =>
   read.comparison === 'in_progress' || read.comparison === 'not_started'
 
+function Coverage({ read }: { read: DuplicatesRead }) {
+  if (!(unfinished(read) || read.left_out || read.no_main_file || read.unread_files)) return null
+  return (
+    <div className="dup-coverage">
+      <strong>{unfinished(read) ? 'Comparison incomplete' : 'Some items were not compared'}</strong>
+      {read.left_out ? (
+        <span>
+          {read.left_out.toLocaleString('en-US')} {read.left_out === 1 ? 'item is' : 'items are'} in
+          folders Mechanical Librarian can’t see.
+        </span>
+      ) : null}
+      <button
+        type="button"
+        aria-controls="dup-details"
+        onClick={() => document.getElementById('dup-details')?.focus()}
+      >
+        View details
+      </button>
+    </div>
+  )
+}
+
+// Group, search, page and Match changes all stay in this view. Only leaving
+// it discards the owner's selection and the copies they chose to keep.
+function LeaveDuplicates({ changed }: { changed: boolean }) {
+  const blocker = useBlocker({
+    disabled: !changed,
+    withResolver: true,
+    shouldBlockFn: ({ next }) => next.routeId !== '/library' || next.search.view !== 'duplicates',
+  })
+  const dialog = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => {
+    const element = dialog.current
+    if (!element || blocker.status !== 'blocked') return
+    const trigger = document.activeElement
+    element.showModal()
+    element.querySelector('button')?.focus()
+    return () => {
+      element.close()
+      if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true })
+    }
+  }, [blocker.status])
+  if (blocker.status !== 'blocked') return null
+  return (
+    <dialog
+      ref={dialog}
+      className="dup-leave"
+      aria-labelledby="dup-leave-title"
+      aria-describedby="dup-leave-body"
+      onCancel={(event) => {
+        event.preventDefault()
+        blocker.reset()
+      }}
+    >
+      <h2 id="dup-leave-title">Leave Duplicates?</h2>
+      <p id="dup-leave-body">
+        You’ll lose your selections and Keep choices. Your files will stay where they are.
+      </p>
+      <div className="actions">
+        <button type="button" className="button-primary" onClick={blocker.reset}>
+          Stay in Duplicates
+        </button>
+        <button type="button" onClick={blocker.proceed}>
+          Leave and clear choices
+        </button>
+      </div>
+    </dialog>
+  )
+}
+
 // The notes on what the copies above leave out: a comparison not finished,
 // pairs, the items and files not compared, and the works resolved since the
 // last scan.
 function Others({ read }: { read: DuplicatesRead }) {
   return (
-    <div className="dup-others">
+    <div
+      className="dup-others"
+      role="group"
+      aria-label="Comparison details"
+      id="dup-details"
+      tabIndex={-1}
+    >
       {unfinished(read) ? <p className="dup-not-finished">{copy.notFinished}</p> : null}
       {read.pairs.length ? (
         <section aria-labelledby="dup-pairs">
@@ -230,6 +306,7 @@ export default function DuplicatesView() {
     })
   const heading = (
     <header className="library-header">
+      <LeaveDuplicates changed={Object.keys(keeps).length > 0 || Object.keys(picked).length > 0} />
       <div className="library-title">
         <h1 data-route-focus tabIndex={-1}>
           Library
@@ -253,12 +330,19 @@ export default function DuplicatesView() {
     )
   // Another level is reading while the last one's groups stay on screen.
   const switching = read.isPlaceholderData
+  const compactDetail = phone && open !== undefined
+  const notice = all.length ? (
+    <p className="dup-transient">
+      Your selections and Keep choices last only while Duplicates is open.
+    </p>
+  ) : null
   const head = (
     <>
       <div className="library-works-heading">
         <h2 id="dup-side-title">{copy.heading}</h2>
         <span>{copy.count(all)}</span>
       </div>
+      {read.data ? <Coverage read={read.data} /> : null}
       <div className="dup-match">
         <span aria-hidden="true">{copy.match}</span>
         <Dropdown
@@ -299,6 +383,7 @@ export default function DuplicatesView() {
         onSubmit={submitSearch}
         inputRef={searchInput}
       />
+      {compactDetail ? null : notice}
     </>
   )
   const below = read.data ? (
@@ -325,6 +410,7 @@ export default function DuplicatesView() {
         </div>
       ) : (
         <>
+          {compactDetail ? notice : null}
           <DuplicatesCompare
             groups={groups}
             all={all}

@@ -407,6 +407,55 @@ describe('Library → Duplicates (#1342)', () => {
     expect(screen.queryByRole('radio', { name: 'Copy 3 Keep' })).toBeNull()
   })
 
+  it('links incomplete coverage at the count to the full comparison details', async () => {
+    const user = userEvent.setup()
+    open(
+      duplicatesHttp(
+        duplicatesRead({ comparison: 'in_progress', left_out: 1287, unread_files: 1 }),
+      ),
+    )
+    const panel = await side()
+    expect(within(panel).getByText('Comparison incomplete')).toBeVisible()
+    expect(within(panel).getByText(/^1,287 items are in folders/u)).toBeVisible()
+    await user.click(within(panel).getByRole('button', { name: 'View details' }))
+    const notes = screen.getByRole('group', { name: 'Comparison details' })
+    expect(notes).toHaveFocus()
+    expect(within(notes).getByText(/^1 file could not be read/u)).toBeVisible()
+  })
+
+  it.each(['selection', 'Keep choice'])(
+    'guards a temporary %s when leaving Duplicates',
+    async (kind) => {
+      const user = userEvent.setup()
+      const { router } = open(duplicatesHttp(duplicatesRead()))
+      const panel = await side()
+      expect(within(panel).getByText(/Your selections and Keep choices/u)).toBeVisible()
+      const choice =
+        kind === 'selection'
+          ? within(panel).getByRole('checkbox', { name: `Select ${harbour.title}` })
+          : within(await detail('Harbour')).getByRole('radio', { name: 'Copy 2 Keep' })
+      await user.click(choice)
+      const leave = screen.getByRole('button', { name: 'Works' })
+      await user.click(leave)
+      const dialog = await screen.findByRole('dialog', { name: 'Leave Duplicates?' })
+      expect(within(dialog).getByRole('button', { name: 'Stay in Duplicates' })).toHaveFocus()
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(choice).toBeChecked()
+      expect(router.state.location.search.view).toBe('duplicates')
+      await user.click(leave)
+      await user.click(await screen.findByRole('button', { name: 'Leave and clear choices' }))
+      await waitFor(() => expect(router.state.location.search.view).toBeUndefined())
+      await user.click(await screen.findByRole('button', { name: 'Duplicates' }))
+      expect(
+        within(await side()).getByRole('checkbox', { name: `Select ${harbour.title}` }),
+      ).not.toBeChecked()
+      expect(
+        within(await detail('Harbour')).getByRole('radio', { name: 'Copy 1 Keep' }),
+      ).toBeChecked()
+    },
+  )
+
   it('says pairs, resolved works and left-out works', async () => {
     open(
       duplicatesHttp(
@@ -432,8 +481,7 @@ describe('Library → Duplicates (#1342)', () => {
     ])
     // The pairs region holds the pairs only. The notes after it: the items
     // not compared, counted with a thousands separator, then the resolved
-    // line. None of them sits above the list. Nothing says files are not
-    // listed yet (#1344).
+    // line. The short coverage notice links here from the count.
     expect(within(pairs).queryByText(/Resolved/u)).toBeNull()
     const others = pairs.closest<HTMLElement>('.dup-others')
     if (!others) throw new Error('the notes')

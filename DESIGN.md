@@ -290,6 +290,9 @@ the top of the window. Below 1200px of shell width the product name recedes
 and the mark remains, and the masthead keeps one row above 760px. Attention
 stays contextual to Library instead of competing as a permanent destination.
 
+Duplicates shows incomplete coverage beside the counts. When leaving would
+clear selections or Keep choices, the owner can stay or confirm leaving.
+
 Wide task surfaces use asymmetric grids. Library pairs a sticky work index with
 a flexible preview: from 1200px the index is up to 300px wide, or `10.5rem`
 where enlarged text makes that larger; from 1025px to 1199px it takes about a

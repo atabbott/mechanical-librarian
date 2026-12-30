@@ -167,6 +167,10 @@ Works whose files are one can have other titles and authors. The comparison
 then shows a "Title" row and an "Author" row, each only when the works differ
 in it, marked like the other rows that differ.
 
+When comparison is incomplete or leaves out items, a notice beside the work
+count shows how many items have folders Mechanical Librarian can’t see, if
+any. “View details” goes to the full explanation below the list.
+
 Under the list, the page says:
 
 - while the day's comparison has not finished: "Mechanical Librarian has not
@@ -206,8 +210,10 @@ folder is left out there is nothing to copy, and the note says why.
 
 ## Keep choices and Resolved
 
-Keep choices and the selection live only on the open page. They are not stored
-and are lost when you leave the view; nothing is sent to the server.
+Keep choices and selections last while Duplicates stays open. You can change
+the search, page or Match level without losing them. If you leave with choices
+or selections, you can stay or clear them and leave. Neither action moves a
+file or sends your choices to the server.
 
 Groups are worked out each time the page reads them. The page receives at most
 the first 5,000: Same file, then Same edition, then Same work, each in title
