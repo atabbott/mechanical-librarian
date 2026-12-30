@@ -2910,7 +2910,7 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .permission-counts > div { min-width:0; }
 .activity-consent-library li { min-width:0; }
 @media (max-width:760px) {
-  .cm-activity-route > .cm-page-heading .activity-view-switch { order:2; flex:1 1 100%; margin:0; }
+  .cm-activity-route > .cm-page-heading .activity-view-switch { flex:1 1 100%; margin:0; }
   .activity-view-switch .cm-segmented { width:100%; }
   .activity-consent-library > .activity-permission-summary .permission-counts { justify-self:stretch; }
   .activity-permission-summary > button { justify-self:start; }

@@ -986,8 +986,9 @@ def test_more_stays_on_screen_on_a_work_with_no_find_this_book(
 
 
 @pytest.mark.parametrize("width", [390, 800])
+@pytest.mark.parametrize("activation", ["keyboard", "click"])
 def test_more_opens_above_near_viewport_bottom_and_resets_on_resize(
-    browser: Browser, width: int
+    browser: Browser, width: int, activation: str
 ) -> None:
     page = _page(browser, _Served(view=_view(offered=False)), width=width, height=1200)
     try:
@@ -1018,33 +1019,32 @@ def test_more_opens_above_near_viewport_bottom_and_resets_on_resize(
           scrollX, scrollY, viewportY: box.y
         } }"""
         workspace = page.locator(".workspace-detail")
-        for activation in ("keyboard", "click"):
-            before = workspace.evaluate(geometry)
-            page.keyboard.press("Escape")
-            expect(menu).to_be_hidden()
-            expect(more).to_be_focused()
-            assert workspace.evaluate(geometry) == before
-            if activation == "keyboard":
-                page.keyboard.press("Enter")
-            else:
-                more.click()
-            expect(menu.get_by_role("link", name="History", exact=True)).to_be_visible()
-            reopened = workspace.evaluate(geometry)
-            # Keyboard reopening must not scroll or move the workspace. A
-            # Playwright click may scroll its target into view, so compare
-            # document-space geometry independently from viewport scrolling.
-            if activation == "keyboard":
-                assert reopened == before
-            assert {k: before[k] for k in ("x", "y", "width", "height")} == {
-                k: reopened[k] for k in ("x", "y", "width", "height")
-            }
-            trigger = more.bounding_box()
-            box = menu.bounding_box()
-            assert trigger is not None and box is not None
-            assert box["x"] >= 0 and box["x"] + box["width"] <= width, box
-            assert box["y"] >= 0 and box["y"] + box["height"] <= height, box
-            assert box["y"] + box["height"] <= trigger["y"], (box, trigger)
-            assert menu.evaluate(_LIST_EDGES_PAINTED), box
+        before = workspace.evaluate(geometry)
+        page.keyboard.press("Escape")
+        expect(menu).to_be_hidden()
+        expect(more).to_be_focused()
+        assert workspace.evaluate(geometry) == before
+        if activation == "keyboard":
+            page.keyboard.press("Enter")
+        else:
+            more.click()
+        expect(menu.get_by_role("link", name="History", exact=True)).to_be_visible()
+        reopened = workspace.evaluate(geometry)
+        # Keyboard reopening must not scroll or move the workspace. A
+        # Playwright click may scroll its target into view, so compare
+        # document-space geometry independently from viewport scrolling.
+        if activation == "keyboard":
+            assert reopened == before
+        assert {k: before[k] for k in ("x", "y", "width", "height")} == {
+            k: reopened[k] for k in ("x", "y", "width", "height")
+        }
+        trigger = more.bounding_box()
+        box = menu.bounding_box()
+        assert trigger is not None and box is not None
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width, box
+        assert box["y"] >= 0 and box["y"] + box["height"] <= height, box
+        assert box["y"] + box["height"] <= trigger["y"], (box, trigger)
+        assert menu.evaluate(_LIST_EDGES_PAINTED), box
         page.set_viewport_size({"width": width, "height": 1200})
         page.wait_for_function(
             """() => document.querySelector('.work-more-list').getBoundingClientRect().top
@@ -1054,6 +1054,108 @@ def test_more_opens_above_near_viewport_bottom_and_resets_on_resize(
         assert box is not None
         assert box["x"] >= 0 and box["x"] + box["width"] <= width, box
         assert box["y"] >= 0 and box["y"] + box["height"] <= 1200, box
+        assert menu.evaluate(_LIST_EDGES_PAINTED), box
+    finally:
+        page.close()
+
+
+def test_more_scrolls_into_view_when_neither_initial_side_fits(
+    browser: Browser,
+) -> None:
+    page = _page(browser, _Served(browser_address=_ADDRESS), width=1440, height=1200)
+    try:
+        _open_case(page)
+        more = _actions(page).get_by_role("button", name="More for this work")
+        more.click()
+        menu = page.locator(".work-more-list")
+        expect(menu.get_by_role("link")).to_have_count(2)
+        box = menu.bounding_box()
+        trigger = more.bounding_box()
+        assert box is not None and trigger is not None
+        page.keyboard.press("Escape")
+        height = int(trigger["y"] + trigger["height"]) + 8
+        page.set_viewport_size({"width": 1440, "height": height})
+        trigger = more.bounding_box()
+        header = page.locator(".selected-work-header").bounding_box()
+        assert trigger is not None and header is not None
+        # The normal list exceeds the viewport; above would leave its clipped
+        # header. Opening must scroll the normal placement into usable view.
+        assert trigger["y"] + trigger["height"] + box["height"] - 4 > height
+        assert trigger["y"] - box["height"] - 4 < header["y"]
+        expect(more).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(menu.get_by_role("link", name="History", exact=True)).to_be_in_viewport(
+            ratio=1
+        )
+        expect(
+            menu.get_by_role("link", name="Open in Audiobookshelf")
+        ).to_be_in_viewport(ratio=1)
+        box = menu.bounding_box()
+        assert box is not None
+        assert box["y"] >= 0 and box["y"] + box["height"] <= height, box
+        assert menu.evaluate(_LIST_EDGES_PAINTED), box
+        page.keyboard.press("Tab")
+        expect(menu.get_by_role("link", name="History", exact=True)).to_be_focused()
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [390, 800])
+def test_lifted_more_flips_on_wheel_scroll_clear_of_masthead(
+    browser: Browser, width: int
+) -> None:
+    page = _page(browser, _Served(view=_view(offered=False)), width=width, height=1200)
+    try:
+        _open_case(page)
+        more = _actions(page).get_by_role("button", name="More for this work")
+        more.click()
+        menu = page.locator(".work-more-list")
+        history = menu.get_by_role("link", name="History", exact=True)
+        expect(history).to_be_visible()
+        trigger = more.bounding_box()
+        assert trigger is not None
+        height = int(trigger["y"] + trigger["height"]) + 8
+        page.set_viewport_size({"width": width, "height": height})
+        page.wait_for_function(
+            """() => document.querySelector('.work-more-list').getBoundingClientRect().bottom
+              <= document.querySelector('.work-more > button').getBoundingClientRect().top"""
+        )
+        box = menu.bounding_box()
+        trigger = more.bounding_box()
+        assert box is not None and trigger is not None
+        assert box["y"] + box["height"] <= trigger["y"], (box, trigger)
+        assert menu.evaluate(_LIST_EDGES_PAINTED), box
+        history.focus()
+        masthead = page.locator(".masthead")
+        sticky = masthead.evaluate(
+            "node => getComputedStyle(node).position === 'sticky'"
+        )
+        if width == 800:
+            assert sticky
+        clearance = (
+            masthead.evaluate("node => node.getBoundingClientRect().bottom")
+            if sticky
+            else 0
+        )
+        # Keep More visible, but move its old lifted list across the viewport
+        # top (or sticky masthead). The list must flip below without a resize.
+        delta = trigger["y"] - clearance - box["height"] / 2
+        before = page.evaluate("scrollY")
+        page.mouse.move(width - 20, height - 20)
+        page.mouse.wheel(0, delta)
+        page.wait_for_function(
+            "expected => scrollY >= expected - 1", arg=before + delta
+        )
+        expect(history).to_be_focused()
+        expect(more).to_be_in_viewport(ratio=1)
+        expect(history).to_be_visible()
+        box = menu.bounding_box()
+        trigger = more.bounding_box()
+        assert box is not None and trigger is not None
+        assert box["y"] > trigger["y"], (box, trigger)
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width, box
+        assert box["y"] >= clearance, box
+        assert box["y"] + box["height"] <= height, box
         assert menu.evaluate(_LIST_EDGES_PAINTED), box
     finally:
         page.close()

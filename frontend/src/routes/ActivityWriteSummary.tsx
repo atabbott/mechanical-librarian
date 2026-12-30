@@ -48,7 +48,7 @@ export function ActivityWriteSummary({
               : ''
   return (
     <section className="activity-write-summary" aria-labelledby="write-consent-title">
-      <div>
+      <div aria-live="polite" aria-atomic="true">
         <h2 id="write-consent-title">{heading}</h2>
         {consent.lapsed && consent.actionable && state === 'off' ? <p>{consent.lapsed}</p> : null}
         <p>

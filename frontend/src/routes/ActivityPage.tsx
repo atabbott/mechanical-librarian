@@ -454,7 +454,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     section?.scrollIntoView({ block: 'nearest' })
   }, [consentOpen])
   const closeConsentReview = (succeeded = false) => {
-    closedReview.current = true
+    closedReview.current = router.state.location.hash === 'activity-consent'
     openingPermissionCheck.current = false
     setConsentOpen(false)
     setDiscarded(null)
@@ -537,8 +537,8 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     retry: false,
     // A new command starts silent, so even an identical outcome is announced.
     onMutate: () => setStatus(''),
-    onSuccess: async () => {
-      closeConsentReview(true)
+    onSuccess: async (_result, command) => {
+      if (command.path === 'activity/consent') closeConsentReview(true)
       setStatus('The change was made.')
       await invalidateForegroundQueries(queryClient, { queryKey: ['activity'] })
     },

@@ -7383,6 +7383,81 @@ it('switches genuine Activity views, keeps a current permission draft and preser
   expect(http.activityCommand).not.toHaveBeenCalled()
 })
 
+it.each([false, true])(
+  'keeps permission selections and subsequent view focus after a write pause toggle from paused=%s',
+  async (paused) => {
+    const user = userEvent.setup()
+    const enabled = {
+      connection: 'primary',
+      library: 'already-enabled',
+      prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
+    }
+    let current: ActivityView = {
+      ...permissionHistory,
+      paused,
+      configured_libraries: [...permissionHistory.configured_libraries, enabled],
+      consented_libraries: [enabled],
+      enabled_libraries: [enabled],
+      capabilities: [
+        ...permissionHistory.capabilities,
+        {
+          connection: 'primary',
+          library: 'already-enabled',
+          state: 'allowed' as const,
+          destinations: [
+            { destination: 'title', state: 'allowed' as const, consented: true, prepared: 0 },
+          ],
+        },
+      ],
+    }
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockImplementation(async () => current)
+    vi.mocked(http.getActivityConsent).mockImplementation(async () => consentOf(current))
+    vi.mocked(http.getActivityPermissionReadiness).mockResolvedValue(permissionReadiness(current))
+    vi.mocked(http.activityCommand).mockImplementation(async () => {
+      current = { ...current, paused: !paused }
+      // The command answers 204; the subsequent Activity read supplies state.
+      return undefined
+    })
+    renderRoute('/activity', http)
+    await screen.findByRole('heading', { name: 'Activity' })
+    const views = screen.getByRole('group', { name: 'Activity views' })
+    await user.click(within(views).getByRole('button', { name: 'Write permissions' }))
+    await user.click(await screen.findByRole('checkbox', { name: /fiction/ }))
+    await user.click(within(views).getByRole('button', { name: 'Events' }))
+    await openActivityAuthority(user)
+    await user.click(
+      screen.getByRole('button', { name: paused ? 'Resume writes' : 'Pause writes' }),
+    )
+    await screen.findByText('The change was made.')
+    await user.click(within(views).getByRole('button', { name: 'Progress' }))
+    expect(document.getElementById('activity-library-progress')).toHaveFocus()
+    await user.click(within(views).getByRole('button', { name: 'Write permissions' }))
+    expect(await screen.findByRole('checkbox', { name: /fiction/ })).toBeChecked()
+    expect(http.getActivityPermissionReadiness).toHaveBeenCalledOnce()
+    expect(http.activityCommand).toHaveBeenCalledOnce()
+  },
+)
+
+it('announces changing write counts politely without including the review action', async () => {
+  let current = {
+    ...permissionHistory,
+    waiting: { ...permissionHistory.waiting, awaiting_permission: 1 },
+  }
+  const http = { ...createHttp(), getActivity: vi.fn(async () => current) }
+  const { queryClient } = renderRoute('/activity', http)
+  const summary = await screen.findByRole('region', { name: 'Writes off' })
+  const live = summary.querySelector('[aria-live="polite"]')
+  expect(live).toHaveTextContent('1 waiting for permission.')
+  expect(live).toHaveAttribute('aria-atomic', 'true')
+  const review = within(summary).getByRole('button', { name: 'Review write permissions' })
+  expect(live?.contains(review)).toBe(false)
+  current = { ...current, waiting: { ...current.waiting, awaiting_permission: 2 } }
+  await act(() => queryClient.invalidateQueries({ queryKey: ['activity'] }))
+  expect(live).toHaveTextContent('2 waiting for permission.')
+  expect(live).not.toHaveTextContent('Review write permissions')
+})
+
 it('counts checked plan groups and expands a large library independently of permission selection', async () => {
   const user = userEvent.setup()
   const http = createHttp()

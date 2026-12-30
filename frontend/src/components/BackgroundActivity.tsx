@@ -273,6 +273,7 @@ export const BackgroundActivity = ({
     if (heading && panel) {
       panel.scrollTop +=
         heading.getBoundingClientRect().top - panel.getBoundingClientRect().top - 16
+      heading.scrollIntoView({ block: 'nearest' })
     }
   }, [sourceRequest])
   const shown = useRef(false)
@@ -298,6 +299,13 @@ export const BackgroundActivity = ({
     else if (open) shown.current = true
     if (!open && shown.current) {
       shown.current = false
+      // Clearing the final outcome also removes an otherwise empty trigger.
+      if (
+        !data?.libraries.length &&
+        !throttling?.entries.length &&
+        document.activeElement === trigger.current
+      )
+        document.getElementById('main-content')?.focus({ preventScroll: true })
       retry.clear()
     }
   })

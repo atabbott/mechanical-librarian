@@ -32,7 +32,7 @@ function MoreMenu({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     const shown = menu.current
     if (!open || !shown) return
-    const place = () => {
+    const place = (event?: Event) => {
       shown.style.translate = ''
       const box = shown.getBoundingClientRect()
       if (box.width === 0) return
@@ -57,11 +57,22 @@ function MoreMenu({ children }: { children: ReactNode }) {
           ? above - box.top
           : 0
       if (shift !== 0 || lift !== 0) shown.style.translate = `${String(shift)}px ${String(lift)}px`
+      if (box.top + lift < clearance || box.bottom + lift > root.clientHeight) {
+        if (event?.type === 'scroll') {
+          if (shown.contains(document.activeElement)) button.current?.focus({ preventScroll: true })
+          setOpen(false)
+        } else {
+          shown.scrollIntoView({ block: 'nearest' })
+        }
+      }
     }
     place()
     window.addEventListener('resize', place)
+    // A scroll can change which side fits or put the list behind the masthead.
+    window.addEventListener('scroll', place, true)
     return () => {
       window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
       shown.style.translate = ''
     }
   }, [open])
