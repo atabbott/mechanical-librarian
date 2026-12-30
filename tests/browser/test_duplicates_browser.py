@@ -54,6 +54,7 @@ _CUT_OFF = """() => Array.from(
   document.querySelectorAll(
     '.dup-summary-text p, .dup-tier-counts li, .dup-batch button, .dup-batch p,'
       + ' .dup-select button, .dup-select label, .dup-list button,'
+      + ' .dup-coverage, .dup-transient, .dup-leave, .dup-leave button,'
       + ' .dup-match .cm-dropdown-trigger > span,'
       + ' .dup-back, .dup-group-head, .dup-reason, .dup-others p, .dup-others li,'
       + ' .dup-grid tbody th',
@@ -348,6 +349,45 @@ def test_the_wide_view_counts_compares_keeps_and_copies_the_paths_not_kept(
         )
         column.get_by_role("button", name="Clear selection").click()
         expect(page.get_by_role("checkbox", checked=True)).to_have_count(0)
+        column.get_by_role("button", name="View details").click()
+        notes = page.get_by_role("group", name="Comparison details")
+        expect(notes).to_be_focused()
+        expect(notes.get_by_text("1,287 Audiobookshelf items")).to_be_in_viewport()
+    finally:
+        context.close()
+
+
+def test_comparison_details_and_leaving_with_choices_keep_keyboard_focus(
+    browser: Browser,
+) -> None:
+    context = _context(browser, 390)
+    try:
+        page = _open(context)
+        column = page.get_by_role("region", name="Duplicates")
+        expect(column.get_by_text("Comparison incomplete")).to_be_visible()
+        notice = column.locator(".dup-coverage")
+        expect(notice).to_contain_text("1,287 items")
+        expect(notice).to_contain_text("2 items have no main file.")
+        expect(notice).to_contain_text("1 file could not be read.")
+        column.get_by_role("button", name="View details").click()
+        notes = page.get_by_role("group", name="Comparison details")
+        expect(notes).to_be_focused()
+        expect(notes).to_be_in_viewport()
+        selected = page.get_by_role("checkbox", name="Select The Salt Road")
+        selected.check()
+        works = page.get_by_role("button", name="Works", exact=True)
+        works.click()
+        dialog = page.get_by_role("dialog", name="Leave Duplicates?")
+        expect(dialog.get_by_role("button", name="Stay in Duplicates")).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(dialog).to_have_count(0)
+        expect(works).to_be_focused()
+        expect(selected).to_be_checked()
+        works.click()
+        dialog.get_by_role("button", name="Leave and clear choices").click()
+        expect(page.get_by_role("heading", name="Works", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Duplicates", exact=True).click()
+        expect(selected).not_to_be_checked()
     finally:
         context.close()
 
@@ -427,6 +467,12 @@ def test_320_pixels_with_200_percent_text_reads_whole_in_both_themes(
             expect(_list(page)).to_be_visible()
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), f"{scheme} list"
             assert page.evaluate(_CUT_OFF) == [], f"{scheme} list"
+            page.get_by_role("button", name="Works", exact=True).click()
+            leave = page.get_by_role("dialog", name="Leave Duplicates?")
+            expect(leave).to_be_visible()
+            assert page.evaluate(_CUT_OFF) == [], f"{scheme} leave"
+            leave.get_by_role("button", name="Stay in Duplicates").click()
+            expect(leave).to_have_count(0)
             _row(page, "The Cartographer's Daughter").click()
             expect(
                 _detail_heading(page, "The Cartographer's Daughter by Lena Moreau")

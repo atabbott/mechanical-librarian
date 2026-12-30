@@ -649,6 +649,10 @@ brackets are GitHub issues.
 - A library whose write was stopped while SQLite was still writing its journal
   now starts again, and a partly written store is rolled back. Before, it
   refused with "database recovery state is unsupported" (#2052).
+- Duplicates shows separate counts for items and files left out. It asks
+  before clearing selections or Keep choices when you leave. A group that
+  disappears on refresh or a choice you undo by restoring the recommended
+  copy no longer triggers the prompt (#3021).
 - In Library, the line saying a work is being checked against a new Book
   matching setting, or could not be checked, now sits above the field tabs
   with the comparison notice, spaced from them, instead of touching the tabs

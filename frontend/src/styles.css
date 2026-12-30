@@ -2578,6 +2578,15 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .taste-confirmed { margin:-.5rem 0 0; color:var(--soft); font-size:.85rem; }
 
 /* Library → Duplicates (#1342), the compare layout. */
+.dup-coverage { display:grid; margin-top:.5rem; padding:.5rem .65rem 0; border-radius:.55rem; color:var(--notice); background:var(--notice-soft); font-size:.8rem; line-height:1.45; }
+.dup-coverage button { justify-self:start; min-height:44px; padding:0; border:0; color:var(--accent-strong); background:transparent; font-size:inherit; text-decoration:underline; }
+.dup-transient { margin:.5rem 0; color:var(--soft); font-size:.78rem; line-height:1.4; }
+.dup-page > .dup-transient { margin-inline:1rem; }
+.dup-leave { box-sizing:border-box; width:min(30rem,calc(100vw - 2rem)); max-height:calc(100dvh - 2rem); padding:1.25rem; border:1px solid var(--line-strong); border-radius:.75rem; color:var(--ink); background:var(--surface); box-shadow:var(--shadow); }
+.dup-leave::backdrop { background:rgb(23 32 30 / .45); }
+.dup-leave h2 { margin:0; font-size:1.15rem; }
+.dup-leave p { line-height:1.5; }
+.dup-leave .actions { flex-wrap:wrap; }
 .dup-below { margin-top:2rem; }
 .dup-summary-text { display:grid; gap:.5rem; min-width:0; }
 .dup-summary-text p { max-width:70ch; margin:0; color:var(--soft); font-size:.85rem; line-height:1.55; }
