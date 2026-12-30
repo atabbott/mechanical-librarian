@@ -303,6 +303,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # A manual revision: an ebook's own ISBN record proves it when only the
     # writing of its title or authors differs (#2998).
     88: ("5eaa30264efc04a2532e988f82560601f9c0fa55e25067a69c4e04c8348e974c", 2998),
+    # A manual revision: a title marked as an extract or a teaser is not proven
+    # by the whole book's record (#2998).
+    89: ("5eaa30264efc04a2532e988f82560601f9c0fa55e25067a69c4e04c8348e974c", 2998),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

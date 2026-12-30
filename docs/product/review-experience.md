@@ -562,7 +562,11 @@ internal identifiers.
 - History lists your choices and automatic outcomes for the case with their
   times, and a value only where the record links it exactly. An answer kept
   from an earlier read names that read's day and adds no Activity row. A
-  cover choice shows the cover chosen or kept.
+  cover choice shows the cover chosen or kept. When the reviewer was
+  unavailable, the automatic checks describe only what they checked.
+
+If more evidence fails to load, the pages already shown stay in place.
+Try again requests the missing page. History also offers its own retry.
 
 Back to work returns to that work and field in Library. There, History is under
 More; Activity holds it across works.
@@ -597,7 +601,8 @@ Retry failed works shows only while some remain.
 
 ## Activity
 
-Activity opens Events beside Write permissions and Progress. Switching keeps
+Activity is always in the masthead, with no badge. It opens Events beside
+Write permissions and Progress. Switching keeps
 the event filters. Each view keeps write status, urgent conditions and Write
 controls, which hold pause and revocation. Progress holds preparation, upgrades,
 library counts and recovery. View stopped changes clears filters and shows

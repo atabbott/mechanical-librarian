@@ -141,7 +141,7 @@ class GenreListChangeOutcome:
 class GenreListStore(GenreAnswerStore, Protocol):
     def read_genre_name_uses(self, library: str) -> tuple[GenreNameUse, ...]: ...
     def read_genre_works(
-        self, library: str, name_token: str, limit: int
+        self, library: str, name_token: str, limit: int, offset: int = 0
     ) -> tuple[int, tuple[GenreWork, ...]]: ...
     def record_genre_list_change(
         self,
@@ -464,10 +464,14 @@ class GenreLists:
             "exact_token": None if exact is None else genre_name_digest(exact[0]),
         }
 
-    def works(self, labels: Labels, library: str, token: str) -> dict[str, object]:
+    def works(
+        self, labels: Labels, library: str, token: str, page: int = 1
+    ) -> dict[str, object]:
         chosen = self._library(labels, library)
         assert chosen is not None
-        total, works = self._store.read_genre_works(chosen, token, GENRE_WORKS_SHOWN)
+        total, works = self._store.read_genre_works(
+            chosen, token, GENRE_WORKS_SHOWN, (page - 1) * GENRE_WORKS_SHOWN
+        )
         return {
             "schema_version": REVIEW_GENRE_WORKS_SCHEMA,
             "library": chosen,
@@ -483,8 +487,10 @@ class GenreLists:
                 }
                 for work in works[:GENRE_WORKS_SHOWN]
             ],
-            # What Apply offers for the name, and the latest press (#1347).
-            "apply": genre_answer_offer(
+            # Expanding the list never changes which works Apply would reach.
+            "apply": None
+            if page > 1
+            else genre_answer_offer(
                 self._store,
                 chosen,
                 token,

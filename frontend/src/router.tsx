@@ -182,13 +182,17 @@ export const normalizeLibrarySearch = (search: Record<string, unknown>): Library
       ...(open ? { open } : {}),
     }
   }
-  // File health keeps the chosen kind of finding and its page after the first.
+  // File health keeps the filters and its page after the first.
   if (search.view === 'file_health') {
     const page = Number(search.page)
+    const q = bounded(search.q)
+    const library = bounded(search.library)
     return {
       lens,
       view: 'file_health',
       ...(isFileHealthKind(search.kind) ? { kind: search.kind } : {}),
+      ...(q ? { q } : {}),
+      ...(library ? { library } : {}),
       ...(Number.isSafeInteger(page) && page > 1 && page <= 1_000_000 ? { page } : {}),
     }
   }
@@ -298,7 +302,7 @@ export const normalizeActivitySearch = (search: Record<string, unknown>): Activi
     (search.eventType !== undefined && eventType === 'all' && search.eventType !== 'all')
   const stopped = search.result === 'stopped' && !unrecognised
   return {
-    eventType: stopped ? 'all' : eventType,
+    eventType: stopped || unrecognised ? 'all' : eventType,
     ...(stopped ? { result: 'stopped' as const } : {}),
     rangeDays,
     pageSize,

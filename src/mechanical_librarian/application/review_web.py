@@ -893,10 +893,12 @@ class ReviewLibraryStore(Protocol):
     ) -> DuplicateCandidates: ...
     def read_file_health(
         self,
-        libraries: tuple[tuple[str, str], ...] | None,
+        libraries: tuple[tuple[str, str, str], ...] | None,
         kind: str | None,
         limit: int,
         offset: int,
+        search: str | None = None,
+        library: str | None = None,
     ) -> FileHealthPage: ...
     def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]: ...
     def read_name_groups(
@@ -914,7 +916,7 @@ class ReviewLibraryStore(Protocol):
     def read_genre_list(self, library: str) -> tuple[int, EffectiveGenreList]: ...
     def read_genre_name_uses(self, library: str) -> tuple[GenreNameUse, ...]: ...
     def read_genre_works(
-        self, library: str, name_token: str, limit: int
+        self, library: str, name_token: str, limit: int, offset: int = 0
     ) -> tuple[int, tuple[GenreWork, ...]]: ...
     def record_genre_list_change(
         self,

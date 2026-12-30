@@ -65,9 +65,12 @@ def _listed(
     kind: str | None = None,
     page: int = 1,
     labels: dict[tuple[str, str], str] | None = None,
+    search: str | None = None,
+    selected: str | None = None,
 ) -> dict[str, Any]:
     return cast(
-        "dict[str, Any]", read_file_health(library.repository, labels, kind, page)
+        "dict[str, Any]",
+        read_file_health(library.repository, labels, kind, page, search, selected),
     )
 
 
@@ -401,6 +404,67 @@ def test_the_works_are_paged_in_title_order(library: FileHealthLibrary) -> None:
     for page, body in enumerate((first, second, third), start=1):
         assert (body["page"], body["total"], body["works"]) == (page, 54, 54)
         assert _counts(body) == {"format_not_prepared": 54}
+    # Even the last title on a later page can be found from the first.
+    assert _items(_listed(library, search="tHEN")) == ["last"]
+    assert _items(_listed(library, search="same", selected="audiobooks")) == ["z"]
+    assert _items(_listed(library, search="same", selected="ebooks", page=2)) == [
+        "b-50"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("%_", ["pdf"]),
+        ("raübér", ["pdf"]),
+        ("Rauber", ["pdf"]),
+        ("family", ["pdf"]),
+        ("EMBER TIDE PROTOCOL", ["numbered"]),
+        ("Corin Halloway", ["numbered"]),
+        ("missing", []),
+    ],
+    ids=("symbols", "accents", "plain", "library", "title", "author", "nothing"),
+)
+def test_search_matches_the_listed_values_and_leaves_the_counts_alone(
+    library: FileHealthLibrary, query: str, expected: list[str]
+) -> None:
+    library.publish(numbered_audiobook_report(library="audiobooks", item="numbered"))
+    library.scan(
+        catalogued("ebooks", "pdf", "100%_true Räuber", ebook_file("pdf")),
+        catalogued("audiobooks", "flac", "Elsewhere", audio_files(2, "flac")),
+    )
+    labels = {
+        ("primary", "ebooks"): "Family shelf",
+        ("primary", "audiobooks"): "Spoken words",
+    }
+    everything = _listed(library, labels=labels)
+    found = _listed(library, labels=labels, search=query)
+    assert _items(found) == expected
+    assert found["total"] == len(expected)
+    assert (found["works"], found["counts"]) == (3, everything["counts"])
+
+
+def test_search_reads_within_the_chosen_finding_and_library(
+    library: FileHealthLibrary,
+) -> None:
+    library.scan(
+        catalogued("ebooks", "pdf", "100%_true Räuber", ebook_file("pdf")),
+        catalogued("audiobooks", "flac", "Elsewhere", audio_files(2, "flac")),
+    )
+    assert _items(
+        _listed(library, "format_not_prepared", search="Ada Example", selected="ebooks")
+    ) == ["pdf"]
+    assert (
+        _items(
+            _listed(
+                library,
+                labels={("primary", "ebooks"): "Family"},
+                selected="audiobooks",
+                search="Elsewhere",
+            )
+        )
+        == []
+    )
 
 
 def test_only_the_configured_libraries_are_listed(library: FileHealthLibrary) -> None:

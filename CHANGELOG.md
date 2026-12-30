@@ -26,8 +26,9 @@ brackets are GitHub issues.
   differs: several labels on the title, such as "The Glass Harbour: A Novel
   (Tide Cycle Book 2)", a series and number in front of it, or an author's
   initials, accents or middle name. Your policy and the other checks still
-  apply, and a title that gives the record's series another number still asks
-  (#2998).
+  apply, and a title that gives the record's series another number, or is marked
+  as an extract or a teaser, still asks. Once its series is filled, a title that
+  repeats the series can change too (#2998).
 - **Derived regeneration required.** An answer of yours that is still waiting to
   be written is no longer dropped when the book is read again and the field has
   nothing left to choose, for example after an upgrade. It is written once
@@ -661,6 +662,9 @@ brackets are GitHub issues.
 - With enlarged text on a wide window, a work's Evidence, Find this book and
   More now start in line with the cover's left edge, without a stray line and
   indent before them (#2071).
+- File health finds books by title, author or library across every page.
+  Phones show a compact finding picker. Locate book helps you find an item
+  in Audiobookshelf even when it has no page in Works (#3023).
 - A screen reader now hears each cover card's title, its reason line when it
   shows one, and Recommended or Suggested when the card is, as well as the
   action the card's name already gave (#1837).
@@ -716,6 +720,8 @@ brackets are GitHub issues.
   refusal under the button that keeps the typed key. Sign in with ChatGPT
   always ends; on a host whose sandbox cannot run, setup and Settings say so
   and the container log names the failed check (#2011).
+- Genres names the synonyms of a genre and shows more works holding a name,
+  four at a time. Looking through the list leaves Apply unchanged (#3025).
 - The Policy preview reads a field whose sources only repeat its current
   value as No change under both policies. It no longer lists such a field as
   left to you with the sources said to disagree, or counts it as affected
@@ -872,6 +878,9 @@ brackets are GitHub issues.
   its evidence now fails on its own and the run carries on, as an audiobook
   already does, instead of stopping the run. A provider that refused access
   while such an ebook or audiobook was prepared still stops it (#2129).
+- Evidence keeps the pages you have read when the next page fails. Retry
+  Evidence or History in place. History says when the reviewer did not
+  assess a cover’s visual quality (#3026).
 - A work's Recorded evidence reads a performance as Unabridged, Abridged,
   Dramatised or Full cast, and shows rows that read the same once, so an
   audiobook its record marks as a drama twice lists one Dramatised row

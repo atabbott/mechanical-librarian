@@ -76,6 +76,7 @@ export type FileHealthKind = FileHealthDto['counts'][number]['kind']
 export interface FileHealthWork {
   /** The work's connection, library and item, as one list key. */
   key: string
+  address: WorkAddress
   title: string
   authors: readonly string[]
   libraryName: string
@@ -1778,9 +1779,9 @@ export interface ReviewHttp {
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<GenreSearchView>
-  /** The first works holding the name `name` stands for by its token. */
+  /** A page of works holding the name `name` stands for by its token. */
   getGenreWorks(
-    at: { library: string; name: string },
+    at: { library: string; name: string; page?: number },
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<GenreWorksView>
@@ -1802,6 +1803,7 @@ export interface ReviewHttp {
   getFileHealth(
     kind: FileHealthKind | undefined,
     page: number,
+    filters?: Pick<LibrarySearch, 'q' | 'library'>,
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<FileHealthView>
@@ -2475,11 +2477,12 @@ export class ReviewApiClient implements ReviewHttp {
     return await this.read(`/api/v1/library/genres/search?${p}`, signal, workClass)
   }
   async getGenreWorks(
-    at: { library: string; name: string },
+    at: { library: string; name: string; page?: number },
     signal?: AbortSignal,
     workClass: ReadWorkClass = 'foreground',
   ) {
-    const p = new URLSearchParams(at)
+    const p = new URLSearchParams({ library: at.library, name: at.name })
+    if (at.page !== undefined) p.set('page', String(at.page))
     return await this.read(`/api/v1/library/genres/works?${p}`, signal, workClass)
   }
   // A change carries its idempotency key and the revision it read, so a CSRF
@@ -2511,10 +2514,13 @@ export class ReviewApiClient implements ReviewHttp {
   async getFileHealth(
     kind: FileHealthKind | undefined,
     page: number,
+    filters: Pick<LibrarySearch, 'q' | 'library'> = {},
     signal?: AbortSignal,
     workClass: ReadWorkClass = 'foreground',
   ) {
     const p = new URLSearchParams({ ...(kind ? { kind } : {}), page: String(page) })
+    if (filters.q) p.set('q', filters.q)
+    if (filters.library) p.set('library', filters.library)
     return mapFileHealth(await this.read(`/api/v1/library/file-health?${p}`, signal, workClass))
   }
   async getFileCensus(page: number, signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
@@ -3558,6 +3564,7 @@ const mapFileHealth = (value: FileHealthDto): FileHealthView => ({
   total: value.total,
   items: value.items.map((work) => ({
     key: JSON.stringify([work.connection, work.library, work.item]),
+    address: { connection: work.connection, library: work.library, item: work.item },
     title: work.title,
     authors: work.authors,
     libraryName: work.library_display_name,

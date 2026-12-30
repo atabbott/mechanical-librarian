@@ -319,7 +319,8 @@ and the icons so a reconnect line arriving moves nothing; below a 19rem shell
 the status takes a row of its own, held open whether or not anything is in
 it—page padding becomes `1rem 1rem 4rem`, a 16px margin on both sides
 that 390px keeps (enlarged text keeps its `.75rem` there), and Library's
-workspace drops its card frame so the work sits on the page. Focused
+workspace drops its card frame so the work sits on the page. File health
+uses a labelled finding picker above the list at 760px and below. Focused
 refinements at 390px preserve controls and ledger reading order. Nothing
 assumes a viewport wider than 320px.
 
@@ -558,8 +559,8 @@ At 760px and below, Policy uses a labelled section picker above the content.
 Policy uses a chapter-indexed notebook with restrained form controls and a
 sticky impact tray so validation, preview, and activation remain one continuous
 decision. The tray sits under the chapters only, so the chapter index keeps the
-window's whole height and its last controls are never behind the tray. Activity uses a denser ruled ledger: state and owner authority appear
-before filterable event rows, and expanded evidence stays attached to its
+window's whole height and its last controls are never behind the tray. Activity's
+Events view uses a denser ruled ledger, with expanded evidence attached to its
 event. At compact widths both surfaces preserve document order rather than
 compressing their desktop columns. A Policy field says what Automatic does on
 ebooks and on audiobooks ("Not offered." for one that has nothing), unless

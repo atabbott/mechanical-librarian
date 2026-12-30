@@ -447,7 +447,10 @@ function GenreNames({
     )
   return (
     <>
-      <ul className="genres-names" aria-label={copy.namesOf(genre.name)}>
+      <p className="genres-note" id="genre-aliases">
+        <Isolates text={copy.namesOf(isolated(genre.name))} />
+      </p>
+      <ul className="genres-names" aria-labelledby="genre-aliases">
         {held.map((name) => {
           const others =
             name.meaning.kind === 'genres'
