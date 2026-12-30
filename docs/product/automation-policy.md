@@ -397,7 +397,7 @@ choice even if a proposed value equals the current title. The current title is
 kept when two or more sources state it and outnumber every other; your file and
 two sources state it, one found by the book's own ISBN, and one source
 disagrees; or no other title is offered, nor given by its ISBN. The last two
-are for ebooks, and still ask when a record is of another edition. Automatic records the conflict
+are for ebooks, and still ask when a record that agrees is of another edition. Automatic records the conflict
 without suspending automatic titles.
 
 A series name that equals the title (whole normalised tokens) may fill an empty
@@ -577,10 +577,10 @@ placeholder, from one source record tied
 to this exact work, whose text the description adviser also reads
 ([Empty fields](#empty-fields)). A local or embedded description can be
 inspected but never
-fills automatically. The text must be plain, must not consist of a catalogue
-marker such as `(duplicate)` or a page and size line, and must not be mostly
-quoted praise. A text ending at a visible cutoff ("...", "…" or "--") is
-dropped, even the only one. Of several, the fixed order Hardcover, Google
+fills automatically. The text must be plain, must not consist of a
+placeholder such as "N/A", a catalogue marker such as `(duplicate)` or a page
+and size line, and must not be mostly quoted praise. A text ending at a visible
+cutoff ("...", "…" or "--") is dropped, even the only one. Of several, the fixed order Hardcover, Google
 Books, Open Library chooses, even with one unavailable. If one comes
 from a source outside that order, Automatic abstains. Texts never combine.
 

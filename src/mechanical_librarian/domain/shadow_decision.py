@@ -48,7 +48,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
 )
 
 DECISION_SET_SCHEMA = "shadow-decision-set-v1"
-DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v46"
+DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v47"
 MAX_DECISION_SET_BYTES = 1_048_576
 
 _SUPPORTED_DESTINATIONS = frozenset(
@@ -110,6 +110,8 @@ _RULE_TABLE = {
         "placeholders": [
             "(duplicate)",
             "ascii_integer_pages_semicolon_ascii_integer_cm",
+            # A source's own placeholder is no description (#3015).
+            "audiobook_synopsis_placeholders",
         ],
         # A placeholder, or a cut-off text its extension completes, is
         # treated as empty; other text a book has is kept (#2992).

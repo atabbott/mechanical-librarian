@@ -42,6 +42,10 @@ brackets are GitHub issues.
     now works, and "Prefer ISBN-13" writes an ISBN-10 as its ISBN-13 when a
     source states it.
   - A one-line "Sequel to…" note is never the description Automatic chooses.
+- **Derived regeneration required.** Automatic no longer writes a source's own
+  placeholder, such as "N/A" or "No description available.", as an ebook's
+  description. It uses another source's description when there is one, and you
+  can still choose the text yourself (#3015).
 - **Derived regeneration required.** A series whose name is part of the book's
   own title, such as "Tide Cycle" for "Tide Cycle and the Glass Harbour", can
   now fill an empty series field. It used to be held back as a repeat of the
