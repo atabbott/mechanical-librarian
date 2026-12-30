@@ -72,8 +72,8 @@ answer on a field when that case asks the same question, and writes a choice
 not yet written once. It asks you again when the choices or the value in
 Audiobookshelf changed, even where Automatic decided the field there. With no
 choice to make, the field reads as decided, and an answer not yet written is
-still written once; if Audiobookshelf has another value by then, the field
-asks you again. Title, subtitle and series are
+still written once; if Audiobookshelf has another value by then, or the write
+was stopped, the field asks you again. Title, subtitle and series are
 each asked again for their own choices and value only, unless Book matching
 changed. For a description you chose from
 the adviser, the choices are its sources' descriptions and your cleanup

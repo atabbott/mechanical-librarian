@@ -13647,6 +13647,75 @@ describe('Library route', () => {
     expect(within(rail).getByRole('button', { name: /^Title/u })).toHaveFocus()
   })
 
+  it.each([
+    [
+      'an answer was lost (#3013)',
+      {
+        askedAgain: {
+          reason: 'target_changed' as const,
+          earlier: {
+            outcome: 'owner_entered' as const,
+            value: { kind: 'text' as const, value: 'A Subtitle' },
+            occurred_at: 1_785_000_000,
+          },
+        },
+      },
+    ],
+    [
+      'the pinned value changed',
+      {
+        pin: {
+          state: 'changed' as const,
+          occurredAt: 1_785_000_000,
+          value: {
+            destination: 'subtitle' as const,
+            state: 'value' as const,
+            value: 'A Subtitle',
+            formatted: null,
+          },
+        },
+      },
+    ],
+  ])('opens on an empty field that asks with nothing offered when %s', async (_, asks) => {
+    const titleField = detail.fields[0]
+    if (!titleField) throw new Error('workspace fixture requires a title field')
+    const settled = {
+      ...titleField,
+      decisionActions: [],
+      needsAttention: false,
+      navigationRole: 'inspect',
+      proposedValues: [],
+    }
+    const empty = { ...settled, currentValue: 'Not set', currentRaw: null }
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+        ...detail,
+        fields: [
+          settled,
+          {
+            ...empty,
+            destination: 'subtitle' as const,
+            classification: 'needs_attention',
+            needsAttention: true,
+            navigationRole: 'decide',
+            ...asks,
+          },
+          { ...empty, destination: 'series' as const },
+        ],
+      })),
+    }
+    renderRoute('/library?lens=all&preview=case-1', http)
+
+    const rail = await screen.findByRole('navigation', { name: 'Review fields' })
+    expect(screen.getByText('Needs you', { selector: 'dt' }).nextElementSibling).toHaveTextContent(
+      /^1$/u,
+    )
+    expect(rail.querySelector('[aria-current="true"]')).toHaveTextContent(/^Subtitle/u)
+    expect(within(rail).queryByRole('button', { name: /^Series/u })).toBeNull()
+    expect(within(rail).getByRole('button', { name: 'Show 1 more field' })).toBeVisible()
+  })
+
   it('names the same book-level fields as Detail, whether or not empty fields are shown (#1286 O2)', async () => {
     const titleField = detail.fields[0]
     if (!titleField) throw new Error('workspace fixture requires a title field')

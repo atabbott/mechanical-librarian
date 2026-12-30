@@ -18,6 +18,7 @@ import {
 } from './fieldDecision'
 import { STILL_PINNED } from './fieldPin'
 import { destinationPhrase } from './labels'
+import { asksWithoutChoices } from './reviewChoiceCounts'
 import {
   beginDecisionEcho,
   confirmDecisionCase,
@@ -27,15 +28,13 @@ import {
 } from './decisionEcho'
 import { detailQuery, useReviewContext } from './router'
 
-// A changed pin asks even where no source offers a value: the pin itself is
-// what the owner settles (ADR-0085, Amendment 2). So does an answer an upgrade
-// could not carry: the field asks for a value or a pin (#3013).
 export const actionable = (field: CaseDetailView['fields'][number]) =>
-  field.needsAttention &&
-  (field.decisionActions.length > 0 ||
-    field.pin?.state === 'changed' ||
-    (field.destination !== 'cover' && Boolean(field.askedAgain)) ||
-    (field.destination === 'cover' && field.editable && field.coverConsideration?.current !== true))
+  asksWithoutChoices(field) ||
+  (field.needsAttention &&
+    (field.decisionActions.length > 0 ||
+      (field.destination === 'cover' &&
+        field.editable &&
+        field.coverConsideration?.current !== true)))
 export const choiceAvailable = (field: CaseDetailView['fields'][number]) =>
   field.editable &&
   (field.decisionActions.length > 0 ||
