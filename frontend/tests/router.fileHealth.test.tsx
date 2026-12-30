@@ -8,6 +8,7 @@ import { excludedGuidance, fileHealthLabels } from '../src/labels'
 import { invalidationKeys } from '../src/liveInvalidation'
 import { normalizeLibrarySearch } from '../src/router'
 import { createHttp, idlePreparation, loadRouteModules, renderRoute } from './fixtures'
+import { view as settingsView } from './settingsFixtures'
 import capture from './wire/get-library-file-health.200.json'
 
 beforeAll(loadRouteModules)
@@ -45,6 +46,7 @@ const captured = () => {
 }
 const work = (n: number): FileHealthWork => ({
   key: String(n),
+  address: { connection: 'primary', library: 'books', item: `hidden-item-${String(n)}` },
   title: `Work ${String(n)}`,
   authors: ['Ada Example'],
   libraryName: 'Books',
@@ -81,7 +83,7 @@ const kinds = () => screen.findByRole('list', { name: 'Findings' })
 const works = (name: string) => screen.findByRole('region', { name })
 
 describe('Library → File health route (#1343)', () => {
-  it('keeps a known kind and a page after the first, and no other view’s state', () => {
+  it('keeps bounded filters and a page after the first, and no other view’s state', () => {
     expect(
       normalizeLibrarySearch({
         lens: 'all',
@@ -89,10 +91,21 @@ describe('Library → File health route (#1343)', () => {
         kind: 'track_sequence_gap',
         page: '3',
         q: 'a title',
+        library: 'books',
         group: 'x',
         preview: 'case-1',
       }),
-    ).toEqual({ lens: 'all', view: 'file_health', kind: 'track_sequence_gap', page: 3 })
+    ).toEqual({
+      lens: 'all',
+      view: 'file_health',
+      kind: 'track_sequence_gap',
+      page: 3,
+      q: 'a title',
+      library: 'books',
+    })
+    expect(
+      normalizeLibrarySearch({ view: 'file_health', q: 'x'.repeat(129), library: 'x'.repeat(129) }),
+    ).toEqual({ lens: 'all', view: 'file_health' })
     for (const kind of ['toString', 'provider', '', 3])
       expect(normalizeLibrarySearch({ lens: 'all', view: 'file_health', kind, page: 1 })).toEqual({
         lens: 'all',
@@ -104,10 +117,109 @@ describe('Library → File health route (#1343)', () => {
     const { fetch, client } = captured()
     await client.getFileHealth(undefined, 1)
     await client.getFileHealth('format_not_prepared', 2)
+    await client.getFileHealth('format_not_prepared', 1, { q: 'A & B', library: 'books' })
     expect(fetch.mock.calls.map(([path]) => path)).toEqual([
       '/api/v1/library/file-health?page=1',
       '/api/v1/library/file-health?kind=format_not_prepared&page=2',
+      '/api/v1/library/file-health?kind=format_not_prepared&page=1&q=A+%26+B&library=books',
     ])
+  })
+
+  it('keeps the chosen finding and library while searching, then clears all three', async () => {
+    const user = userEvent.setup()
+    const http = fileHealthHttp(
+      async (kind, page, filters) => {
+        const read = await paged(60)(kind, page)
+        return filters?.q ? { ...read, total: 0, items: [] } : read
+      },
+      [library, { ...library, library: 'audio' }],
+    )
+    const { router } = renderRoute(`${entry}&kind=files_not_located&page=2`, http)
+    await user.click(await screen.findByRole('combobox', { name: 'Library' }))
+    await user.click(screen.getByRole('option', { name: 'audio' }))
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({
+        lens: 'all',
+        view: 'file_health',
+        kind: 'files_not_located',
+        library: 'audio',
+      }),
+    )
+    const input = screen.getByRole('searchbox', { name: 'Search file health' })
+    await user.type(input, 'Missing')
+    expect(await screen.findByText(/No matching works/)).toBeVisible()
+    expect(http.getFileHealth.mock.lastCall?.[2]).toMatchObject({ q: 'Missing', library: 'audio' })
+    expect(input).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+    expect(await screen.findByText('Work 1')).toBeVisible()
+    expect(input).toHaveValue('')
+    expect(input).toHaveFocus()
+    expect(router.state.location.search).toEqual({ lens: 'all', view: 'file_health' })
+  })
+
+  it('opens an excluded item at its connection’s browser address with an encoded item id', async () => {
+    const user = userEvent.setup()
+    const { client, fetch } = captured()
+    fetch.mockResolvedValueOnce(
+      Response.json({
+        ...capture.body,
+        items: capture.body.items.map((item) =>
+          item.item === 'folder' ? { ...item, item: 'folder/#?' } : item,
+        ),
+      }),
+    )
+    const answer = await client.getFileHealth(undefined, 1)
+    const named = settingsView()
+    const http = fileHealthHttp(async () => answer)
+    http.getSettings = vi.fn(async () => ({
+      ...named,
+      document: {
+        ...named.document,
+        connections: named.document.connections.map((connection) => ({
+          ...connection,
+          name: 'primary',
+          browser_address: 'https://books.invalid/abs/',
+        })),
+      },
+    }))
+    renderRoute(entry, http)
+    const trigger = await screen.findByRole('button', {
+      name: 'Locate book, Synthetic folder work',
+    })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    await user.click(trigger)
+    const link = await screen.findByRole('link', { name: 'Open in Audiobookshelf' })
+    expect(link).toHaveAttribute('href', 'https://books.invalid/abs/item/folder%2F%23%3F')
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noreferrer')
+    await user.click(trigger)
+    expect(link).not.toBeInTheDocument()
+    expect(trigger).toHaveFocus()
+  })
+
+  it('locates an unreadable title by author and library without showing the item id or inventing a URL', async () => {
+    const user = userEvent.setup()
+    const http = fileHealthHttp(async () => ({
+      ...(await paged(1)(undefined, 1)),
+      items: [
+        {
+          ...work(1),
+          title: 'Untitled',
+          excluded: { reason: 'title_unreadable', format: 'epub', audiobook: false },
+        },
+      ],
+    }))
+    renderRoute(entry, http)
+    await user.click(await screen.findByRole('button', { name: 'Locate book, Untitled' }))
+    const handoff = screen.getByText(/In Audiobookshelf, open/)
+    expect(handoff).toHaveTextContent('In Audiobookshelf, open Books. Search for “Ada Example”.')
+    expect(handoff).toHaveTextContent('Check for EPUB files.')
+    expect(document.body).not.toHaveTextContent('hidden-item-1')
+    expect(screen.queryByRole('link', { name: 'Open in Audiobookshelf' })).toBeNull()
+    expect(within(await works('All')).getByRole('link', { name: 'Settings' })).toHaveAttribute(
+      'href',
+      expect.stringContaining('group=connection'),
+    )
   })
 
   it('lists each kind with its works, and each work with what was found and what to do', async () => {

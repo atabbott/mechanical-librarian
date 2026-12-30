@@ -1940,6 +1940,8 @@ class ReviewApplication:
         self,
         kind: str | None,
         page: int,
+        query: str | None = None,
+        library: str | None = None,
         *,
         check_active: Callable[[], None] | None = None,
     ) -> dict[str, object]:
@@ -1953,6 +1955,8 @@ class ReviewApplication:
                 None if self._settings is None else self._library_labels(),
                 kind,
                 page,
+                query,
+                library,
             ),
             check_active,
         )

@@ -7527,6 +7527,8 @@ def _register_browse_and_preparation_routes(
         request: Request,
         kind: Annotated[_FileHealthKind | None, Query()] = None,
         page: int = Query(default=1, ge=1, le=1_000_000),
+        q: str | None = Query(default=None, max_length=128),
+        library: str | None = Query(default=None, min_length=1, max_length=128),
         ml_session: str | None = Security(session_cookie),
     ) -> _FileHealthResponse | Response:
         """Read-only: works with something wrong with their files (#1343)."""
@@ -7536,7 +7538,11 @@ def _register_browse_and_preparation_routes(
             return _FileHealthResponse.model_validate(
                 _query_call(
                     lambda: application.file_health(
-                        kind, page, check_active=check_active
+                        kind,
+                        page,
+                        (q or "").strip() or None,
+                        library,
+                        check_active=check_active,
                     )
                 )
             )

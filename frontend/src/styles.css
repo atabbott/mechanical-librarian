@@ -2801,6 +2801,13 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 /* Library → File health (#1343): the kinds of finding, in the Names list,
    beside the works of the chosen one. */
 .file-health-kinds { margin-top:.75rem; }
+.file-health-picker { display:none; }
+.file-health-filters .cm-dropdown-trigger > span { overflow:visible; text-overflow:clip; white-space:normal; overflow-wrap:anywhere; }
+.file-health-results { margin:-.5rem 0 .85rem; color:var(--soft); font-size:.8rem; }
+.file-health-identity { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0 .75rem; }
+.file-health-identity > div { flex:1 1 10rem; min-width:0; overflow-wrap:anywhere; }
+.file-health-locate { display:flex; flex-wrap:wrap; gap:.5rem .75rem; align-items:center; padding:.65rem; background:var(--accent-soft); border-radius:.5rem; overflow-wrap:anywhere; font-size:.8rem; line-height:1.5; }
+.file-health-locate p { margin:0; }
 .file-health-kind { font-weight:650; }
 .file-health-works > h2 { margin:0 0 .85rem; scroll-margin-top:calc(var(--sticky-top) + .5rem); overflow-wrap:anywhere; font:700 1.15rem/1.25 Georgia,"Times New Roman",serif; }
 .file-health-works > h2:focus { outline:none; }
@@ -2835,10 +2842,13 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .files-on-disk h4 ~ ul ul :is(bdi, span) { min-width:0; }
 .files-on-disk h4 ~ ul ul span { color:var(--soft); font-size:.75rem; }
 @media (max-width:760px) {
-  /* A phone shows the works under the kinds. */
-  .variant-m-workspace .library-workspace.file-health .library-works { min-height:0; }
-  .variant-m-workspace .library-workspace.file-health .workspace-detail { display:block; min-height:0; }
-  .names-list.file-health-kinds li.is-current { background:var(--accent-soft); box-shadow:inset 3px 0 var(--accent); }
+  /* Keep the works close, even when the library has every kind of finding. */
+  .variant-m-workspace .library-workspace.file-health .library-works { min-height:0; padding:.75rem; }
+  .variant-m-workspace .library-workspace.file-health .workspace-detail { display:block; min-height:0; padding:.75rem; }
+  .file-health .library-works-heading { flex-direction:row; flex-wrap:wrap; align-items:center; gap:0 .65rem; }
+  .file-health-filters { display:grid; gap:.5rem; grid-template-columns:repeat(auto-fit,minmax(min(100%,8.5rem),1fr)); }
+  .file-health-picker { display:block; min-width:0; }
+  .file-health-kinds { display:none; }
   .files-on-disk { margin-top:1.4rem; padding:1.1rem 0 0; border-width:1px 0 0; border-radius:0; background:transparent; }
 }
 @media (min-width:761px) and (max-width:1024px) {

@@ -76,6 +76,7 @@ export type FileHealthKind = FileHealthDto['counts'][number]['kind']
 export interface FileHealthWork {
   /** The work's connection, library and item, as one list key. */
   key: string
+  address: WorkAddress
   title: string
   authors: readonly string[]
   libraryName: string
@@ -1802,6 +1803,7 @@ export interface ReviewHttp {
   getFileHealth(
     kind: FileHealthKind | undefined,
     page: number,
+    filters?: Pick<LibrarySearch, 'q' | 'library'>,
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<FileHealthView>
@@ -2511,10 +2513,13 @@ export class ReviewApiClient implements ReviewHttp {
   async getFileHealth(
     kind: FileHealthKind | undefined,
     page: number,
+    filters: Pick<LibrarySearch, 'q' | 'library'> = {},
     signal?: AbortSignal,
     workClass: ReadWorkClass = 'foreground',
   ) {
     const p = new URLSearchParams({ ...(kind ? { kind } : {}), page: String(page) })
+    if (filters.q) p.set('q', filters.q)
+    if (filters.library) p.set('library', filters.library)
     return mapFileHealth(await this.read(`/api/v1/library/file-health?${p}`, signal, workClass))
   }
   async getFileCensus(page: number, signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
@@ -3558,6 +3563,7 @@ const mapFileHealth = (value: FileHealthDto): FileHealthView => ({
   total: value.total,
   items: value.items.map((work) => ({
     key: JSON.stringify([work.connection, work.library, work.item]),
+    address: { connection: work.connection, library: work.library, item: work.item },
     title: work.title,
     authors: work.authors,
     libraryName: work.library_display_name,

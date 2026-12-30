@@ -3201,10 +3201,12 @@ def _file_health_works() -> tuple[FileHealthWork, ...]:
 class _CohortFileHealthStore:
     def read_file_health(
         self,
-        libraries: tuple[tuple[str, str], ...] | None,
+        libraries: tuple[tuple[str, str, str], ...] | None,
         kind: str | None,
         limit: int,
         offset: int,
+        search: str | None = None,
+        library: str | None = None,
     ) -> FileHealthPage:
         listed = _file_health_works()
         kinds = [
@@ -3218,7 +3220,20 @@ class _CohortFileHealthStore:
         kept = [
             work
             for work, of in zip(listed, kinds, strict=True)
-            if kind is None or kind in of
+            if (kind is None or kind in of)
+            and (library is None or work.library == library)
+            and (
+                not search
+                or any(
+                    search in search_fold(field)
+                    for field in (
+                        work.title,
+                        *work.authors,
+                        work.library,
+                        _NAME_LIBRARIES[work.connection, work.library],
+                    )
+                )
+            )
         ]
         return FileHealthPage(
             counts, len(listed), len(kept), tuple(kept[offset : offset + limit])
@@ -3226,12 +3241,17 @@ class _CohortFileHealthStore:
 
 
 def _file_health(query: dict[str, list[str]]) -> dict[str, object]:
-    assert set(query) <= {"kind", "page"}, query
+    assert set(query) <= {"kind", "page", "q", "library"}, query
+    # The cohort preparation read names its libraries by display name.
+    selected = query["library"][0] if "library" in query else None
+    slugs = {label: name for (_, name), label in _NAME_LIBRARIES.items()}
     return read_file_health(
         _CohortFileHealthStore(),
         _NAME_LIBRARIES,
         query["kind"][0] if "kind" in query else None,
         int(query.get("page", ["1"])[0]),
+        query["q"][0] if "q" in query else None,
+        slugs.get(selected, selected) if selected else None,
     )
 
 

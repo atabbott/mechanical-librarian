@@ -4,7 +4,7 @@ The view switch reaches File health and focus lands on the heading. The view
 sits in Works' frame: each kind of finding with its works beside the works,
 each stating what was found and, where the work was not prepared, what to do.
 Choosing a kind keeps only its works and is kept in the address; a page move
-puts focus on the works' heading. On a phone the works follow the kinds, and a
+puts focus on the works' heading. On a phone one picker holds the kinds, and a
 choice moves to them. Under them are the files in the library folder (#1344):
 the figures of each folder, and the files to check with their own pager; a link
 at the top names their number and moves to them. At 320
@@ -47,6 +47,7 @@ _CUT_OFF = """() => Array.from(
   document.querySelectorAll(
     '.library-view-switch button, .library-works-heading > *,'
       + ' .file-health-kinds button > span, .file-health-works > h2,'
+      + ' .file-health-filters button > span, .file-health-identity button,'
       + ' .file-health-works > ol :is(h3, li, p, span, strong, small),'
       + ' .library-pager > *, .files-on-disk :is(h2, h3, h4, p, li, dt, dd, strong)',
   ),
@@ -162,6 +163,26 @@ def test_the_wide_view_lists_each_kind_filters_by_one_and_pages(
         context.close()
 
 
+def test_searches_the_whole_list_and_combines_filters(browser: Browser) -> None:
+    context = _context(browser, 390)
+    try:
+        page = _open(context, _VIEW_URL + "&page=2")
+        search = page.get_by_role("searchbox", name="Search file health")
+        search.fill("Volume 47")
+        expect(_works(page).get_by_role("heading", level=3)).to_have_text(["Volume 47"])
+        expect(search).to_be_focused()
+        assert "page=" not in page.url
+        page.get_by_role("combobox", name="Library").click()
+        page.get_by_role("option", name="Household ebooks").click()
+        expect(page.get_by_text("No matching works.", exact=False)).to_be_visible()
+        page.get_by_role("button", name="Clear filters").click()
+        expect(search).to_be_focused()
+        expect(search).to_have_value("")
+        expect(_works(page).get_by_role("heading", level=3)).to_have_count(50)
+    finally:
+        context.close()
+
+
 def test_every_control_answers_the_keyboard(browser: Browser) -> None:
     context = _context(browser, 1440)
     try:
@@ -174,6 +195,10 @@ def test_every_control_answers_the_keyboard(browser: Browser) -> None:
         expect(
             page.get_by_role("link", name="files to check in the library folder")
         ).to_be_focused()
+        page.keyboard.press("Tab")
+        expect(page.get_by_role("searchbox", name="Search file health")).to_be_focused()
+        page.keyboard.press("Tab")
+        expect(page.get_by_role("combobox", name="Library")).to_be_focused()
         for kind in range(2):
             page.keyboard.press("Tab")
             expect(_kinds(page).nth(kind)).to_be_focused()
@@ -329,18 +354,22 @@ def test_a_phone_moves_to_the_works_of_the_kind_chosen(browser: Browser) -> None
     context = _context(browser, 390)
     try:
         page = _open(context)
-        expect(_kinds(page).first).to_be_visible()
-        _kinds(page).last.click()
+        page.set_viewport_size({"width": 390, "height": 844})
+        picker = page.get_by_role("combobox", name="Finding")
+        expect(picker).to_be_visible()
+        expect(_kinds(page).first).not_to_be_visible()
+        expect(_works(page).get_by_role("heading", level=3).first).to_be_in_viewport()
+        picker.click()
+        expect(page.get_by_role("option")).to_have_count(16)
+        page.get_by_role("option", name="Title unreadable (1)").click()
         heading = page.get_by_role("heading", name="Title unreadable", level=2)
         expect(heading).to_be_focused()
-        chosen = (
-            "nodes => nodes.map(node => getComputedStyle(node).boxShadow !== 'none')"
-        )
-        assert page.locator(".file-health-kinds li").evaluate_all(chosen) == [
-            *[False] * 15,
-            True,
-        ]
+        expect(picker).to_have_text("Title unreadable (1)")
         expect(heading).to_be_in_viewport()
+        page.get_by_role("button", name="Locate book, Untitled").click()
+        expect(
+            page.get_by_text("Look for a work with a missing or unreadable title.")
+        ).to_be_visible()
         assert page.evaluate(_NO_SIDEWAYS_SCROLL)
     finally:
         context.close()
@@ -353,7 +382,7 @@ def test_320_pixels_with_200_percent_text_reads_whole(
     context = _context(browser, 320, scheme)
     try:
         page = _open(context)
-        expect(_kinds(page).first).to_be_visible()
+        expect(page.get_by_role("combobox", name="Finding")).to_be_visible()
         expect(_files(page).get_by_text("106 files to check")).to_be_visible()
         set_root_text(page, "200%")
         assert page.evaluate(_NO_SIDEWAYS_SCROLL)
