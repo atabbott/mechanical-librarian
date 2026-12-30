@@ -2175,8 +2175,9 @@ def evaluate_report(
     destinations only, and nothing else differs. ``level_fills`` replays a live
     set that takes empty fields from that level (#2899).
 
-    ``keeps_disputed_titles`` off leaves out the two rules of #2999, for the
-    cover check: they settle the title, not whose covers the sources hold.
+    ``keeps_disputed_titles`` off leaves out the two rules of #2999, and the
+    written-form rules on an audiobook (#2992), for the cover check: they
+    settle the title, not whose covers the sources hold.
     """
     if level_fills is not None:
         if work_identity_level is not WorkIdentityLevel.IDENTIFIER:
@@ -4754,8 +4755,11 @@ def _written_form_title_election(
     #2250 rules 2 to 4 run only on a title the elections above leave
     unresolved, so each title they decide is decided as before. An audiobook's
     title is decided by the same rules and written under the audiobook title
-    operation its effect names (#2992).
+    operation its effect names (#2992), except for the cover check, where a
+    source that names another work still counts.
     """
+    if report.audio is not None and not keeps_disputed:
+        return result, {}
     if (
         result.outcome is not ProposalOutcome.UNRESOLVED_CHOICE
         or not {"competing_evidence", "isbn_title_material_conflict"}.intersection(

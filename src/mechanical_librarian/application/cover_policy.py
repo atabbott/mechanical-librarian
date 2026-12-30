@@ -493,8 +493,9 @@ def _record_title(
 def _title_conflict(report: MetadataReport) -> bool:
     """Whether the case's title result is an unresolved choice that may name another book.
 
-    A title #2999 keeps while a source names another work still counts: the
-    title is settled, but that source may hold the other work's cover.
+    A title #2999 keeps, or an audiobook's written form settles (#2992), while a
+    source names another work still counts: the title is settled, but that
+    source may hold the other work's cover.
     """
     title = next(
         result

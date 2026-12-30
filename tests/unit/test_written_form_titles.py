@@ -916,14 +916,21 @@ def test_records_naming_other_people_still_carry_no_authors(options) -> None:
     assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
 
 
-def _recording_report(current: str, sources: tuple[tuple[str, str], ...]):
+def _recording_report(
+    current: str,
+    sources: tuple[tuple[str, str], ...],
+    *,
+    embedded_asin: str | None = None,
+):
     """A recording whose sources were looked up by ASIN, with these titles."""
     from mechanical_librarian.application.metadata_report import (
         MetadataLookup,
         qualify_provider_observation,
     )
     from mechanical_librarian.domain.metadata_report import (
+        ClaimKind,
         FileFacts,
+        LocalClaim,
         MetadataReport,
         ProviderObservation,
         ProviderQueryKind,
@@ -941,6 +948,21 @@ def _recording_report(current: str, sources: tuple[tuple[str, str], ...]):
     from tests.support.metadata_report_doubles import single_track_audio_facts
 
     claims = audio_local_claims()
+    if embedded_asin is not None:
+        claims = (
+            *claims,
+            LocalClaim.create(
+                kind=ClaimKind.ASIN,
+                observed=embedded_asin,
+                canonical=embedded_asin,
+                excerpt=embedded_asin,
+                applicability="not_applicable",
+                basis="embedded_tag",
+                checksum="not_applicable",
+                applicability_basis="not_applicable",
+                occurrence=3,
+            ),
+        )
     audio = single_track_audio_facts("b" * 64)
     lookup = MetadataLookup(
         ProviderQueryKind.ASIN,
@@ -1083,3 +1105,111 @@ def test_an_owners_answer_on_an_audiobook_title_is_never_written_over(
         assert "title" not in about_to_write()
     finally:
         store.close()
+
+
+@pytest.mark.parametrize(
+    ("audible_title", "written"),
+    (("The Iron Harbour", False), ("Ember Tide Protocol", True)),
+    ids=("another_work", "this_work"),
+)
+def test_a_settled_audiobook_title_never_fills_another_works_cover(
+    tmp_path, audible_title: str, written: bool
+) -> None:
+    """Two sources state the library's title, so it is kept; Audible's record
+    names another work, whose picture still never fills the empty cover
+    (#2992)."""
+    import json
+    from dataclasses import replace
+
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+    from mechanical_librarian.application.cover_consideration import (
+        CoverConsiderationService,
+    )
+    from mechanical_librarian.domain.cover_evidence import (
+        CoverArtifact,
+        CoverSourceKind,
+    )
+    from mechanical_librarian.domain.metadata_report import MetadataReport
+    from mechanical_librarian.domain.review_case import ReviewCase
+    from tests.support.audiobook_reports import publish_audiobook_preview
+    from tests.support.cover_packet_cases import _audiobook_cover_source
+    from tests.support.cover_producers import _preview
+
+    base = _recording_report(
+        "Ember Tide Protocol",
+        (
+            ("audible_catalog", audible_title),
+            ("audiosilo", "Ember Tide Protocol"),
+            ("hardcover", "Ember Tide Protocol"),
+        ),
+        embedded_asin="B0SYNE7P1K",
+    )
+    audible = next(p for p in base.providers if p.authority == "audible_catalog")
+    (record,) = audible.candidates
+    payload = _preview(41)
+    source = _audiobook_cover_source(
+        41,
+        payload,
+        CoverSourceKind.AUDIBLE_CATALOG,
+        audible.provider,
+        "0f1e2d3c4b5a6970",
+    )
+    assert source.artifact is not None and source.provenance is not None
+    source = replace(
+        source,
+        artifact=CoverArtifact.create(
+            b"original",
+            payload,
+            "image/png",
+            1000,
+            1000,
+            source.artifact.perceptual_hash,
+        ),
+        provenance=replace(
+            source.provenance,
+            work_identity=record.work_identity,
+            edition_identity=record.identity,
+        ),
+    )
+    report = MetadataReport.create(
+        target=base.target,
+        file=base.file,
+        local_claims=base.local_claims,
+        local_reasons=base.local_reasons,
+        providers=base.providers,
+        audio=base.audio,
+        cover_sources=(source,),
+    )
+    title = next(
+        r for r in evaluate_report(report).results if r.destination.value == "title"
+    )
+    assert title.outcome is ProposalOutcome.KEEP
+
+    repository = open_repository(tmp_path / "reports.sqlite")
+    try:
+        case_id, _ = publish_audiobook_preview(repository, report, ("cover_order",))
+        case = ReviewCase.create_from_data(
+            json.loads(repository.get_review_case(case_id))["case"]
+        )
+        CoverConsiderationService(
+            repository,
+            read_preview=lambda *_: payload,
+            read_preview_digest=lambda _: payload,
+            clock=lambda: 10,
+        ).ensure(
+            case_id,
+            report.to_json(),
+            next(p for p in case.proposals if p["destination"] == "cover"),
+        )
+        chosen = [
+            decision
+            for decision in map(
+                json.loads, repository.get_review_case_decisions(case_id)
+            )
+            if "candidate_reference" in decision
+        ]
+        assert bool(chosen) is written
+    finally:
+        repository.close()
