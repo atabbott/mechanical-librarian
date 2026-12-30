@@ -866,9 +866,8 @@ def test_exact_multi_isbn_work_keeps_all_automatic_work_fields() -> None:
     ("identity", "expected_outcome", "expected_reason"),
     (
         ("applicable", "projected", None),
-        # #1311: an empty genres field now needs one proven record, so an
-        # uncontradicted record that does not prove the book no longer fills it.
-        ("display_variant", "abstain", "target_work_applicability_unproved"),
+        # #2998: a middle initial only the record of the book's own ISBN gives.
+        ("display_variant", "projected", None),
         ("inverted", "projected", None),
         # #1311: the book's own ISBN lookup returned this record, so it no
         # longer contradicts the book; it still proves nothing, so the field
@@ -946,7 +945,7 @@ def test_automatic_genre_rejects_only_explicit_work_contradiction(
             field: (fields[field].outcome, fields[field].reason)
             for field in ("description_fill", "tags")
         } == {
-            "description_fill": ("abstain", "target_work_applicability_unproved"),
+            "description_fill": ("projected", None),
             "tags": ("abstain", "target_work_applicability_unproved"),
         }
 

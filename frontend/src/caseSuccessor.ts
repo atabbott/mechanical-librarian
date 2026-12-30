@@ -5,7 +5,8 @@
 // Moved out of the Library route under the route-size rule (#1903).
 import type { QueryClient } from '@tanstack/react-query'
 import type { UseNavigateResult } from '@tanstack/react-router'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { DraftContext } from './sessionDraft'
 import type { RefObject } from 'react'
 
 import { ApiError } from './api/http'
@@ -57,6 +58,7 @@ export const useCaseSuccessor = ({
   /** The case waits for its book link and is followed in place instead (#2219). */
   followed: boolean
 }) => {
+  const drafts = useContext(DraftContext)
   const selectedTargetRef = useRef<{
     caseId: string
     connection: string
@@ -277,6 +279,7 @@ export const useCaseSuccessor = ({
             successor.target.item !== selectedTarget.item
           )
             continue
+          drafts?.forgetFieldDrafts(selectedTarget.caseId)
           setReconciledSuccessorIdentity(successor.id)
           const destination = ownerField.current
           if (destination && ownerEngaged.current === selectedTarget.caseId) {
@@ -320,6 +323,7 @@ export const useCaseSuccessor = ({
     successorGeneration,
     ownerField,
     noticeMovedOwner,
+    drafts,
   ])
   return {
     activeLineageReconciliation,

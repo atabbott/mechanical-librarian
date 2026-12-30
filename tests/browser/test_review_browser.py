@@ -815,7 +815,13 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 expect(attention_rail.locator("h2")).to_be_focused()
                 page.get_by_role("link", name="Policy", exact=True).click()
                 page.get_by_role("heading", name="Library policy").wait_for()
-                page.get_by_role("button", name="Curation").click()
+                section_picker = page.get_by_role("combobox", name="Policy section")
+                expect(section_picker).to_have_text("Identity")
+                section_picker.click()
+                expect(page.get_by_role("option")).to_have_text(
+                    ["Identity", "Publication", "Curation", "Additional fields"]
+                )
+                page.get_by_role("option", name="Curation").click()
                 page.wait_for_url("**/policy?section=curation")
                 expect(page.locator("#policy-curation")).to_be_focused()
                 # A fresh container activated nothing. The seeded built-in
@@ -836,20 +842,10 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 ).wait_for()
                 policy_chapters = page.get_by_role("navigation", name="Policy chapters")
                 # A chapter with no draft change carries no count at all.
-                assert policy_chapters.locator("button b").all_inner_texts() == []
+                expect(section_picker).to_have_text("Curation")
                 assert page.locator(".cm-policy-chapter-legend").count() == 0
-                assert (
-                    policy_chapters.evaluate(
-                        "node => getComputedStyle(node).gridTemplateColumns.split(' ').length"
-                    )
-                    == 2
-                )
-                assert (
-                    policy_chapters.get_by_role(
-                        "button", name="Curation"
-                    ).get_attribute("aria-describedby")
-                    is None
-                )
+                expect(policy_chapters).to_be_hidden()
+                assert section_picker.get_attribute("aria-describedby") is None
                 # #1760: the heading needs no intro line.
                 assert (
                     page.get_by_text(
@@ -864,12 +860,6 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     exact=True,
                 )
                 assert unsupported_description.count() == 0
-                assert (
-                    policy_chapters.get_by_role(
-                        "button", name="Additional fields", exact=True
-                    ).inner_text()
-                    == "Additional fields"
-                )
                 assert (
                     page.evaluate("() => document.documentElement.scrollWidth") <= 390
                 ), page.evaluate(
@@ -904,8 +894,8 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     expect(representation).to_be_focused()
                     assert page.locator(".cm-dropdown-menu").count() == 0
                 for control in page.locator(
-                    ".cm-policy-sidebar nav button, .cm-segmented button, "
-                    ".cm-dropdown-trigger, .cm-finish-actions button"
+                    ".cm-segmented button:visible, .cm-dropdown-trigger:visible, "
+                    ".cm-finish-actions button:visible"
                 ).all():
                     assert control.bounding_box()["height"] >= 44
                 assert (
@@ -929,12 +919,12 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     if button.get_attribute("aria-pressed") == "true"
                 )
                 genres.get_by_role("button", name="Ignore").click()
-                assert policy_chapters.locator("button b").all_inner_texts() == ["1"]
+                expect(section_picker).to_have_text("Curation · 1 changed")
                 # An exact revert returns every surface to the clean state: no
                 # chapter count, no dirty status, no validation action. The
                 # tray states it once; only the live region repeats it.
                 genres.get_by_role("button", name=original_mode, exact=True).click()
-                assert policy_chapters.locator("button b").all_inner_texts() == []
+                expect(section_picker).to_have_text("Curation")
                 page.locator(".cm-finish-tray").get_by_text(
                     "Draft matches the active policy", exact=True
                 ).wait_for()
@@ -954,16 +944,24 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     "button", name="Validate and preview"
                 ).is_disabled()
                 genres.get_by_role("button", name="Ignore").click()
-                assert policy_chapters.locator("button b").all_inner_texts() == ["1"]
+                expect(section_picker).to_have_text("Curation · 1 changed")
+                page.get_by_role("button", name="Discard changes").click()
+                keep_editing = page.get_by_role("button", name="Keep editing")
+                expect(keep_editing).to_be_focused()
+                keep_editing.click()
+                expect(
+                    page.get_by_role("button", name="Discard changes")
+                ).to_be_focused()
                 _assert_primary_fill(
                     page.get_by_role("button", name="Validate and preview"), None
                 )
 
                 def assert_text_zoom_policy_layout(width: int) -> None:
                     page.set_viewport_size({"width": width, "height": 844})
-                    page.wait_for_function(
-                        """() => getComputedStyle(document.querySelector(
-                            '.cm-policy-sidebar nav')).gridTemplateColumns.split(' ').length === 1"""
+                    expect(section_picker).to_be_visible()
+                    expect(policy_chapters).to_be_hidden()
+                    assert section_picker.evaluate(
+                        "node => node.firstElementChild.scrollWidth <= node.firstElementChild.clientWidth"
                     )
                     assert (
                         page.evaluate("() => document.documentElement.scrollWidth")
@@ -984,12 +982,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
 
                 set_root_text(page, "200%")
                 assert_text_zoom_policy_layout(390)
-                assert (
-                    page.locator(".cm-policy-sidebar nav").evaluate(
-                        "node => getComputedStyle(node).gridTemplateColumns.split(' ').length"
-                    )
-                    == 1
-                )
+                expect(section_picker).to_have_text("Curation · 1 changed")
                 assert (
                     page.evaluate("() => document.documentElement.scrollWidth") <= 390
                 )
@@ -1052,6 +1045,8 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 assert page.get_by_role(
                     "navigation", name="Policy chapters"
                 ).is_visible()
+                expect(section_picker).to_be_hidden()
+                assert policy_chapters.locator("button b").all_inner_texts() == ["1"]
                 # The sticky finish tray sits under the chapter column only and
                 # never covers a sidebar safety control, with the safety group
                 # expanded.
@@ -9661,12 +9656,17 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 page.get_by_role(
                     "button", name="Keep Audiobookshelf access key"
                 ).click()
-                page.get_by_role(
+                replace_key = page.get_by_role(
                     "button", name="Replace Audiobookshelf access key"
-                ).click()
+                )
+                replace_key.click()
                 expect(
                     page.get_by_label("Replacement Audiobookshelf access key")
-                ).to_be_visible()
+                ).to_be_focused()
+                page.get_by_role(
+                    "button", name="Cancel replacement Audiobookshelf access key"
+                ).click()
+                expect(replace_key).to_be_focused()
 
                 choose_section("Background work")
                 timeout_input = page.get_by_role("spinbutton", name="Request timeout")
@@ -9693,6 +9693,9 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 timeout_input.fill("31")
                 page.get_by_role("button", name="Discard all").click()
                 expect(page.locator(".settings-tray")).to_have_count(0)
+                expect(
+                    page.get_by_role("heading", name="Background work", exact=True)
+                ).to_be_focused()
                 expect(timeout_input).to_have_value("30")
 
                 # The OpenRouter controls open from the cover row once a key
@@ -9906,6 +9909,9 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 expect(
                     page.get_by_role("heading", name="Settings could not be loaded")
                 ).to_be_visible()
+                expect(page.get_by_role("alert")).to_contain_text(
+                    "The server could not answer. Try again in a moment."
+                )
                 expect(page.get_by_role("button", name="Try again")).to_be_visible()
                 assert unavailable_responses == [(origin + "/api/v1/settings", 503)]
                 assert len(errors) == 1
@@ -9919,6 +9925,7 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 expect(
                     page.get_by_role("heading", name="Settings", exact=True)
                 ).to_be_visible()
+                expect(page.locator(".settings-route")).to_be_focused()
                 assert not errors
             browser.close()
 
@@ -11480,6 +11487,45 @@ def _attention_destinations(page: Page, case_id: str) -> list[str]:
 _LONG_TITLE = "The Extraordinarily Long-Winded Chronicle of the Silent Orchard"
 
 
+@pytest.mark.parametrize("width", [320, 390])
+def test_finished_run_leaves_the_first_title_in_reach_and_keeps_its_draft(
+    width: int,
+) -> None:
+    with _owner_page(
+        touch=(width, 844), preparation=True, preparation_terminal=True
+    ) as (page, _origin, _case):
+        expect(page.locator(".preparation-summary-progress")).to_be_visible()
+        expect(
+            page.get_by_role("link", name="Review write permissions")
+        ).to_be_visible()
+        first = page.locator(".library-work-row").first
+        title = first.locator(".library-work-title")
+        expect(title).to_be_visible()
+        page.evaluate("document.fonts.ready")
+        bounds = title.bounding_box()
+        assert bounds and bounds["y"] + bounds["height"] <= 844
+        assert page.evaluate("document.documentElement.scrollWidth") <= width
+        first.click()
+        panel = page.get_by_role("region", name="Your value for Title")
+        panel.get_by_role("button", name="Edit current title").click()
+        panel.get_by_role("button", name="Use current title").click()
+        field = panel.get_by_role("textbox")
+        expect(field).to_be_focused()
+        assert field.input_value()
+        field.fill("A small correction")
+        _field_tab(page, "Series").click()
+        expect(field).to_have_count(0)
+        _field_tab(page, "Title").click()
+        expect(field).to_have_value("A small correction")
+        page.get_by_role("button", name="Back to works").click()
+        expect(first.get_by_text("Title draft")).to_be_visible()
+        first.click()
+        expect(field).to_have_value("A small correction")
+        panel.get_by_role("button", name="Discard draft").click()
+        expect(panel.get_by_role("button", name="Edit current title")).to_be_focused()
+        expect(first.get_by_text("Title draft")).to_have_count(0)
+
+
 def test_owner_enters_a_title_at_enlarged_text():
     """B1: enter a value, see it recorded, with words whole at every width."""
     from tests.support.widened_text import _widen_text
@@ -11497,7 +11543,7 @@ def test_owner_enters_a_title_at_enlarged_text():
                 ".decision-context", has_text="No source offered a different value."
             )
         ).to_have_count(0)
-        panel.get_by_role("button", name="Enter a value", exact=True).click()
+        panel.get_by_role("button", name="Edit current title", exact=True).click()
         field = panel.get_by_role("textbox", name="Your value for Title")
         expect(field).to_be_focused()
         # The count is said only once the value is too long (#1523).
@@ -11806,7 +11852,7 @@ def test_keyboard_only_triage_journey(width):
         # then follows whichever list is there, so each search settles first.
         expect(page.get_by_text("No works match this search.")).to_be_visible()
         assert "field=" not in page.url and ("preview=" in page.url) == opened
-        page.keyboard.press("Control+A")
+        page.keyboard.press("ControlOrMeta+a")
         page.keyboard.press("Backspace")
         expect(page).not_to_have_url(re.compile(r"[?&]q="))
         expect(row).to_be_visible()
@@ -11959,14 +12005,15 @@ def test_keyboard_only_triage_journey(width):
             ).to_be_focused()
             page.set_viewport_size({"width": width, "height": height})
 
-        # E opens the entry empty: the key itself is not typed into it.
+        # E opens the current title without typing the shortcut into it.
         for name in ("Description", "ISBN", "Title"):
             page.keyboard.press("j")
             expect(_field_tab(page, name)).to_be_focused()
-        press_on("e", page.get_by_role("button", name="Enter a value", exact=True))
+        press_on("e", page.get_by_role("button", name="Edit current title", exact=True))
         entry = page.get_by_role("textbox", name="Your value for Title")
         expect(entry).to_be_focused()
-        expect(entry).to_have_value("")
+        expect(entry).to_have_value("Real Tigers")
+        page.keyboard.press("ControlOrMeta+a")
         page.keyboard.type("Real Lions junk")
         expect(entry).to_have_value("Real Lions junk")
         with page.expect_response(
@@ -12336,7 +12383,7 @@ def test_a_work_back_at_its_earlier_title_reads_as_new():
         page.goto(f"{origin}/library?lens=all&preview={case_id}&field=title")
         panel = page.get_by_role("region", name="Your value for Title")
         expect(
-            panel.get_by_role("button", name="Enter a value", exact=True)
+            panel.get_by_role("button", name="Edit current title", exact=True)
         ).to_be_visible()
         # Not "You entered …" with Change and Withdraw from its first episode.
         expect(page.get_by_text(re.compile("^You entered"))).to_have_count(0)
@@ -12401,7 +12448,7 @@ def test_an_open_entry_moves_to_the_case_that_superseded_it(library_last, named)
     ) as (page, origin, case_id):
         page.goto(f"{origin}/library?lens=all&preview={case_id}&field=title")
         panel = page.get_by_role("region", name="Your value for Title")
-        panel.get_by_role("button", name="Enter a value", exact=True).click()
+        panel.get_by_role("button", name="Edit current title", exact=True).click()
         panel.get_by_role("textbox", name="Your value for Title").fill("Half Typed")
         page.evaluate(_WATCH_ANNOUNCEMENTS)
 

@@ -804,10 +804,13 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 section = path.rsplit("=", 1)[-1]
                 expect(page.locator(f"#policy-{section}")).to_be_focused()
                 expect(
-                    page.get_by_role("navigation", name="Policy chapters").locator(
-                        "button[aria-current='page']"
-                    )
-                ).to_have_count(1)
+                    page.get_by_role("combobox", name="Policy section")
+                ).to_have_text(
+                    "Additional fields" if section == "unsupported" else section.title()
+                )
+                expect(
+                    page.get_by_role("navigation", name="Policy chapters")
+                ).to_be_hidden()
                 assert page.url.endswith(path), f"{path} restored as {page.url}"
                 if section == "unsupported":
                     # The setting note wraps whole and never pushes an
@@ -2702,9 +2705,9 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         stage[0] = "policy:chapters-and-preview"
         page.get_by_role("link", name="Policy", exact=True).click()
         page.get_by_role("heading", name="Library policy").wait_for()
-        page.get_by_role("navigation", name="Policy chapters").get_by_role(
-            "button", name="Curation"
-        ).click()
+        section_picker = page.get_by_role("combobox", name="Policy section")
+        section_picker.click()
+        page.get_by_role("option", name="Curation").click()
         expect(page.locator("#policy-curation")).to_be_focused()
         assert page.evaluate(_SHORT_SUMMARIES) == []
         cover_policy = page.get_by_role("region", name="Cover")
@@ -2752,9 +2755,8 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         )
         cover_help.get_by_text("What this changes", exact=True).click()
         capture_visual_proof("policy-cover")
-        page.get_by_role("navigation", name="Policy chapters").get_by_role(
-            "button", name="Identity"
-        ).click()
+        section_picker.click()
+        page.get_by_role("option", name="Identity").click()
         expect(page.locator("#policy-identity")).to_be_focused()
         subtitle_policy = page.get_by_role("region", name="Subtitle", exact=True)
         expect(subtitle_policy.get_by_role("button", name="Automatic")).to_be_enabled()
@@ -4842,7 +4844,7 @@ def test_owner_controls_keep_every_word_whole_in_both_themes() -> None:
                         "&preview=case-1&field=title"
                     )
                     title = page.get_by_role("region", name="Your value for Title")
-                    title.get_by_role("button", name="Enter a value").click()
+                    title.get_by_role("button", name="Edit current title").click()
                     expect(
                         title.get_by_role(
                             "button",
@@ -5235,7 +5237,7 @@ def test_compact_and_enlarged_masthead_never_covers_content() -> None:
                     # The heading is there before the page's reads land, and
                     # until then it may hold nothing to tab to.
                     page.locator(
-                        "main :is(a[href], button:enabled, input:enabled)"
+                        "main :is(a[href], button:enabled, input:enabled):visible"
                     ).first.wait_for()
                     page.evaluate(_TWO_FRAMES)
                     cover = page.evaluate(_MASTHEAD_COVER)
@@ -6073,7 +6075,9 @@ def test_policy_sidebar_keeps_its_header_in_view_on_short_screens() -> None:
             for target in (
                 ".cm-policy-sidebar > header strong",
                 ".cm-policy-sidebar > header small",
-                ".cm-policy-sidebar nav button",
+                ".cm-policy-compact-sections .cm-dropdown-trigger"
+                if width <= 760
+                else ".cm-policy-sidebar nav button",
             ):
                 found = page.locator(target).first.evaluate(
                     """node => {
@@ -6479,6 +6483,19 @@ def test_policy_tray_beside_the_rail_keeps_its_actions_inside_the_editor() -> No
                     for failure in page.evaluate(_PAST_THE_EDITOR)
                     + page.evaluate(_ESCAPED_CONTROLS, ".cm-finish-tray button")
                 ]
+                discard = page.get_by_role("button", name="Discard changes")
+                discard.click()
+                expect(page.get_by_role("button", name="Keep editing")).to_be_focused()
+                failures += [
+                    f"{where}, discard: {failure}"
+                    for failure in page.evaluate(_PAST_THE_EDITOR)
+                    + page.evaluate(_ESCAPED_CONTROLS, ".cm-finish-tray button")
+                ]
+                discard.click()
+                expect(page.locator("#policy-identity")).to_be_focused()
+                expect(
+                    page.get_by_role("button", name="Activate policy")
+                ).to_have_count(0)
         assert failures == [], "\n".join(failures)
 
 

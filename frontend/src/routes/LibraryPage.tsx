@@ -10,6 +10,7 @@ import { StaleBuildRead } from '../components/StaleBuildRead'
 import { useNavigate, useRouter, useRouterState } from '@tanstack/react-router'
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -83,6 +84,7 @@ import { useCaseSuccessor } from '../caseSuccessor'
 import { useLibrarySearchNavigation } from '../librarySearchNavigation'
 import { ContextualFields } from './ContextualFields'
 import { FieldFilmstrip } from './FieldFilmstrip'
+import { DraftContext, useDraftSuccessors } from '../sessionDraft'
 import { SelectedWorkHeader } from './SelectedWorkHeader'
 const noWorks: readonly LibraryWorkView[] = []
 // A pointer crossing several rows warms only the one it rests on.
@@ -158,6 +160,7 @@ export default function LibraryPage({
     [libraryNavigate, router],
   )
   const { http, updates, queryClient } = useReviewContext()
+  const drafts = useContext(DraftContext)
   // A given-up Book matching check's retry, for a link notice that names it.
   const givenUpRetry = useBookMatchingRetry(http)
   useLibraryListing(showListing, data)
@@ -179,8 +182,6 @@ export default function LibraryPage({
   const currentSearch = useRef(search)
   const retryButton = useRef<HTMLButtonElement>(null)
   const completionRegion = useRef<HTMLElement>(null)
-  const activeFieldButton = useRef<HTMLButtonElement>(null)
-  const fieldRail = useRef<HTMLElement>(null)
   const advanceFocus = useRef(false)
   // The page position to keep when the open work shows another field: Safari
   // shortens the page while the field's canvas is replaced, which moves it (#2590).
@@ -199,25 +200,6 @@ export default function LibraryPage({
     if (!presentation) return
     advancePresentation.current = null
     presentation.resolve()
-  }, [])
-  const centreFieldRail = useCallback((rail: HTMLElement, button: HTMLButtonElement) => {
-    const reducedMotion =
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    // This is a horizontal rail adjustment, not a request to reposition the
-    // document. `scrollIntoView` can pull the selected work back to the top
-    // when the owner records a middle field.
-    const railBounds = rail.getBoundingClientRect()
-    const buttonBounds = button.getBoundingClientRect()
-    const left = Math.max(
-      0,
-      rail.scrollLeft +
-        buttonBounds.left -
-        railBounds.left -
-        (rail.clientWidth - buttonBounds.width) / 2,
-    )
-    if (typeof rail.scrollTo === 'function')
-      rail.scrollTo({ left, behavior: reducedMotion ? 'auto' : 'smooth' })
   }, [])
   const attentionRail = useRef<HTMLElement>(null)
   const attentionHeading = useRef<HTMLHeadingElement>(null)
@@ -431,6 +413,15 @@ export default function LibraryPage({
     noticeMovedOwner,
     followed: linkPending !== null,
   })
+  useDraftSuccessors(http, (predecessor, successor) => {
+    if (router.latestLocation.pathname !== '/library' || search.preview !== predecessor) return
+    setReconciledSuccessorIdentity(successor)
+    void navigate({
+      replace: true,
+      search: (current) =>
+        current.preview === predecessor ? { ...current, preview: successor } : current,
+    })
+  })
   const completionIdentity = complete?.id === selectedReviewCaseId ? complete.identity : undefined
   const [pendingIdentity, setPendingIdentity] = useState<{
     id: string
@@ -599,7 +590,9 @@ export default function LibraryPage({
         })
       }
     },
-    onRecorded: (caseId, destination) => {
+    onRecorded: (caseId, destination, draftToken) => {
+      if (drafts?.fieldDraftToken(caseId, destination) === draftToken)
+        drafts?.forgetFieldDrafts(caseId, destination)
       if (destination !== 'cover') return
       staleCover.clear(caseId)
     },
@@ -612,6 +605,7 @@ export default function LibraryPage({
         setSuccessorPending(predecessor)
         const successor = await http.getCaseSuccessor(predecessor).catch(() => null)
         if (successor !== null) {
+          drafts?.forgetFieldDrafts(predecessor)
           setReconciledSuccessorIdentity(successor)
           setOwnerNotice({
             caseId: successor,
@@ -835,29 +829,6 @@ export default function LibraryPage({
       releaseAdvancePresentation()
   }, [locationRevision, releaseAdvancePresentation, searchIdentity, selected?.destination])
   useEffect(() => releaseAdvancePresentation, [releaseAdvancePresentation])
-  useEffect(() => {
-    const rail = fieldRail.current
-    const active = activeFieldButton.current
-    if (!selectedDetailReady || !rail || !active) return
-    centreFieldRail(rail, active)
-    if (!advanceFocus.current) return
-    advanceFocus.current = false
-    // The next field's choices take focus at their one Tab stop (#1290).
-    const action =
-      document.querySelector<HTMLButtonElement>('.decision-canvas [role="radio"][tabindex="0"]') ??
-      document.querySelector<HTMLButtonElement>('.decision-canvas button:not(:disabled)')
-    action?.focus({ preventScroll: true })
-    if (!action) return
-    const bounds = action.getBoundingClientRect()
-    const masthead = document.querySelector<HTMLElement>('.masthead')
-    const visibleTop = Math.max(0, masthead?.getBoundingClientRect().bottom ?? 0) + 8
-    const reveal =
-      bounds.top < visibleTop
-        ? bounds.top - visibleTop
-        : Math.max(0, bounds.bottom - window.innerHeight)
-    if (reveal) window.scrollBy({ top: reveal })
-    // A case that replaces this one in place can have other tabs (#2219).
-  }, [centreFieldRail, selected?.destination, selectedDetailReady, selectedReviewCaseId])
   // At compact widths the list gives way to the work, so an owner who chose one
   // far down the page is brought to the workspace's top, where Back to works
   // leads it, just below the sticky masthead (#1284). These selections skip the
@@ -964,12 +935,12 @@ export default function LibraryPage({
       },
     })
   }
-  const select = async (work: LibraryWorkView) => {
+  const select = async (work: LibraryWorkView, field?: string) => {
     // A retained row may not be on the page the URL now names.
     if (retained) return
     revealWorkspace.current = compactWidth()
     if (work.reviewCaseId) {
-      void selectCase(work.reviewCaseId)
+      void selectCase(work.reviewCaseId, field)
       return
     }
     setComplete(null)
@@ -1367,11 +1338,10 @@ export default function LibraryPage({
                 omittedCount={omittedFields.length}
                 pendingStatus={pendingState && linkPendingStatus[pendingState]}
                 selectedDestination={selected?.destination}
-                fieldRail={fieldRail}
-                activeFieldButton={activeFieldButton}
+                reviewCaseId={selectedReviewCaseId}
+                advanceFocusRef={advanceFocus}
                 revealFocusDestination={revealFocusDestination}
                 clearRevealFocus={() => setRevealFocusDestination(null)}
-                centreFieldRail={centreFieldRail}
                 onSelectField={(destination) => {
                   if (complete?.id === selectedReviewCaseId) setCompletionInspection(destination)
                   if (destination !== selected?.destination)

@@ -120,7 +120,69 @@ def lists_written_alike(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
     )
 
 
-def people_written_alike(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
+# One person's name: words that each start with a capital, with at most a
+# one-word family name before a comma. Anything else may list two people.
+_ONE_NAME: Final = re.compile(
+    r"(?:[^\W\d_]+, *)?[^\W\d_][\w.'\u2019\-\u2010\u2011]*"
+    r"(?: +[^\W\d_][\w.'\u2019\-\u2010\u2011]*)*"
+)
+_NAME_JOINS: Final = frozenset("and avec con e en et i mit och og und with y".split())
+
+
+def _joined_initials_parted(value: str) -> str:
+    """A name with initials run together parted: "AB Reed" gives "A B Reed".
+
+    Only two or three capitals before a word that is not all capitals are
+    initials, so "Al Reed" and "AL REED" are left as they stand.
+    """
+    words = value.split()
+    return " ".join(
+        " ".join(word)
+        if 2 <= len(word) <= 3
+        and word.isalpha()
+        and word.isupper()
+        and not all(later.isupper() for later in words[index + 1 :])
+        else word
+        for index, word in enumerate(words)
+    )
+
+
+def names_one_person(left: str, right: str) -> bool:
+    """Whether two creator names are one person, when an identifier already
+    says their books are one (#2998).
+
+    Wider than `names_written_alike`, which decides what may be written: it
+    also reads initials run together ("AB Reed", "A. B. Reed") and one or two
+    middle names only one side gives ("Anna Reed", "Anna May Reed"). A middle
+    name counts only where each side is one person's name; two credits that
+    differ only in their initials' form still name the same people.
+    """
+    if names_written_alike(left, right):
+        return True
+    keys = [name_key(_joined_initials_parted(value)) for value in (left, right)]
+    if keys[0] == keys[1]:
+        return True
+    short, long = sorted((key.split() for key in keys), key=len)
+    return (
+        len(short) == 2
+        and 3 <= len(long) <= 4
+        and (short[0], short[1]) == (long[0], long[-1])
+        and all(len(word) > 1 for word in short)
+        and _NAME_JOINS.isdisjoint(long)
+        and not {short[0], short[1]} & set(re.findall(r"\w+", " ".join(long[1:-1])))
+        and all(
+            _ONE_NAME.fullmatch(value.strip())
+            and all(word[0].isupper() for word in value.split())
+            for value in (left, right)
+        )
+    )
+
+
+def people_written_alike(
+    left: tuple[str, ...],
+    right: tuple[str, ...],
+    alike: Callable[[str, str], bool] = names_written_alike,
+) -> bool:
     """Whether two creator lists name the same people, in any order: every
     name on each side is matched, one to one, by a name written alike on the
     other (#2901)."""
@@ -130,7 +192,7 @@ def people_written_alike(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
 
     def assign(index: int, seen: set[int]) -> bool:
         for other in range(len(right)):
-            if other in seen or not names_written_alike(left[index], right[other]):
+            if other in seen or not alike(left[index], right[other]):
                 continue
             seen.add(other)
             if other not in matched or assign(matched[other], seen):
@@ -326,7 +388,9 @@ __all__ = [
     "front_matter_heading",
     "lists_written_alike",
     "name_key",
+    "names_one_person",
     "names_written_alike",
+    "people_written_alike",
     "reads_as_series",
     "title_decorations",
     "title_key",

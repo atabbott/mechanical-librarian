@@ -245,7 +245,8 @@ controls, diagnostics, and operational copy with compact precision.
 Every screen uses these steps the same way, whatever element carries them, and
 a heading that wraps balances its words between its lines. Library, Policy and
 Activity open with their Display title above a 2px ink rule `1.25rem` below
-it; Library's title carries the Works and Covers switch beside it. A heading
+it. The Library toolbar leaves `.6rem` on phones. The view switch sits by
+Library's title. A heading
 never repeats the one directly above it: where a tab already names the view,
 its heading is kept for screen readers only.
 
@@ -289,6 +290,9 @@ never covers what the owner reads or focuses, and sticky regions then sit at
 the top of the window. Below 1200px of shell width the product name recedes
 and the mark remains, and the masthead keeps one row above 760px. Attention
 stays contextual to Library instead of competing as a permanent destination.
+
+Duplicates shows incomplete coverage beside the counts. When leaving would
+clear selections or Keep choices, the owner can stay or confirm leaving.
 
 Wide task surfaces use asymmetric grids. Library pairs a sticky work index with
 a flexible preview: from 1200px the index is up to 300px wide, or `10.5rem`
@@ -540,8 +544,17 @@ provenance. At compact widths both disclosures keep 44px targets and travel with
 their cover in the same horizontal comparison track. Color reinforces the
 written state but never carries it alone.
 
+### Drafts
+
+An unsaved change marks the destination and field with a small notice-colour
+dot and an accessible description. The work row and editor name the draft
+in words. The marker takes no space from navigation and clears on discard
+or confirmation. A draft belongs to one open tab. Credentials stay in their
+own editors.
+
 ### Policy Notebook and Activity Ledger
 
+At 760px and below, Policy uses a labelled section picker above the content.
 Policy uses a chapter-indexed notebook with restrained form controls and a
 sticky impact tray so validation, preview, and activation remain one continuous
 decision. The tray sits under the chapters only, so the chapter index keeps the

@@ -405,7 +405,173 @@ describe('Library → Duplicates (#1342)', () => {
     await act(() => queryClient.invalidateQueries({ queryKey: ['duplicates'] }))
     await waitFor(() => expect(screen.getByRole('radio', { name: 'Copy 1 Keep' })).toBeChecked())
     expect(screen.queryByRole('radio', { name: 'Copy 3 Keep' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Works' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
+
+  it.each(['selection', 'Keep choice'])(
+    'retires a resolved group’s %s on refresh without reviving it later',
+    async (kind) => {
+      const user = userEvent.setup()
+      let read = duplicatesRead()
+      const { queryClient, router } = open(duplicatesHttp(async () => read))
+      const selection = await screen.findByRole('checkbox', { name: 'Select Harbour of Glass' })
+      await user.click(
+        kind === 'selection' ? selection : screen.getByRole('radio', { name: 'Copy 2 Keep' }),
+      )
+      read = duplicatesRead({ groups: groups.filter((g) => g !== harbour) })
+      await act(() => queryClient.invalidateQueries({ queryKey: ['duplicates'] }))
+      await waitFor(() => expect(selection).not.toBeInTheDocument())
+      read = duplicatesRead()
+      await act(() => queryClient.invalidateQueries({ queryKey: ['duplicates'] }))
+      expect(
+        await screen.findByRole('checkbox', { name: 'Select Harbour of Glass' }),
+      ).not.toBeChecked()
+      expect(screen.getByRole('radio', { name: 'Copy 1 Keep' })).toBeChecked()
+      await user.click(screen.getByRole('button', { name: 'Works' }))
+      await waitFor(() => expect(router.state.location.search.view).toBeUndefined())
+    },
+  )
+
+  it('guards a choice hidden by another Match level until its own result removes it', async () => {
+    const user = userEvent.setup()
+    const http = duplicatesHttp(duplicatesRead())
+    const { queryClient, router } = open(http)
+    const selection = await screen.findByRole('checkbox', { name: 'Select Harbour of Glass' })
+    await user.click(selection)
+    const remaining = groups.filter((g) => g !== harbour)
+    http.getDuplicates.mockResolvedValueOnce(
+      duplicatesRead({ match: 'title_and_creator_exact', groups: remaining }),
+    )
+    await pickMatch(user, 'Same title and every author')
+    await waitFor(() => expect(selection).not.toBeInTheDocument())
+    const leave = screen.getByRole('button', { name: 'Works' })
+    await user.click(leave)
+    await user.click(await screen.findByRole('button', { name: 'Stay in Duplicates' }))
+    await pickMatch(user, 'Same title and any author')
+    expect(await screen.findByRole('checkbox', { name: 'Select Harbour of Glass' })).toBeChecked()
+    http.getDuplicates.mockResolvedValue(duplicatesRead({ groups: remaining }))
+    await act(() => queryClient.invalidateQueries({ queryKey: ['duplicates'] }))
+    await waitFor(() =>
+      expect(screen.queryByRole('checkbox', { name: 'Select Harbour of Glass' })).toBeNull(),
+    )
+    await user.click(leave)
+    await waitFor(() => expect(router.state.location.search.view).toBeUndefined())
+  })
+
+  it('keeps a selection that could have fallen beyond the 5,000-group limit', async () => {
+    const user = userEvent.setup()
+    let read = duplicatesRead()
+    const { queryClient } = open(duplicatesHttp(async () => read))
+    await user.click(await screen.findByRole('checkbox', { name: 'Select Harbour of Glass' }))
+    read = duplicatesRead({
+      groups: Array.from({ length: 5000 }, (_, i) => ({ ...lanterns, key: String(i) })),
+    })
+    await act(() => queryClient.invalidateQueries({ queryKey: ['duplicates'] }))
+    await waitFor(() =>
+      expect(screen.queryByRole('checkbox', { name: 'Select Harbour of Glass' })).toBeNull(),
+    )
+    await user.click(screen.getByRole('button', { name: 'Works' }))
+    expect(await screen.findByRole('dialog', { name: 'Leave Duplicates?' })).toBeVisible()
+  })
+
+  it.each(['recommendation withdrawn', 'chosen copy recommended'])(
+    'drops an ineffective choice on refresh (%s)',
+    async (change) => {
+      const user = userEvent.setup()
+      let read = duplicatesRead({ groups: [harbour] })
+      const { queryClient, router } = open(duplicatesHttp(async () => read))
+      const selection = await screen.findByRole('checkbox', { name: 'Select Harbour of Glass' })
+      const withdraw = change === 'recommendation withdrawn'
+      await user.click(withdraw ? selection : screen.getByRole('radio', { name: 'Copy 2 Keep' }))
+      read = duplicatesRead({ groups: [{ ...harbour, recommended: withdraw ? null : 'g1b' }] })
+      await act(() => queryClient.invalidateQueries({ queryKey: ['duplicates'] }))
+      await waitFor(() => expect(selection).not.toBeChecked())
+      await user.click(screen.getByRole('button', { name: 'Works' }))
+      await waitFor(() => expect(router.state.location.search.view).toBeUndefined())
+    },
+  )
+
+  it('links incomplete coverage at the count to the full comparison details', async () => {
+    const user = userEvent.setup()
+    open(
+      duplicatesHttp(
+        duplicatesRead({ comparison: 'in_progress', left_out: 1287, unread_files: 1 }),
+      ),
+    )
+    const panel = await side()
+    expect(within(panel).getByText('Comparison incomplete')).toBeVisible()
+    expect(within(panel).getByText(/^1,287 items are in folders/u)).toBeVisible()
+    await user.click(within(panel).getByRole('button', { name: 'View details' }))
+    const notes = screen.getByRole('group', { name: 'Comparison details' })
+    expect(notes).toHaveFocus()
+    expect(vi.mocked(notes.scrollIntoView).mock.contexts).toContain(notes)
+    expect(within(notes).getByText(/^1 file could not be read/u)).toBeVisible()
+  })
+
+  it.each(['selection', 'Keep choice'])(
+    'guards a temporary %s when leaving Duplicates',
+    async (kind) => {
+      const user = userEvent.setup()
+      const { router } = open(duplicatesHttp(duplicatesRead()))
+      const panel = await side()
+      expect(within(panel).getByText(/Your selections and Keep choices/u)).toBeVisible()
+      const choice =
+        kind === 'selection'
+          ? within(panel).getByRole('checkbox', { name: `Select ${harbour.title}` })
+          : within(await detail('Harbour')).getByRole('radio', { name: 'Copy 2 Keep' })
+      await user.click(choice)
+      const leave = screen.getByRole('button', { name: 'Works' })
+      await user.click(leave)
+      const dialog = await screen.findByRole('dialog', { name: 'Leave Duplicates?' })
+      expect(within(dialog).getByRole('button', { name: 'Stay in Duplicates' })).toHaveFocus()
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(choice).toBeChecked()
+      expect(router.state.location.search.view).toBe('duplicates')
+      await user.click(leave)
+      await user.click(await screen.findByRole('button', { name: 'Leave and clear choices' }))
+      await waitFor(() => expect(router.state.location.search.view).toBeUndefined())
+      await user.click(await screen.findByRole('button', { name: 'Duplicates' }))
+      expect(
+        within(await side()).getByRole('checkbox', { name: `Select ${harbour.title}` }),
+      ).not.toBeChecked()
+      expect(
+        within(await detail('Harbour')).getByRole('radio', { name: 'Copy 1 Keep' }),
+      ).toBeChecked()
+    },
+  )
+
+  it.each(['nothing', 'a selection', 'a Keep without a recommendation'])(
+    'restoring the recommended Keep leaves %s to guard',
+    async (remaining) => {
+      const user = userEvent.setup()
+      const { router } = open(duplicatesHttp(duplicatesRead()))
+      const works = await list()
+      if (remaining === 'a selection') {
+        await user.click(within(works).getByRole('checkbox', { name: `Select ${harbour.title}` }))
+      } else if (remaining === 'a Keep without a recommendation') {
+        await user.click(within(works).getByRole('button', { name: /^The Cartographer/u }))
+        const other = await detail('The Cartographer')
+        await user.click(within(other).getByRole('radio', { name: 'Copy 1 Keep' }))
+        await user.click(within(works).getByRole('button', { name: /^Harbour/u }))
+      }
+      const panel = within(await detail('Harbour'))
+      const recommended = panel.getByRole('radio', { name: 'Copy 1 Keep' })
+      expect(recommended).toBeChecked()
+      await user.click(panel.getByRole('radio', { name: 'Copy 2 Keep' }))
+      expect(recommended).not.toBeChecked()
+      await user.click(recommended)
+      expect(recommended).toBeChecked()
+      await user.click(screen.getByRole('button', { name: 'Works' }))
+      if (remaining === 'nothing') {
+        await waitFor(() => expect(router.state.location.search.view).toBeUndefined())
+        expect(screen.queryByRole('dialog')).toBeNull()
+      } else {
+        expect(await screen.findByRole('dialog', { name: 'Leave Duplicates?' })).toBeVisible()
+      }
+    },
+  )
 
   it('says pairs, resolved works and left-out works', async () => {
     open(
@@ -432,8 +598,7 @@ describe('Library → Duplicates (#1342)', () => {
     ])
     // The pairs region holds the pairs only. The notes after it: the items
     // not compared, counted with a thousands separator, then the resolved
-    // line. None of them sits above the list. Nothing says files are not
-    // listed yet (#1344).
+    // line. The short coverage notice links here from the count.
     expect(within(pairs).queryByText(/Resolved/u)).toBeNull()
     const others = pairs.closest<HTMLElement>('.dup-others')
     if (!others) throw new Error('the notes')
@@ -824,6 +989,7 @@ describe('how far the comparison is, and what it leaves out (#1344)', () => {
         }),
       ),
     )
+    expect(within(await side()).getByText('1 item has no main file.')).toBeVisible()
     expect(
       await screen.findByText('2 files could not be read, so they are not compared.'),
     ).toBeVisible()
@@ -840,6 +1006,7 @@ describe('how far the comparison is, and what it leaves out (#1344)', () => {
     expect(screen.getByText(/has not finished comparing/u)).toBeVisible()
     cleanup()
     open(duplicatesHttp(duplicatesRead({ unread_files: 1, no_main_file: 4 })))
+    expect(within(await side()).getByText('4 items have no main file.')).toBeVisible()
     expect(
       await screen.findByText('1 file could not be read, so it is not compared.'),
     ).toBeVisible()

@@ -167,6 +167,10 @@ Works whose files are one can have other titles and authors. The comparison
 then shows a "Title" row and an "Author" row, each only when the works differ
 in it, marked like the other rows that differ.
 
+The notice beside the work count lists items in folders Mechanical Librarian
+can’t see, items with no main file and files it couldn’t read. Each has its
+own count. “View details” goes to the full explanation below the list.
+
 Under the list, the page says:
 
 - while the day's comparison has not finished: "Mechanical Librarian has not
@@ -206,8 +210,14 @@ folder is left out there is nothing to copy, and the note says why.
 
 ## Keep choices and Resolved
 
-Keep choices and the selection live only on the open page. They are not stored
-and are lost when you leave the view; nothing is sent to the server.
+Keep choices and selections last while Duplicates stays open. You can change
+the search, page or Match level without losing them. When a refresh at the
+original Match level removes a group or changes its copies, its choices
+clear. A group missing from a full 5,000-group result may be beyond the
+limit, so its choices stay. Choosing the recommended copy again undoes your
+choice for that work. If you still have selections or
+Keep choices when you leave, you can stay or clear them and leave. Neither
+action moves a file or sends your choices to the server.
 
 Groups are worked out each time the page reads them. The page receives at most
 the first 5,000: Same file, then Same edition, then Same work, each in title

@@ -1,12 +1,21 @@
+import {
+  acceptSettingsReadback,
+  settingsRefusalCopy,
+  useSettingsRecovery,
+} from './SettingsRecovery'
+import type { SettingsDraft, SettingsRecovery } from './SettingsRecovery'
+import { SettingsSecret } from './SettingsSecret'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
-import { useMutation } from '@tanstack/react-query'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useIsMutating, useMutation } from '@tanstack/react-query'
+import { useBlocker } from '@tanstack/react-router'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Dispatch, ReactNode, RefObject, SetStateAction } from 'react'
 
 import {
   AmbiguousMutationError,
   ApiError,
   BuildMismatchError,
+  signInLocation,
   refusalCopy,
   settingsProviderKeyless,
 } from '../api/http'
@@ -31,8 +40,10 @@ import { SegmentedControl } from '../components/SegmentedControl'
 import { SourceLibraries } from '../components/SourceLibraries'
 import { ReloadApplication, StaleBuildRead } from '../components/StaleBuildRead'
 import { StatusPill } from '../components/StatusPill'
-import { controlId, descriptionId, errorId, offOn, unitId } from '../fieldControls'
-import { focusAfterRetry } from '../focusAfterRetry'
+import { controlId, descriptionId, offOn, unitId } from '../fieldControls'
+import { focusAfterRetry, retryInPlace } from '../focusAfterRetry'
+import { routeFailureCopy } from '../routeFailure'
+import { DraftContext, DraftKeysContext, useDraftIndicator, useSessionDraft } from '../sessionDraft'
 import { useOwnerPasswordForm } from '../ownerPasswordForm'
 import { languageName } from '../labels'
 import { chooseTheme, useThemeChoice } from '../theme'
@@ -65,110 +76,6 @@ import {
 } from '../settingsDraft'
 import type { Document, Group, NumberField, SecretWrite } from '../settingsDraft'
 
-const Secret = ({
-  fieldId,
-  label,
-  error,
-  view,
-  pending,
-  onChange,
-}: {
-  fieldId: string
-  label: string
-  error?: string | undefined
-  view: SettingsView
-  pending: SecretWrite | undefined
-  onChange: (value: SecretWrite | undefined) => void
-}) => {
-  const presence = view.secrets.find((item) => item.field_id === fieldId)
-  // A pending replacement reopens its editor when the row remounts, so a review
-  // link back to it lands on the value that will be sent.
-  const [editing, setEditing] = useState(!presence?.configured || pending?.operation === 'replace')
-  const [confirmingClear, setConfirmingClear] = useState(false)
-  if (pending?.operation === 'clear')
-    return (
-      <div className="settings-secret-state">
-        <strong>Will be cleared when you save</strong>
-        <button
-          type="button"
-          id={controlId(fieldId)}
-          aria-invalid={error ? true : undefined}
-          aria-describedby={`${descriptionId(fieldId)}${error ? ` ${errorId(fieldId)}` : ''}`}
-          onClick={() => onChange(undefined)}
-        >
-          Keep configured {label}
-        </button>
-      </div>
-    )
-  if (!editing && presence?.configured)
-    return (
-      <div className="settings-secret-state">
-        <strong>{presence.indicator ?? 'Configured'}</strong>
-        {confirmingClear ? (
-          <div role="alert" className="settings-clear-confirmation">
-            <span>The key is cleared when you save.</span>
-            <button
-              type="button"
-              onClick={() => {
-                onChange({ field_id: fieldId, operation: 'clear' })
-                setConfirmingClear(false)
-              }}
-            >
-              Confirm clear {label}
-            </button>
-            <button type="button" onClick={() => setConfirmingClear(false)}>
-              Keep {label}
-            </button>
-          </div>
-        ) : (
-          <span>
-            <button type="button" onClick={() => setEditing(true)}>
-              Replace {label}
-            </button>
-            <button type="button" onClick={() => setConfirmingClear(true)}>
-              Clear {label}
-            </button>
-          </span>
-        )}
-      </div>
-    )
-  return (
-    <div className="settings-secret-editor">
-      <FieldInput
-        fieldId={fieldId}
-        error={error}
-        type="password"
-        autoComplete="new-password"
-        maxLength={2048}
-        aria-label={presence?.configured ? `Replacement ${label}` : `New ${label}`}
-        value={pending?.value ?? ''}
-        onChange={(event) =>
-          onChange({
-            field_id: fieldId,
-            operation: presence?.configured ? 'replace' : 'set',
-            value: event.currentTarget.value,
-          })
-        }
-      />
-      <small>Sent once when you save and never shown again.</small>
-      {presence?.configured ? (
-        <button
-          type="button"
-          onClick={() => {
-            onChange(undefined)
-            setEditing(false)
-          }}
-        >
-          Cancel replacement {label}
-        </button>
-      ) : null}
-    </div>
-  )
-}
-
-// The saved notice floats above the bottom edge. While it is shown it
-// publishes its height, re-measured on each render and resize (zoom included),
-// so a focused control scrolls clear of it as it does of the finish tray.
 // A library's ordered languages, first preferred (#1466). Each change names
 // where focus goes next, as a field id the editor focuses after it renders:
 // the moved entry's button, the entry now in the removed one's place, or the
@@ -276,6 +183,9 @@ const LibraryLanguages = ({
   )
 }
 
+// The saved notice floats above the bottom edge. While it is shown it
+// publishes its height, re-measured on each render and resize (zoom included),
+// so a focused control scrolls clear of it as it does of the finish tray.
 const SavedNotice = ({
   ref,
   focusable = false,
@@ -310,65 +220,111 @@ const SavedNotice = ({
   )
 }
 
+const saveKey = ['settings-save'] as const
+
 export default function SettingsPage() {
   const { http, queryClient } = useReviewContext()
+  const drafts = useContext(DraftContext)
+  const hasDraft = useContext(DraftKeysContext).has('settings')
+  const acceptReadback = (reply: SettingsView, submitted: Document) =>
+    acceptSettingsReadback(drafts, queryClient, reply, submitted)
   const query = useQuery({
     queryKey: ['settings'] as const,
     queryFn: (queryContext) => http.getSettings(queryContext.signal, queryWorkClass(queryContext)),
     staleTime: 15_000,
     retry: false,
   })
-  const [saved, setSaved] = useState(false)
+  const [recovery, setRecovery] = useSettingsRecovery()
+  const { saved, reconciliation, generation } = recovery
+  const setSaved = (saved: boolean) => setRecovery((current) => ({ ...current, saved }))
+  const setReconciliation = (reconciliation: typeof recovery.reconciliation) =>
+    setRecovery((current) => ({ ...current, reconciliation }))
   // Held here because the editor below remounts on every save.
   const passwordForm = useOwnerPasswordForm()
   const otherBrowsers = useState<OtherBrowsersState>({ kind: 'idle' })
   const restorePoint = useState<RestorePointState>({ kind: 'idle' })
   // A key or the password replaced on this page, while it offers the restore point's delete.
   const replaced = useState<ReplacedSecret | null>(null)
-  // `stale`: the reload met a newer build, so only reloading the tab can show the settings.
-  const [reconciliation, setReconciliation] = useState<
-    'idle' | 'checking' | 'failed' | 'stale' | 'checked'
-  >('idle')
-  const [recoveryGeneration, setRecoveryGeneration] = useState(0)
-  const [savedGeneration, setSavedGeneration] = useState(0)
   const reconciliationTarget = useRef<HTMLDivElement>(null)
   const staleReload = useRef<HTMLButtonElement>(null)
+  const loadRegion = useRef<HTMLElement>(null)
+  const loadRetry = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
     ;(reconciliation === 'stale' ? staleReload : reconciliationTarget).current?.focus()
   }, [reconciliation])
-  const reconcileUncertainSave = async () => {
+  const reconcileUncertainSave = async (submitted = recovery.submitted) => {
     setSaved(false)
     setReconciliation('checking')
     const result = await query.refetch()
     if (result.isSuccess) {
-      setRecoveryGeneration((value) => value + 1)
-      setReconciliation('checked')
+      // The new editor must open on the authoritative readback, even if the
+      // save failed without advancing the revision.
+      if (submitted) await acceptReadback(result.data, submitted)
+      setRecovery((current) => ({
+        ...current,
+        submitted: null,
+        status: 'idle',
+        generation: current.generation + 1,
+        reconciliation: 'checked',
+      }))
     } else setReconciliation(result.error instanceof BuildMismatchError ? 'stale' : 'failed')
   }
-  if (query.isPending)
+  if (query.data === undefined) {
+    const failure = routeFailureCopy(query.error)
     return (
-      <section className="settings-state" aria-busy="true" data-route-focus tabIndex={-1}>
-        <h1>Loading settings…</h1>
+      <section
+        ref={loadRegion}
+        className="settings-state"
+        aria-busy={query.isPending}
+        data-route-focus
+        tabIndex={-1}
+      >
+        <h1>
+          {query.isPending
+            ? 'Loading settings…'
+            : query.error instanceof BuildMismatchError
+              ? 'Settings were not loaded'
+              : 'Settings could not be loaded'}
+        </h1>
+        {query.isPending ? null : query.error instanceof BuildMismatchError ? (
+          <ReloadApplication ref={loadRetry} />
+        ) : (
+          <>
+            <p role="alert">{failure.message}</p>
+            {hasDraft && failure.action === 'retry' ? (
+              <p>Your changes are still in this tab.</p>
+            ) : null}
+            {failure.detail ? (
+              <details>
+                <summary>Technical detail</summary>
+                <code>{failure.detail}</code>
+              </details>
+            ) : null}
+            {failure.action === 'sign-in' ? (
+              <a href={signInLocation()}>Sign in again</a>
+            ) : failure.action === 'retry' ? (
+              <button
+                type="button"
+                ref={loadRetry}
+                onClick={() =>
+                  retryInPlace(
+                    () => loadRegion.current,
+                    () => query.refetch(),
+                    (result) =>
+                      result.isSuccess
+                        ? document.querySelector<HTMLElement>('.settings-route')
+                        : loadRetry.current,
+                  )
+                }
+              >
+                Try again
+              </button>
+            ) : null}
+          </>
+        )}
       </section>
     )
-  // Another try cannot read settings from a newer server build: reload instead.
-  if (query.data === undefined && query.error instanceof BuildMismatchError)
-    return (
-      <section className="settings-state" data-route-focus tabIndex={-1}>
-        <h1>Settings were not loaded</h1>
-        <ReloadApplication />
-      </section>
-    )
-  if (query.isError && query.data === undefined)
-    return (
-      <section className="settings-state" data-route-focus tabIndex={-1}>
-        <h1>Settings could not be loaded</h1>
-        <p role="alert">If trying again does not help, restart Mechanical Librarian.</p>
-        <button type="button" onClick={() => void query.refetch()}>
-          Try again
-        </button>
-      </section>
-    )
+  }
   return (
     <>
       <ProviderThrottleNotice />
@@ -402,7 +358,7 @@ export default function SettingsPage() {
         </div>
       ) : null}
       <SettingsEditor
-        key={`${query.data.authority}:${String(recoveryGeneration)}:${String(savedGeneration)}`}
+        key={`${query.data.authority}:${String(generation)}`}
         view={query.data}
         passwordForm={passwordForm}
         otherBrowsers={otherBrowsers}
@@ -412,21 +368,29 @@ export default function SettingsPage() {
           reconciliation === 'checking' || reconciliation === 'failed' || reconciliation === 'stale'
         }
         reloadEnded={reconciliation === 'failed' || reconciliation === 'stale'}
-        onSaved={(value) => {
-          queryClient.setQueryData(['settings'], value)
-          queryClient.setQueryData(['appearance'], {
-            reduced_motion: value.document.reduced_motion,
-          })
-          setReconciliation('idle')
-          setSavedGeneration((generation) => generation + 1)
-          setSaved(true)
+        onSaved={async (value, submitted) => {
+          const { kept, rebased, conflicts } = await acceptReadback(value, submitted)
+          setRecovery((current) => ({
+            ...current,
+            reconciliation: 'idle',
+            status: rebased ? 'rebased' : kept ? 'continued' : 'idle',
+            conflicts,
+            saved: !kept && !rebased,
+            generation: current.generation + (kept ? 0 : 1),
+          }))
         }}
         onEdited={() => setSaved(false)}
-        onStale={() => {
+        onStale={async () => {
           setSaved(false)
-          return query.refetch()
+          const result = await query.refetch()
+          if (!result.isSuccess && result.error instanceof BuildMismatchError)
+            setRecovery((current) => ({ ...current, buildStale: true }))
+          return result
         }}
-        onUncertain={() => void reconcileUncertainSave()}
+        onUncertain={(submitted) => {
+          setRecovery((current) => ({ ...current, submitted }))
+          return reconcileUncertainSave(submitted)
+        }}
       />
     </>
   )
@@ -456,21 +420,61 @@ const SettingsEditor = ({
   saveBlocked: boolean
   /** The reload after an uncertain save failed or met a newer build: nothing is still coming. */
   reloadEnded: boolean
-  onSaved: (value: SettingsView) => void
+  onSaved: (value: SettingsView, submitted: Document) => Promise<void>
   onEdited: () => void
   onStale: () => Promise<unknown>
-  onUncertain: () => void
+  onUncertain: (submitted: Document) => Promise<void>
 }) => {
-  const { http } = useReviewContext()
+  const { http, queryClient } = useReviewContext()
+  const drafts = useContext(DraftContext)
+  const saving = useIsMutating({ mutationKey: saveKey }) > 0
   const { group: active } = settingsRoute.useSearch()
   const navigate = settingsRoute.useNavigate()
-  const [base, setBase] = useState<Document>(() => clone(view.document))
-  const [draft, setDraft] = useState<Document>(() => clone(view.document))
+  const [{ base, draft, authority }, setSession] = useSessionDraft<SettingsDraft>(
+    'settings',
+    () => ({
+      base: clone(view.document),
+      draft: clone(view.document),
+      authority: view.authority,
+    }),
+  )
+  const setDraft = (next: SetStateAction<Document>) =>
+    setSession((current) => ({
+      ...current,
+      draft: typeof next === 'function' ? next(current.draft) : next,
+    }))
   const [secrets, setSecrets] = useState<Record<string, SecretWrite>>({})
-  const [status, setStatus] = useState<
-    'idle' | 'failed' | 'uncertain' | 'stale' | 'unconfirmed' | 'invalid' | 'rebased'
-  >('idle')
-  const [conflicts, setConflicts] = useState(0)
+  const secretEdits = Object.values(secrets).some(
+    (secret) => secret.operation === 'clear' || Boolean(secret.value),
+  )
+  useBlocker({
+    disabled: !secretEdits,
+    shouldBlockFn: ({ next }) =>
+      next.pathname !== '/settings' &&
+      !window.confirm(
+        saving
+          ? 'Leave Settings while the key change is still saving? The save continues, and this tab forgets the key.'
+          : 'Leave Settings and discard unsaved key changes? Other settings drafts stay in this tab.',
+      ),
+  })
+  const [recovery, setRecovery] = useSettingsRecovery()
+  const { status, conflicts, buildStale } = recovery
+  const [rebaseOutcome, setRebaseOutcome] = useState<Pick<
+    SettingsRecovery,
+    'status' | 'conflicts'
+  > | null>(null)
+  // Publish a local rebase only after its render commits. The shared outcome
+  // can then wake another mount without updating its parent during render.
+  useLayoutEffect(() => {
+    if (rebaseOutcome) setRecovery((current) => ({ ...current, ...rebaseOutcome }))
+  }, [rebaseOutcome, setRecovery])
+  const setStatus = (next: SetStateAction<typeof status>) =>
+    setRecovery((current) => ({
+      ...current,
+      status: typeof next === 'function' ? next(current.status) : next,
+    }))
+  const setBuildStale = (buildStale: boolean) =>
+    setRecovery((current) => ({ ...current, buildStale }))
   const [announcement, setAnnouncement] = useState('')
   const [reviewing, setReviewing] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
@@ -483,9 +487,9 @@ const SettingsEditor = ({
   const [focusTarget, setFocusTarget] = useState<string | null>(null)
   const statusTarget = useRef<HTMLParagraphElement>(null)
   // Set once a save meets a newer build: no later save can succeed in this tab.
-  const [buildStale, setBuildStale] = useState(false)
   const statusReload = useRef<HTMLButtonElement>(null)
   const routeSection = useRef<HTMLElement>(null)
+  const sectionHeading = useRef<HTMLHeadingElement>(null)
   // The loading state that held route focus has just unmounted; keep focus in
   // the route rather than leave it on the document body.
   useLayoutEffect(() => {
@@ -494,7 +498,24 @@ const SettingsEditor = ({
   }, [])
   // Newer saved values (another tab, or the separate Policy description save)
   // are merged under the draft instead of replacing it.
-  if (view.document.revision !== base.revision) {
+  const readback = drafts?.values.get('settings') as SettingsDraft | undefined
+  if (authority !== view.authority) {
+    setSession({
+      base: clone(view.document),
+      draft: clone(view.document),
+      authority: view.authority,
+    })
+    setSecrets({})
+  } else if (
+    view.document.revision !== base.revision &&
+    readback?.base.revision === view.document.revision &&
+    readback.authority === view.authority
+  ) {
+    // This tab's save completed while we were editing or visiting another
+    // route. Keep the live controls mounted and the caret where it was.
+    setSession(readback)
+    setSecrets({})
+  } else if (!saving && view.document.revision !== base.revision) {
     const [merged, count] = rebaseSettings(base, draft, view.document)
     const kept = !same(draft, base)
     // A pending secret follows the key's newer presence: a value becomes a set
@@ -508,20 +529,23 @@ const SettingsEditor = ({
         return [[fieldId, { ...item, operation: configured ? 'replace' : 'set' }]]
       }),
     )
-    setBase(clone(view.document))
-    setDraft(merged)
+    setSession({ base: clone(view.document), draft: merged, authority: view.authority })
     setSecrets(pending)
-    setConflicts(count)
-    setStatus(kept || Object.keys(pending).length ? 'rebased' : 'idle')
+    setRebaseOutcome({
+      conflicts: count,
+      status: kept || Object.keys(pending).length ? 'rebased' : 'idle',
+    })
   }
   const mutation = useMutation({
-    mutationFn: (value: SettingsWrite) => http.writeSettings(value),
+    mutationKey: saveKey,
+    mutationFn: ({ write }: { write: SettingsWrite; submitted: Document }) =>
+      http.writeSettings(write),
     retry: false,
-    onSuccess: (value, sent) => {
+    onSuccess: (value, { write: sent, submitted }) => {
       if (replacesKey(sent)) setReplaced('key')
-      onSaved(value)
+      return onSaved(value, submitted)
     },
-    onError: (error, sent) => {
+    onError: (error, { write: sent, submitted }) => {
       // A newer build refuses the save with a 409 too; it is not a conflict to rebase.
       if (error instanceof BuildMismatchError) {
         setBuildStale(true)
@@ -538,9 +562,15 @@ const SettingsEditor = ({
         setStatus('uncertain')
         // The offer deletes nothing, so a key that may have been replaced is enough.
         if (replacesKey(sent)) setReplaced('key')
-        onUncertain()
+        return onUncertain(submitted)
       } else {
-        setStatus('failed')
+        setRecovery((current) => ({
+          ...current,
+          status: 'failed',
+          saved: false,
+          refusal: refusalCopy(error, 'Nothing was saved. Check the values and save again.'),
+          refusedKeys: sent.secrets.length > 0,
+        }))
         requestAnimationFrame(() => statusTarget.current?.focus())
       }
     },
@@ -553,6 +583,8 @@ const SettingsEditor = ({
     [base, draft, secrets, view],
   )
   const changed = changes.length > 0
+  const keptDraft = !same(base, draft)
+  useDraftIndicator('settings', keptDraft)
   const changedFields = new Set(changes.map((item) => item.fieldId))
   const changeCount = (group: Group) =>
     changes.filter((item) => sectionOf(item.fieldId) === group).length
@@ -634,18 +666,23 @@ const SettingsEditor = ({
     return () => cancelAnimationFrame(frame)
   }, [focusTarget, active, libraryPage])
   const save = () => {
+    if (queryClient.isMutating({ mutationKey: saveKey })) return
     const first = errors[0]
     if (first) {
       setStatus('invalid')
       goTo(first.fieldId)
       return
     }
+    setRecovery((current) => ({ ...current, saved: false, status: 'idle', refusal: '' }))
     mutation.mutate({
-      expected_revision: base.revision,
-      document: { ...draft, revision: base.revision + 1 },
-      secrets: Object.values(secrets).filter(
-        (item) => item.operation === 'clear' || (item.value?.length ?? 0) > 0,
-      ),
+      submitted: draft,
+      write: {
+        expected_revision: base.revision,
+        document: { ...draft, revision: base.revision + 1 },
+        secrets: Object.values(secrets).filter(
+          (item) => item.operation === 'clear' || (item.value?.length ?? 0) > 0,
+        ),
+      },
     })
   }
   const discard = () => {
@@ -655,35 +692,43 @@ const SettingsEditor = ({
     setReviewing(false)
     setDiscardGeneration((generation) => generation + 1)
     setAnnouncement('All unsaved settings changes were discarded.')
+    requestAnimationFrame(() => sectionHeading.current?.focus())
   }
   // A rebase that took the newer value for every edit leaves nothing to save,
   // so its notice sits on the page instead of in an otherwise empty tray.
   const settled = status === 'rebased' && !changed && Object.keys(secrets).length === 0
-  const statusCopy = mutation.isPending
-    ? 'Saving settings…'
-    : status === 'uncertain'
-      ? // Once the reload has ended, the message above the form says what is true.
-        reloadEnded
-        ? null
-        : 'Checking what was saved…'
-      : status === 'failed'
-        ? refusalCopy(mutation.error, 'Nothing was saved. Check the values and save again.')
-        : status === 'stale'
-          ? 'Settings changed elsewhere. Loading the newer values and keeping your changes.'
-          : status === 'unconfirmed'
-            ? 'Settings changed elsewhere, and the newer values could not be loaded. Save again.'
-            : status === 'rebased' && settled
-              ? 'Settings changed elsewhere, and your edits now show the newer saved values. Nothing is left to save.'
-              : status === 'rebased'
-                ? conflicts
-                  ? `Settings changed elsewhere. ${String(conflicts)} of your edits ${conflicts === 1 ? 'now shows the newer saved value' : 'now show the newer saved values'}, and your other changes were kept.`
-                  : 'Settings changed elsewhere. Your changes were kept on top of the newer saved values.'
-                : status === 'invalid' || errors.length
-                  ? `${String(errors.length)} ${errors.length === 1 ? 'value needs' : 'values need'} fixing before saving: ${errors[0]?.message ?? ''}`
-                  : null
+  const statusCopy =
+    saving && status !== 'uncertain'
+      ? 'Saving settings…'
+      : status === 'continued'
+        ? 'Earlier changes saved. Your later edits are still in this tab.'
+        : status === 'uncertain'
+          ? // Once the reload has ended, the message above the form says what is true.
+            reloadEnded
+            ? null
+            : 'Checking what was saved…'
+          : status === 'failed'
+            ? settingsRefusalCopy(recovery, secretEdits)
+            : status === 'stale'
+              ? 'Settings changed elsewhere. Loading the newer values and keeping your changes.'
+              : status === 'unconfirmed'
+                ? 'Settings changed elsewhere, and the newer values could not be loaded. Save again.'
+                : status === 'rebased' && settled
+                  ? 'Settings changed elsewhere, and your edits now show the newer saved values. Nothing is left to save.'
+                  : status === 'rebased'
+                    ? conflicts
+                      ? `Settings changed elsewhere. ${String(conflicts)} of your edits ${conflicts === 1 ? 'now shows the newer saved value' : 'now show the newer saved values'}, and your other changes were kept.`
+                      : 'Settings changed elsewhere. Your changes were kept on top of the newer saved values.'
+                    : status === 'invalid' || errors.length
+                      ? `${String(errors.length)} ${errors.length === 1 ? 'value needs' : 'values need'} fixing before saving: ${errors[0]?.message ?? ''}`
+                      : null
   useEffect(() => {
-    if (status === 'rebased' || status === 'unconfirmed') statusTarget.current?.focus()
+    if (status === 'rebased' || status === 'unconfirmed' || status === 'failed')
+      statusTarget.current?.focus()
   }, [status])
+  useEffect(() => {
+    if (buildStale) statusReload.current?.focus()
+  }, [buildStale])
   const recordRow = (fieldId: string) => ({
     fieldId,
     error: fieldError(fieldId),
@@ -810,20 +855,29 @@ const SettingsEditor = ({
               key={section.id}
               disabled={importBusy}
               aria-current={active === section.id ? 'page' : undefined}
-              aria-describedby={`settings-${section.id}-changes`}
+              aria-describedby={
+                changeCount(section.id) ? `settings-${section.id}-changes` : undefined
+              }
               onClick={() => void navigate({ search: { group: section.id } })}
             >
               <span>
                 <strong>{section.label}</strong>
                 <small>{section.description}</small>
               </span>
-              <ChangeCount id={`settings-${section.id}-changes`} count={changeCount(section.id)} />
+              {changeCount(section.id) ? (
+                <ChangeCount
+                  id={`settings-${section.id}-changes`}
+                  count={changeCount(section.id)}
+                />
+              ) : null}
             </button>
           ))}
         </nav>
         <div className="settings-sheet" key={discardGeneration}>
           <header>
-            <h2>{currentSection?.label}</h2>
+            <h2 ref={sectionHeading} tabIndex={-1}>
+              {currentSection?.label}
+            </h2>
           </header>
           <div className="settings-fields">
             {active === 'connection'
@@ -893,7 +947,9 @@ const SettingsEditor = ({
                           )?.indicator ?? 'Not configured'}
                         </strong>
                       ) : (
-                        <Secret
+                        <SettingsSecret
+                          key={view.document.revision}
+                          saving={saving}
                           fieldId={`connection.${connection.name}.key`}
                           label="Audiobookshelf access key"
                           error={fieldError(`connection.${connection.name}.key`)}
@@ -1013,7 +1069,9 @@ const SettingsEditor = ({
                                 'Not configured'}
                             </strong>
                           ) : (
-                            <Secret
+                            <SettingsSecret
+                              key={view.document.revision}
+                              saving={saving}
                               fieldId={secretId}
                               label={`${label} API key`}
                               error={fieldError(secretId)}
@@ -1336,7 +1394,7 @@ const SettingsEditor = ({
       </div>
       <RunningBuild running={view.running} />
       {!locked &&
-      (changed || errors.length > 0 || (status !== 'idle' && !settled) || mutation.isPending) ? (
+      (changed || buildStale || errors.length > 0 || (status !== 'idle' && !settled) || saving) ? (
         <FinishTray
           label="Unsaved settings"
           className="settings-tray"
@@ -1347,7 +1405,14 @@ const SettingsEditor = ({
                   ? `${String(changes.length)} unsaved ${changes.length === 1 ? 'change' : 'changes'}`
                   : 'No unsaved changes'}
               </strong>
-              {changed ? <span>{changedSections.map((item) => item.label).join(', ')}</span> : null}
+              {changed ? (
+                <span>
+                  {changedSections.map((item) => item.label).join(', ')}
+                  {keptDraft && !secretEdits && !saving && status !== 'continued'
+                    ? ' · Draft kept in this tab'
+                    : ''}
+                </span>
+              ) : null}
               {buildStale ? (
                 <StaleBuildRead
                   lead="Settings were not saved. Reloading discards your unsaved changes."
@@ -1363,7 +1428,11 @@ const SettingsEditor = ({
                       ? ' is-problem'
                       : ''
                   }`}
-                  role={status === 'idle' && !errors.length ? 'status' : 'alert'}
+                  role={
+                    (status === 'idle' || status === 'continued') && !errors.length
+                      ? 'status'
+                      : 'alert'
+                  }
                 >
                   {statusCopy}
                 </p>
@@ -1385,7 +1454,7 @@ const SettingsEditor = ({
             <>
               <button
                 type="button"
-                disabled={(!changed && Object.keys(secrets).length === 0) || mutation.isPending}
+                disabled={(!changed && Object.keys(secrets).length === 0) || saving}
                 onClick={discard}
               >
                 Discard all
@@ -1393,10 +1462,10 @@ const SettingsEditor = ({
               <Button
                 variant="primary"
                 type="button"
-                disabled={!changed || mutation.isPending || saveBlocked || buildStale}
+                disabled={!changed || saving || saveBlocked || buildStale}
                 onClick={save}
               >
-                {mutation.isPending ? 'Saving…' : 'Save settings'}
+                {saving ? 'Saving…' : 'Save settings'}
               </Button>
             </>
           }
