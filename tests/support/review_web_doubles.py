@@ -1313,13 +1313,15 @@ class FakeReviewRepository:
 
     def read_file_health(
         self,
-        libraries: tuple[tuple[str, str], ...] | None,
+        libraries: tuple[tuple[str, str, str], ...] | None,
         kind: str | None,
         limit: int,
         offset: int,
+        search: str | None = None,
+        library: str | None = None,
     ) -> FileHealthPage:
         # The page a test sets; a fresh double holds none (#1343).
-        self.file_health_reads.append((libraries, kind, limit, offset))
+        self.file_health_reads.append((libraries, kind, limit, offset, search, library))
         return self.file_health
 
     def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]:

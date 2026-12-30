@@ -89,9 +89,24 @@ _NO_ENTRY_JOIN_SQL = (
 )
 
 
+# Match the same title and authors the row shows. Report browse keys avoid
+# opening documents outside the page. A typed % or _ is a literal character.
+_SEARCH_SQL = (
+    "(:search IS NULL OR instr(ml_casefold(works.library),:search) "
+    "OR EXISTS (SELECT 1 FROM json_each(:libraries) label "
+    "WHERE label.value->>0=works.connection AND label.value->>1=works.library "
+    "AND instr(ml_casefold(label.value->>2),:search)) "
+    "OR instr(COALESCE(NULLIF(reported.title_key,''),ml_casefold(COALESCE("
+    "NULLIF(e.title,''),'Preparation unavailable'))),:search) "
+    "OR CASE WHEN reported.report_id IS NULL THEN EXISTS "
+    "(SELECT 1 FROM json_each(e.authors) WHERE instr(ml_casefold(value),:search)) "
+    "ELSE EXISTS (SELECT 1 FROM metadata_report_browse_authors author "
+    "WHERE author.report_id=reported.report_id AND instr(author.author_key,:search)) END)"
+)
+
+
 def _file_health_sql(attached: bool) -> str:
-    """Binds `libraries`, `kind`, `limit`, `offset` and, when the catalogue is
-    attached, its `fingerprint`."""
+    """Count findings across all configured libraries, then filter before paging."""
     return (
         "WITH "
         + _REPORTED_SQL
@@ -113,10 +128,7 @@ def _file_health_sql(attached: bool) -> str:
         "works AS MATERIALIZED (SELECT connection,library,item_id,source,"
         "max(:kind IS NULL OR kind=:kind) AS kept FROM found "
         "GROUP BY connection,library,item_id,source),"
-        "totals AS (SELECT (SELECT json_group_object(kind,works) FROM "
-        "(SELECT kind,count(*) AS works FROM found GROUP BY kind)) AS counts,"
-        "count(*) AS works,COALESCE(sum(kept),0) AS total FROM works),"
-        "page AS MATERIALIZED (SELECT works.*,reported.report_id AS report_id,"
+        "matching AS MATERIALIZED (SELECT works.*,reported.report_id AS report_id,"
         "reported.review_case_id AS review_case_id,"
         "COALESCE(NULLIF(e.title,''),'Preparation unavailable') AS title,"
         "e.authors AS authors,e.format AS format,e.has_audio AS has_audio,"
@@ -125,8 +137,13 @@ def _file_health_sql(attached: bool) -> str:
         "FROM works LEFT JOIN reported ON "
         + _SAME_WORK_SQL.format("reported", "works")
         + (_ENTRY_JOIN_SQL if attached else _NO_ENTRY_JOIN_SQL)
-        + " WHERE works.kept ORDER BY title_order,works.library,works.item_id,"
-        "works.connection LIMIT :limit OFFSET :offset) "
+        + " WHERE works.kept AND (:library IS NULL OR works.library=:library) AND "
+        + _SEARCH_SQL
+        + "),totals AS (SELECT (SELECT json_group_object(kind,works) FROM "
+        "(SELECT kind,count(*) AS works FROM found GROUP BY kind)) AS counts,"
+        "(SELECT count(*) FROM works) AS works,count(*) AS total FROM matching),"
+        "page AS MATERIALIZED (SELECT * FROM matching ORDER BY title_order,"
+        "library,item_id,connection LIMIT :limit OFFSET :offset) "
         "SELECT totals.counts,totals.works,totals.total,page.connection,page.library,"
         "page.item_id,page.source,COALESCE("
         + _REPORT_TITLE_VALUE_SQL
@@ -168,10 +185,12 @@ def _work(row: tuple[Any, ...]) -> FileHealthWork:
 def read_file_health(
     connection: sqlite3.Connection,
     fingerprint: str | None,
-    libraries: tuple[tuple[str, str], ...] | None,
+    libraries: tuple[tuple[str, str, str], ...] | None,
     kind: str | None,
     limit: int,
     offset: int,
+    search: str | None = None,
+    library: str | None = None,
 ) -> FileHealthPage:
     """One page of the listed works, under the counts of all of them.
 
@@ -183,6 +202,8 @@ def read_file_health(
         {
             "libraries": None if libraries is None else json.dumps(libraries),
             "kind": kind,
+            "library": library,
+            "search": search,
             "limit": limit,
             "offset": offset,
             "fingerprint": fingerprint,

@@ -643,6 +643,9 @@ brackets are GitHub issues.
 - With enlarged text on a wide window, a work's Evidence, Find this book and
   More now start in line with the cover's left edge, without a stray line and
   indent before them (#2071).
+- File health finds books by title, author or library across every page.
+  Phones show a compact finding picker. Locate book helps you find an item
+  in Audiobookshelf even when it has no page in Works (#3023).
 - A screen reader now hears each cover card's title, its reason line when it
   shows one, and Recommended or Suggested when the card is, as well as the
   action the card's name already gave (#1837).

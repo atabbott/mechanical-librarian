@@ -893,10 +893,12 @@ class ReviewLibraryStore(Protocol):
     ) -> DuplicateCandidates: ...
     def read_file_health(
         self,
-        libraries: tuple[tuple[str, str], ...] | None,
+        libraries: tuple[tuple[str, str, str], ...] | None,
         kind: str | None,
         limit: int,
         offset: int,
+        search: str | None = None,
+        library: str | None = None,
     ) -> FileHealthPage: ...
     def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]: ...
     def read_name_groups(

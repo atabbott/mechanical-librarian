@@ -30,11 +30,18 @@ The list of findings gives each kind with its number of works. The numbers
 count works, not files: an audiobook with four tracks out of order counts
 once. A work with two findings counts under both, so the numbers can add up
 to more than the count beside the heading. Choosing a kind keeps only the
-works that have it, and All shows every work again.
+works that have it. On a phone, choose **Finding** to see the same list.
+Search by title, author or library across every page. With several libraries,
+choose one in **Library** to narrow the results. The counts beside each
+finding still cover all libraries. **Clear filters** shows every work again.
 
 The works are listed 50 to a page, each with its title, authors, library and
-findings. The title opens the work where it has a page in Library. File names
-and paths are not shown in this list.
+findings. The title opens the work where it has a page in Library.
+**Locate book** also works for items left out of Works. If the connection has
+a **Browser address** in Settings and the item has a usable address, **Open in
+Audiobookshelf** opens its page in a new tab. Otherwise, use the library,
+title, author or format shown to find the item in Audiobookshelf. File names
+and paths stay out of this list.
 
 An audiobook is "Shorter than every edition" when it runs at least 10 minutes
 and at least 10% shorter than every edition the sources gave a running time

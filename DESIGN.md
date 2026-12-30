@@ -314,7 +314,8 @@ and the icons so a reconnect line arriving moves nothing; below a 19rem shell
 the status takes a row of its own, held open whether or not anything is in
 it—page padding becomes `1rem 1rem 4rem`, a 16px margin on both sides
 that 390px keeps (enlarged text keeps its `.75rem` there), and Library's
-workspace drops its card frame so the work sits on the page. Focused
+workspace drops its card frame so the work sits on the page. File health
+uses a labelled finding picker above the list at 760px and below. Focused
 refinements at 390px preserve controls and ledger reading order. Nothing
 assumes a viewport wider than 320px.
 

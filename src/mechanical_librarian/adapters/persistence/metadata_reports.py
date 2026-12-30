@@ -2160,10 +2160,12 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     def read_file_health(
         self,
-        libraries: tuple[tuple[str, str], ...] | None,
+        libraries: tuple[tuple[str, str, str], ...] | None,
         kind: str | None,
         limit: int,
         offset: int,
+        search: str | None = None,
+        library: str | None = None,
     ) -> FileHealthPage:
         """A page of the works with something wrong with their files (#1343),
         over the catalogue attached as `read_review_library` attaches it."""
@@ -2186,6 +2188,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     kind,
                     limit,
                     offset,
+                    search,
+                    library,
                 )
         except (AudioHealthError, CatalogueError, OSError, sqlite3.Error) as error:
             raise MetadataReportError("review library is unavailable") from error
