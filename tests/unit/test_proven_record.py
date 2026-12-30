@@ -1267,6 +1267,10 @@ def test_labels_around_the_records_title_never_stop_its_own_isbn_record(
         "Real Tigers: Slough House 3/4 Edition [retail]",
         "Real Tigers: Slough House 3 & 4 Edition [retail]",
         "Real Tigers: Slough House 3rd, 4th (Slough House)",
+        "Real Tigers: Extract (Slough House)",
+        "Real Tigers: Teaser",
+        "Slough House Part 3 - Real Tigers",
+        "Real Tigers: A Novel: A Thriller (Slough House) [retail] (2016)",
     ),
     ids=(
         "more_labels_than_four",
@@ -1319,6 +1323,10 @@ def test_labels_around_the_records_title_never_stop_its_own_isbn_record(
         "range_slash_edition",
         "list_edition",
         "list_ordinals_comma",
+        "extract",
+        "teaser_alone",
+        "part_in_front",
+        "five_labels",
     ),
 )
 def test_a_label_that_names_another_book_never_proves(title: str) -> None:
@@ -1327,6 +1335,13 @@ def test_a_label_that_names_another_book_never_proves(title: str) -> None:
     assert not _decorated_proof(report)
     fields = _preview(report)
     assert all(value[0] == "abstain" for value in fields.values())
+
+
+def test_a_bracket_that_names_a_part_never_proves_beside_no_series() -> None:
+    record = _candidate("catalogue", series=None)
+
+    assert not _decorated_proof(_ebook(record, title="Real Tigers (Preview)"))
+    assert _decorated_proof(_ebook(record, title="Real Tigers (A Novel)"))
 
 
 @pytest.mark.parametrize(
