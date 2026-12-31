@@ -12119,6 +12119,94 @@ describe('Library route', () => {
     ])
   })
 
+  it.each([
+    { more: false, offered: 'earlier' },
+    { more: true, offered: 'later' },
+  ])(
+    'offers an earlier work that still asks once the queue ends (more pages: $more)',
+    async ({ more, offered }) => {
+      const user = userEvent.setup()
+      const titleField = detail.fields[0]
+      if (!titleField) throw new Error('attention queue fixture requires a title field')
+      const current = { ...detail, id: 'case-1', current: true, fields: [titleField] }
+      const settled = {
+        ...current,
+        fields: [
+          {
+            ...titleField,
+            needsDecision: false,
+            choices: [
+              { kind: 'current' as const, value: 'Old title', support: [], selected: true },
+            ],
+          },
+        ],
+      }
+      const asking = (id: string, title: string) => ({
+        id,
+        destination: 'title' as const,
+        title,
+        authors: [],
+        library: 'Books',
+        mediaKind: 'epub' as const,
+        notices: [],
+        provenance: [],
+        workAttentionCount: 1,
+      })
+      const earlier = asking('case-earlier', 'Earlier queue work')
+      const later = asking('case-later', 'Later queue work')
+      let decided = false
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getAttention: vi.fn(async (search: { cursor?: string }) =>
+          search.cursor === 'later'
+            ? { total: 3, items: [later] }
+            : {
+                total: (decided ? 1 : 2) + (more ? 1 : 0),
+                items: [earlier, ...(decided ? [] : [asking('case-1', 'A Book')])],
+                ...(more ? { nextCursor: 'later' } : {}),
+              },
+        ),
+        getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async (id: string) =>
+          id === 'case-1' ? (decided ? settled : current) : { ...current, id },
+        ),
+        recordDecision: vi.fn(async () => {
+          decided = true
+          return {
+            confirmation: { status: 'confirmed' as const, case: settled },
+            invalidation_sequences: [],
+            schema_version: 'human-decision-ack-v2' as const,
+            actor: 'owner',
+            application: 'apply' as const,
+            application_reason: null,
+            decision_id: 'decision-last-in-queue',
+            destination: 'title' as const,
+            occurred_at: 1,
+            outcome: 'keep_current' as const,
+            proposal_id: titleField.proposalId,
+            review_case_id: 'case-1',
+            selected_value: null,
+            target_fingerprint: titleField.targetFingerprint,
+          }
+        }),
+      }
+      const { router } = renderRoute(
+        '/library?lens=needs_attention&attention=open&preview=case-1&field=title',
+        http,
+      )
+      await screen.findByRole('button', { name: /, Earlier queue work$/u })
+      await user.click(
+        await screen.findByRole('radio', { name: 'Choose current value: Old title' }),
+      )
+      expect(await screen.findByText('Review complete')).toBeVisible()
+      const next = await screen.findByRole('button', { name: 'Review next work' })
+      expect(screen.queryByText('No other work needs you.')).toBeNull()
+      await user.click(next)
+      await waitFor(() =>
+        expect(router.state.location.search).toMatchObject({ preview: `case-${offered}` }),
+      )
+    },
+  )
+
   it('retains completion identity and a return path after the completed work leaves its lens', async () => {
     const user = userEvent.setup()
     const titleField = detail.fields[0]

@@ -21,6 +21,8 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- Finishing the last work in the Attention queue no longer says "No other work
+  needs you." while an earlier one still asks. Review next work opens it (#3044).
 - A pin pressed in one tab no longer lands on a newer choice made in another. It
   is refused, and the page says your choice for the field changed (#3017).
 - A card, Keep current value or a number key pressed on a page that missed an

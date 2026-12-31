@@ -322,7 +322,8 @@ the same steps.
 The canvas moves on only once a fresh read of the case confirms the decision.
 Counts catch up afterwards. Recording a choice does not write it. When every
 field is recorded, the work lists each field and its outcome and offers Review
-next work.
+next work: the next one in the queue or, at its end, the first earlier one that
+still asks.
 
 If a choice could not be confirmed, the page keeps it, and Try the same
 choice again resends it, never recording it twice. Nothing

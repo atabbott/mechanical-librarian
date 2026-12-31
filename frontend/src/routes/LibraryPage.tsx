@@ -516,12 +516,12 @@ export default function LibraryPage({
     new Set(
       attentionItems.slice(0, activeQueueIndex + 1).map((item) => `${item.id}:${item.destination}`),
     )
+  // At the queue's end it is the first earlier work that still asks (#3044).
+  const otherWork = attentionItems.filter((item) => item.id !== selectedReviewCaseId)
   const upcomingWork = attention.isPlaceholderData
     ? null
-    : (attentionItems.find(
-        (item) =>
-          item.id !== selectedReviewCaseId && !priorAttention.has(`${item.id}:${item.destination}`),
-      ) ?? null)
+    : (otherWork.find((item) => !priorAttention.has(`${item.id}:${item.destination}`)) ??
+      (attention.hasNextPage || attention.isError ? null : (otherWork[0] ?? null)))
   const nextWork = complete ? upcomingWork : null
   useNextCasePrefetch(
     http,
