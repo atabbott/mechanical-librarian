@@ -291,6 +291,19 @@ A title may be elected by any of these, each with its own reason:
   to the earlier result
   ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250)).
 
+- **Added text**: runs on what the written-form rules leave asking, and only
+  where every title the sources and the book give has the same main title
+  (`domain/main_title.py`). A page heading such as "Chapter One", or an
+  author's name, that only the book's own pages show is no title. The current
+  title is kept (`current_title_most_stated`) when every other only adds text
+  to it and a source states it, or adds nothing but a series, sales text, a
+  kind of book or an ISBN. The title at least two sources state is written
+  (`decoration_tidy_added_text`) when the current one only adds such text to
+  it, no other title has more sources, and the library or the book itself
+  states the series and number the text names. An edition, a volume, a set, a
+  subtitle that would be lost, or a title that is the series' name asks
+  ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#text-that-is-only-added-to-a-title-3076)).
+
 A record counts as a source only when it names the book's authors. Authors
 are compared person by person, in any order, and a name the record credits
 in another role, such as translator, is set aside. A source that returns one

@@ -693,6 +693,45 @@ copy, with every title it keeps read against the sources.
 **Versions.** The proposal policy moves to `fixed-conservative-v71`.
 **Derived regeneration required**; no clean rebuild.
 
+### Text that is only added to a title (#3076)
+
+- Status: proposed (2026-12-31)
+
+These rules run last, on a title every rule above leaves asking, for both
+media. They read a title as its main title and the text around it: a series and
+number in front, brackets, text after a colon, an ISBN or source tag. Every
+title the sources and the book give must have the same main title, article
+included, and no added text may name a volume, part, set, edition or another
+book.
+
+1. *Headings.* "Chapter One", "Prologue", "Copyright" and the like, or an
+   author's name, are no title where only the book's own pages show them.
+2. *Keep.* The current title is kept when every other title only adds text to
+   it and at least one source states it. A series, sales text, a kind of book
+   ("A Novel") or an ISBN may be all that every source adds.
+3. *Write.* The title at least two sources state, with no other stated by more,
+   is written when the current one adds only a series, sales text, a kind of
+   book, a file's own tag or an ISBN. A series the title names must be one the
+   library or the book itself states, with the same number: a source's word is
+   not enough. A series Automatic fills is in the library at the next read, and
+   the title is tidied then, so a fill that is refused or fails cannot cost the
+   book its series. "A Tide Cycle Novel" where no such series is known, and
+   "The Final Adventure", may name a series or a story, so they ask. So does a
+   title that would be only the series' name. It is written under the
+   decoration-tidy option (`decoration_tidy_added_text`).
+
+Rule 2 of #2250 kept a title only against series text and plain decorations;
+a bracket such as "(Penguin Classics)" added by some sources now keeps it too.
+Sources that differ in authors, language, translator or work, and a linked book
+with another title, still ask. The cover check still counts every other title.
+
+**Evidence.** A replay of the builds before and after over a full library
+copy, with every title written or kept read against the sources.
+
+**Versions.** The proposal policy moves to `fixed-conservative-v73` and the
+shadow decision policy to `deterministic-shadow-decision-policy-v51`.
+**Derived regeneration required**; no clean rebuild.
+
 ## Consequences
 
 ### Positive

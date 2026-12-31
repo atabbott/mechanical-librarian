@@ -226,6 +226,48 @@ def test_each_refusal_still_asks(current, titles, series, reason) -> None:
     assert result.selected_alternative_id is None
 
 
+@pytest.mark.parametrize(
+    ("current", "others", "outcome"),
+    (
+        (
+            "Plain Work",
+            ("Plain Work: A Story", "Plain Work (Movie Tie-in)"),
+            ProposalOutcome.KEEP,
+        ),
+        (
+            "Plain Work (eBook)",
+            ("Plain Work", "Plain Work: A Story"),
+            ProposalOutcome.PROPOSE_CHANGE,
+        ),
+        (
+            "Plain Work: A Tide Cycle Novel",
+            ("Plain Work", "Plain Work: A Story"),
+            ProposalOutcome.UNRESOLVED_CHOICE,
+        ),
+    ),
+)
+def test_a_recordings_added_text_is_read_as_an_ebooks_is(
+    monkeypatch, current, others, outcome
+) -> None:
+    """Text only added to a title is decided for both media (#3076)."""
+    titles = ("Plain Work", *others)
+    election = proposal_set._added_text_title_election
+    calls: list[tuple] = []
+
+    def recorded(*arguments):
+        calls.append(arguments)
+        return election(*arguments)
+
+    monkeypatch.setattr(proposal_set, "_added_text_title_election", recorded)
+    evaluate_report(_report(current, titles))
+    ((_, targets, before, observations),) = calls
+    recording = _report(current, titles, file_format="m4b")
+    decided, _ = election(recording, targets, before, observations)
+
+    assert before.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert decided.outcome is outcome
+
+
 def test_an_audiobook_title_is_decided_as_an_ebooks_is(monkeypatch) -> None:
     """The written-form rules decide a recording's title too (#2992)."""
     # The evidence the ebook's title rules decide, read for a recording.
