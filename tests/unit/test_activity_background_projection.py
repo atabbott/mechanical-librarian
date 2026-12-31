@@ -26,7 +26,10 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import field_effect_activity
+from mechanical_librarian.adapters.persistence import (
+    activity_facts,
+    field_effect_activity,
+)
 from mechanical_librarian.adapters.persistence.activity_documents import (
     ACTIVITY_DOCUMENT_CHARACTERS,
     REVIEW_DOCUMENT_CHARACTERS,
@@ -1731,6 +1734,146 @@ def test_every_readiness_check_is_fresh(
         reader.close()
 
 
+def _swept(
+    activity: field_effect_activity.SQLiteFieldEffectActivityRepository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[int, object]]:
+    """Record the thread of each row slice re-read and each event rendered."""
+    work: list[tuple[int, object]] = []
+    reverify = activity_facts._reverify
+    project = activity._project_activity_facts
+
+    def reread(*arguments: object) -> object:
+        work.append((threading.get_ident(), "rows"))
+        return reverify(*arguments)  # type: ignore[arg-type]
+
+    def rendered(candidates: set[Candidate]) -> dict[Candidate, ActivityFact]:
+        work.extend((threading.get_ident(), candidate) for candidate in candidates)
+        return project(candidates)
+
+    monkeypatch.setattr(activity_facts, "_reverify", reread)
+    monkeypatch.setattr(activity, "_project_activity_facts", rendered)
+    return work
+
+
+def _paid(store: ActivityFactStore, timeout: float = 30) -> bool:
+    """Wait until the projector has taken every slice that reads owe."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not store.owed:
+            return True
+        time.sleep(0.005)
+    return False
+
+
+def test_a_request_leaves_the_rolling_sweep_to_the_projector(
+    ledger: _Ledger,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unchanged read re-reads no row and renders no event on its own
+    thread; the projector takes as many slices as the reads owe, and none once
+    they are paid. Once it has ended, a read takes its own slice (#3069)."""
+    monkeypatch.setattr(field_effect_activity, "_ACTIVITY_PROJECTOR_POLL_SECONDS", 0.05)
+    reader = _reader(ledger)
+    activity = reader._field_effect_activity
+    request = threading.get_ident()
+    halt = _projecting(reader)
+    try:
+        assert _settled(reader)
+        published = ledger.snapshot()
+        work = _swept(activity, monkeypatch)
+        for _ in range(6):
+            assert _pages(reader) == _pages(ledger.canonical)
+        assert _paid(ledger.store)
+        assert work and all(thread != request for thread, _ in work)
+        assert {event for _, event in work} >= published.facts.keys()
+        assert ledger.snapshot().version == published.version
+        # Nothing is owed, so an idle library costs no sweep.
+        work.clear()
+        time.sleep(0.5)
+        assert not work
+    finally:
+        halt()
+    try:
+        _page(reader)
+        assert {thread for thread, _ in work} == {request}
+        assert len(work) > 1 and not ledger.store.owed
+        _assert_exact(reader, ledger)
+    finally:
+        reader.close()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "UPDATE facts_order SET search=CAST('zzz-tampered' AS BLOB)",
+        "DELETE FROM facts_order",
+    ],
+    ids=["changed", "removed"],
+)
+def test_the_projector_finds_a_changed_fact_within_one_lap_of_reads(
+    ledger: _Ledger,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    """The sweep's bound still counts reads, whichever thread pays (#3069)."""
+    monkeypatch.setattr(field_effect_activity, "_ACTIVITY_PROJECTOR_POLL_SECONDS", 0.05)
+    reader = _reader(ledger)
+    halt = _projecting(reader)
+    try:
+        assert _settled(reader)
+        exact = ledger.snapshot().facts
+        with sqlite3.connect(ledger.store._path) as raw:
+            raw.execute(
+                change + " WHERE (kind,identity)=(SELECT kind,identity "
+                "FROM facts_order ORDER BY occurred_at DESC LIMIT 1)"
+            )
+        raw.close()
+        assert ledger.snapshot().facts != exact
+        for _ in range(len(exact) // activity_facts._RERENDER_FACTS + 2):
+            _page(reader)
+        assert _paid(ledger.store)
+        assert ledger.snapshot().facts == exact
+        _assert_exact(reader, ledger)
+    finally:
+        halt()
+        reader.close()
+
+
+def test_a_sweep_step_past_its_time_leaves_the_rest_of_its_slice_owed(
+    ledger: _Ledger,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A step holds the reader for its time and one event at most, and the
+    steps after it render each other event once in a lap (#3069)."""
+    reader = _reader(ledger)
+    activity = reader._field_effect_activity
+    reader.initialize_activity_facts()
+    _page(reader)
+    try:
+        events = sorted(ledger.snapshot().facts)
+        activity._activity_projecting = True
+        ledger.store._facts_after = None
+        work = _swept(activity, monkeypatch)
+        slices = len(events) // activity_facts._RERENDER_FACTS + 1
+        for _ in range(slices):
+            _page(reader)
+        assert not work
+        assert ledger.store.owed == slices * activity_facts._RERENDER_FACTS
+        lap: list[object] = []
+        while ledger.store.owed:
+            work.clear()
+            activity._activity_fact_step(0.0)
+            rendered = [event for _, event in work if event != "rows"]
+            assert len(rendered) <= 1
+            lap += rendered
+        assert lap == events
+        _assert_exact(reader, ledger)
+    finally:
+        activity._activity_projecting = False
+        reader.close()
+
+
 def test_the_projector_coalesces_commits_and_backs_off_a_stalled_catch_up(
     ledger: _Ledger,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -1745,9 +1888,9 @@ def test_the_projector_coalesces_commits_and_backs_off_a_stalled_catch_up(
     step = activity._activity_fact_step
     steps: list[float] = []
 
-    def counted() -> None:
+    def counted(*sweep: float) -> None:
         steps.append(time.monotonic())
-        step()
+        step(*sweep)
 
     monkeypatch.setattr(activity, "_activity_fact_step", counted)
     halt = _projecting(reader)
@@ -1766,7 +1909,7 @@ def test_the_projector_coalesces_commits_and_backs_off_a_stalled_catch_up(
         _assert_exact(reader, ledger)
         # A catch-up whose steps stop shrinking what is pending backs off to
         # the poll interval instead of stepping every gap.
-        monkeypatch.setattr(activity, "_activity_fact_step", lambda: steps.append(0))
+        monkeypatch.setattr(activity, "_activity_fact_step", lambda *_: steps.append(0))
         _pretend(activity, lambda: 1)
         steps.clear()
         time.sleep(1.0)

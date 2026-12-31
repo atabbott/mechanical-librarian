@@ -246,7 +246,8 @@ Every screen uses these steps the same way, whatever element carries them, and
 a heading that wraps balances its words between its lines. Library, Policy and
 Activity open with their Display title above a 2px ink rule `1.25rem` below
 it. The Library toolbar leaves `.6rem` on phones. The view switch sits by
-Library's title. A heading
+Library's title; at 760px and below one labelled native view picker replaces
+the six segments for every Library view. A heading
 never repeats the one directly above it: where a tab already names the view,
 its heading is kept for screen readers only.
 
@@ -307,9 +308,8 @@ larger space reserved for page framing rather than individual controls.
 Width breakpoints follow one ladder: 1200px, 1024px, 760px, and 390px, with a
 320px floor. Every width query uses one of those steps, written as
 `max-width: 1199px` below 1200 and as `min-width` 1025px, 761px, or 391px for the
-range above a step. Below 1200px, detail facts move below the field heading,
-Activity ledger columns tighten, and from 761px attention becomes a contextual
-Library drawer. At 1024px, workspace columns tighten, selected Library work
+range above a step. Below 1200px, detail facts move below the field heading
+and Activity ledger columns tighten. At 1024px, workspace columns tighten, selected Library work
 replaces the index with an explicit back control, cover comparisons fold into
 one scrollable row, and a field's two choice sides stack as two boxes. At 760px, grids become
 single-column, sticky side regions become inline or compact pickers, the
@@ -319,7 +319,11 @@ and the icons so a reconnect line arriving moves nothing; below a 19rem shell
 the status takes a row of its own, held open whether or not anything is in
 it—page padding becomes `1rem 1rem 4rem`, a 16px margin on both sides
 that 390px keeps (enlarged text keeps its `.75rem` there), and Library's
-workspace drops its card frame so the work sits on the page. File health
+workspace drops its card frame so the work sits on the page. Works keeps its
+search and a compact labelled filter picker together above the book rows, with
+routine write status and Attention in the compact toolbar. The selected work uses a
+48px cover beside its title, retains field statuses and stacked choices, and
+returns directly to the same filtered list and position. File health
 uses a labelled finding picker above the list at 760px and below. Focused
 refinements at 390px preserve controls and ledger reading order. Nothing
 assumes a viewport wider than 320px.
@@ -342,7 +346,7 @@ ladder width.
 The system is flat by default. Depth comes first from paper-toned surface
 changes and one-pixel rules. Ambient shadow is reserved for genuinely floating
 or consequential layers: the preparation popover, dropdown and More menus, the
-notice under a work action, the Settings saved notice, the Attention drawer,
+notice under a work action, the Settings saved notice,
 sticky Policy and Settings finish trays, the Policy notebook above 760px,
 dialogs and the focused skip link.
 Translucent sticky surfaces use a restrained 12px backdrop blur.
@@ -460,9 +464,17 @@ current page; Library stays current while a review or the Attention queue is
 open, since both belong to it. At compact widths, the product name and
 secondary shell labels recede while Library, Policy, Activity, and Settings
 remain visible as four equal targets, never scrolled out of view. Attention is
-opened from Library as a contextual queue, not represented as permanent
-navigation. Its field rows share one edge; the open one adds an accent edge
-and fills its work's number. The theme switch shows a moon in the light theme
+opened from Library in place of the work list and stays beside the selected
+work on desktop. Search stays visible; Filters opens the library, field and
+reason selectors together and shows the active count. Clear filters remains
+available while the selectors are closed. Counts name matching questions and distinct works, saying “loaded” until every page
+has been read. All works restores the full list. At compact widths the queue
+and work are separate steps, with Back to Attention preserving the scope.
+Previous question, Next question and Skip for now leave undecided fields in
+the queue. A confirmed answer advances within the scope. The full field ribbon
+stays available, with the current value on the left and alternatives stacked
+on the right at desktop widths. Its field rows share one edge; the open one
+adds an accent edge and fills its work's number. The theme switch shows a moon in the light theme
 and a sun in the dark one, and Sign out shows a door; neither shows a word.
 
 A page still loading says so as a small sans-serif line beside a dot that

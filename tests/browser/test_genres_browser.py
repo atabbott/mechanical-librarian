@@ -1016,7 +1016,7 @@ def test_a_phone_at_320_pixels_with_200_percent_text_never_scrolls_sideways(
         set_root_text(page, "200%")
         assert page.evaluate(_NO_SIDEWAYS_SCROLL)
         assert page.evaluate(_CUT_OFF) == []
-        expect(page.get_by_role("combobox", name="Library")).to_be_visible()
+        expect(page.get_by_role("combobox", name="Library", exact=True)).to_be_visible()
         assert page.evaluate(_SQUEEZED) == []
 
         row = _row(page, "Unknown names", "Weird West")

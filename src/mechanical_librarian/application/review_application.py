@@ -168,6 +168,7 @@ from mechanical_librarian.domain.upgrade_notice import SetAsideItem, UpgradeNoti
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 if TYPE_CHECKING:
+    from mechanical_librarian.application.configuration import LibraryConfiguration
     from mechanical_librarian.application.cover_consideration import (
         _ObservationRequest,
     )
@@ -524,6 +525,7 @@ def provider_throttling_view(
     generation: int,
     retry: Literal["available", "managed_by_file", "unavailable"],
     answered: Iterable[tuple[str, str]] = (),
+    libraries: Iterable[LibraryConfiguration] | None = None,
 ) -> dict[str, object]:
     """Total deferred provider lookups per library and source, value-free.
 
@@ -538,14 +540,28 @@ def provider_throttling_view(
     ``answered`` names each library and source a provider answered in this
     generation, so Retry now's outcome claims answers only where there were
     some: a source also stops waiting when its lookups went stale (#1494).
+    ``libraries`` names the provider instances each library is saved with. One
+    no longer assigned gets no new lookups, so its limit is left out once
+    nothing waits on it: the entry would read as the remaining instance's.
     """
+    assigned = (
+        None
+        if libraries is None
+        else {
+            (library.name, name)
+            for library in libraries
+            for name in library.provider_connections
+        }
+    )
     groups: dict[tuple[str, str], list[Mapping[str, object]]] = {}
     for row in rows:
         # A throttled source shows while nothing waits, since its next lookups
         # wait too; once its retries are used up with nothing waiting, nothing
         # retries and Retry now has nothing to retry, so it is not shown.
         if cast("int", row["deferred"]) > 0 or (
-            row["reason"] in _THROTTLE_REASONS and row["state"] != "exhausted"
+            row["reason"] in _THROTTLE_REASONS
+            and row["state"] != "exhausted"
+            and (assigned is None or (row["scope"], row["connection"]) in assigned)
         ):
             key = (cast("str", row["scope"]), cast("str", row["adapter"]))
             groups.setdefault(key, []).append(row)

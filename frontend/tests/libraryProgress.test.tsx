@@ -99,7 +99,7 @@ describe('LibraryProgressLine', () => {
     const links = within(line).getAllByRole('link')
     expect(links.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
       ['1,840 of 2,026 works settled', '/library?lens=no_attention_needed'],
-      ['174 need you', '/library?lens=needs_attention'],
+      ['174 need you', '/library?lens=needs_attention&attention=open'],
       ['3 could not finish', '/library?lens=preparation_failed'],
       ['9 not matched', '/library?lens=not_matched'],
     ])

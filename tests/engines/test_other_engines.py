@@ -291,6 +291,13 @@ def test_the_draft_bar_never_covers_the_focused_control(
     matching.get_by_role("button", name="Same title and every author").click()
     tray = page.locator(".cm-finish-tray")
     expect(tray).to_have_css("position", "sticky")
-    covered = page.evaluate(_COVERED_ONCE_FOCUSED)
+    covered = []
+    # Safety controls now sit above the notebook. A shorter laptop window
+    # exercises additional real tray overlaps while retaining the original size.
+    for height in (768, 600):
+        page.set_viewport_size({"width": 1024, "height": height})
+        at_height = page.evaluate(_COVERED_ONCE_FOCUSED)
+        assert at_height, height
+        covered.extend(at_height)
     assert len(covered) > 5
     assert max(covered) <= 0.5

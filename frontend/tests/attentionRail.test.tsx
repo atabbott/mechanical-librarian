@@ -2,7 +2,7 @@ import { act, render, screen } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { drawerQuery, useAttentionRail } from '../src/attentionRail'
+import { useAttentionRail } from '../src/attentionRail'
 
 // The parts of Library the rail works with: the toolbar that toggles it, the
 // selected work's header the route focuses, the works beside it, and an open
@@ -130,44 +130,7 @@ describe('the focus of the Attention rail', () => {
   })
 })
 
-describe('the Attention rail as a drawer', () => {
-  // The window's width, as whether it is in the drawer's range.
-  const resizable = (matches: boolean) => {
-    const drawer = Object.assign(new EventTarget(), { matches })
-    vi.stubGlobal('matchMedia', (query: string) =>
-      query === drawerQuery ? drawer : Object.assign(new EventTarget(), { matches: false }),
-    )
-    return (next: boolean) => {
-      drawer.matches = next
-      drawer.dispatchEvent(new Event('change'))
-    }
-  }
-  const inert = () =>
-    [...document.body.querySelectorAll('[inert]')].map((node) => node.getAttribute('aria-label'))
-  const previous = window.matchMedia
-  afterEach(() => {
-    vi.stubGlobal('matchMedia', previous)
-  })
-
-  it('holds the page still except for itself, its toggle and an open dialog', () => {
-    resizable(true)
-    openLibrary('open')
-    expect(inert()).toEqual(['Primary workspace', 'Works'])
-  })
-
-  it('gives the page back when the owner closes it', () => {
-    resizable(true)
-    const library = openLibrary('open')
-    library.show()
-    expect(inert()).toEqual([])
-  })
-
-  it('holds the page only while the window is in the drawer’s range', () => {
-    const resize = resizable(true)
-    openLibrary('open')
-    resize(false)
-    expect(inert()).toEqual([])
-    resize(true)
-    expect(inert()).toEqual(['Primary workspace', 'Works'])
-  })
+it('keeps the work and navigation available beside the persistent queue', () => {
+  openLibrary('open')
+  expect(document.querySelectorAll('[inert]')).toHaveLength(0)
 })

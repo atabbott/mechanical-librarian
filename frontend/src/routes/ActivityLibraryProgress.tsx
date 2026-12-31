@@ -1,7 +1,7 @@
 // Activity's Library progress card: Library's works settled and needing you,
 // in total, per library and per field (#1335). It owns its read, its states
 // and its hash handoff, so the Activity page only places it.
-import { useRouterState } from '@tanstack/react-router'
+import { Link, useRouterState } from '@tanstack/react-router'
 import { useEffect, useRef } from 'react'
 
 import { BuildMismatchError } from '../api/http'
@@ -112,7 +112,6 @@ const LibraryProgress = ({ view }: { view: LibraryProgressView }) => (
     <p>
       <LibraryProgressLine counts={view.totals} linked />
     </p>
-    {/* Only the totals link: Library has no exact library or field slice. */}
     <div className="activity-library-progress-groups">
       {view.libraries.length > 1 ? (
         <div>
@@ -120,7 +119,18 @@ const LibraryProgress = ({ view }: { view: LibraryProgressView }) => (
           <ul className="activity-library-progress-libraries">
             {view.libraries.map((library) => (
               <li key={`${library.connection}:${library.library}`}>
-                <strong>{library.libraryDisplayName}</strong>{' '}
+                <strong>
+                  {library.counts.attention > 0 ? (
+                    <Link
+                      to="/library"
+                      search={{ lens: 'all', attention: 'open', attentionLibrary: library.library }}
+                    >
+                      {library.libraryDisplayName}
+                    </Link>
+                  ) : (
+                    library.libraryDisplayName
+                  )}
+                </strong>{' '}
                 <LibraryProgressLine counts={library.counts} linked={false} />
               </li>
             ))}
@@ -133,7 +143,12 @@ const LibraryProgress = ({ view }: { view: LibraryProgressView }) => (
           <ul className="activity-library-progress-fields">
             {view.fields.map((field) => (
               <li key={field.destination}>
-                {destinationLabel(field.destination)}{' '}
+                <Link
+                  to="/library"
+                  search={{ lens: 'all', attention: 'open', attentionField: field.destination }}
+                >
+                  {destinationLabel(field.destination)}
+                </Link>{' '}
                 <span className="count-pair">
                   {field.needYou.toLocaleString('en-US')} {field.needYou === 1 ? 'work' : 'works'}
                 </span>

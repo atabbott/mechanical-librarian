@@ -9,6 +9,8 @@
   projection)
 - Supersedes: none
 - Superseded by: none
+- Amended by: [the sweep runs between requests](#amendment-the-sweep-runs-between-requests-3069)
+  (accepted 2026-12-31, the owner's own answer)
 
 ## Context
 
@@ -180,3 +182,17 @@ worst case.
   search each answer within 250 ms at the 90th percentile once the file is
   current; a restart renders no unchanged event; memory, start-up work and
   re-read time against the predecessor, in the pull request.
+
+## Amendment: the sweep runs between requests (#3069)
+
+While the background projector runs, a read of an unchanged revision does not
+advance ADR-0082's rolling sweep. It records that it owes one slice, 256 source
+rows and 16 events, and answers. The projector takes owed slices once the facts
+are current and no request holds the reader. Each step renders events for about
+0.1 seconds, at least one, in its own read transaction. When no projector runs,
+a read takes its own slice.
+
+The bound still counts reads, but a slice is taken after its read, so a fact
+changed outside the product can be shown until the projector has caught up. A
+read still serves a fact only while revision, file identity and version match,
+and still checks its digest.

@@ -29,7 +29,10 @@ from mechanical_librarian.adapters.evidence_extractors.isolated_kindle import (
     kindle_claims,
 )
 from mechanical_librarian.application import write_plan
-from mechanical_librarian.application.configuration import ReviewWebConfiguration
+from mechanical_librarian.application.configuration import (
+    LibraryConfiguration,
+    ReviewWebConfiguration,
+)
 from mechanical_librarian.application.continuous_field_effects import (
     CONTINUOUS_FIELD_ACTIVITY_SCHEMA,
 )
@@ -6273,6 +6276,46 @@ def test_provider_throttling_view_totals_each_library_and_source(
         }
         for entry in cast("list[dict[str, object]]", view["entries"])
     )
+
+
+def test_a_removed_account_leaves_no_limit_on_the_account_that_remains() -> None:
+    """Its limit is left out once nothing waits on it; waiting lookups still show."""
+    from mechanical_librarian.application.review_application import (
+        provider_throttling_view,
+    )
+
+    def shown(connection: str, deferred: int) -> list[tuple[object, object]]:
+        view = provider_throttling_view(
+            (
+                _throttle_row(
+                    connection,
+                    "google_books",
+                    "books",
+                    "waiting",
+                    "quota_exhausted",
+                    deferred,
+                    90,
+                ),
+            ),
+            {"google-a": True, "google-b": True},
+            1,
+            "available",
+            libraries=cast(
+                "tuple[LibraryConfiguration, ...]",
+                (
+                    SimpleNamespace(name="books", provider_connections=("google-b",)),
+                    SimpleNamespace(name="audio", provider_connections=("google-a",)),
+                ),
+            ),
+        )
+        return [
+            (entry["library"], entry["deferred"])
+            for entry in cast("list[dict[str, object]]", view["entries"])
+        ]
+
+    assert [] == shown("google-a", 0)
+    assert [("books", 2)] == shown("google-a", 2)
+    assert [("books", 0)] == shown("google-b", 0)
 
 
 @pytest.mark.parametrize(

@@ -1048,8 +1048,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 expect(section_picker).to_be_hidden()
                 assert policy_chapters.locator("button b").all_inner_texts() == ["1"]
                 # The sticky finish tray sits under the chapter column only and
-                # never covers a sidebar safety control, with the safety group
-                # expanded.
+                # never covers a chapter control. Safety is above the notebook.
                 if not page.locator(".cm-policy-mode").evaluate("node => node.open"):
                     page.locator(".cm-policy-mode summary").click()
                 page.get_by_role("button", name="Enter Preview mode").wait_for()
@@ -1071,7 +1070,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     }"""
                 # At the top of the page the rail starts below the heading. It
                 # still takes the window's height rather than stopping where the
-                # tray would be once stuck, which hid its last safety controls.
+                # tray would be once stuck.
                 page.evaluate("scrollTo(0, 0)")
                 rail_room = page.locator(".cm-policy-sidebar").evaluate(
                     """node => [node.clientHeight, node.scrollHeight,
@@ -2003,9 +2002,9 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
         badge = page.locator(".attention-toggle strong")
         rail = page.get_by_role("complementary", name="Attention queue")
         handoff = page.locator(".cm-library-handoff h2")
-        expect(status).to_have_text("3 works · 1 not matched · 1 could not finish")
+        expect(status).to_have_count(0)
         expect(badge).to_have_text("1 work")
-        expect(rail.locator("header p")).to_have_text("1 work needs you")
+        expect(rail.locator("header p")).to_have_text("2 questions · 1 work")
         # One work with two open fields is one group with two rows.
         expect(rail.locator(".attention-work-group")).to_have_count(1)
         expect(rail.locator("button.attention-queue-item")).to_have_count(2)
@@ -2017,10 +2016,8 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
         search = page.get_by_role("searchbox")
         search.fill("Retained Terminal")
         expect(page).to_have_url(re.compile(r"q=Retained"))
-        expect(status).to_have_text("Found 0 of 1 work needing you")
-        expect(rail.locator("header p")).to_have_text(
-            "Matching: 0 of 1 work needing you"
-        )
+        expect(status).to_have_count(0)
+        expect(rail.locator("header p")).to_have_text("0 questions · 0 works")
         expect(rail.locator("button.attention-queue-item")).to_have_count(0)
         # The empty queue says why, beside Clear search (#2224).
         expect(rail.locator(".attention-empty p")).to_have_text(
@@ -2030,12 +2027,12 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
         expect(badge).to_have_text("1 work")
         expect(handoff).to_have_text("3 works are in Library. Writes are off")
         search.fill("zzz-no-match")
-        expect(status).to_have_text("Found 0 of 1 work needing you")
+        expect(status).to_have_count(0)
         expect(badge).to_have_text("1 work")
         search.fill("")
         expect(page).not_to_have_url(re.compile(r"q="))
-        expect(status).to_have_text("3 works · 1 not matched · 1 could not finish")
-        expect(rail.locator("header p")).to_have_text("1 work needs you")
+        expect(status).to_have_count(0)
+        expect(rail.locator("header p")).to_have_text("2 questions · 1 work")
         expect(badge).to_have_text("1 work")
         expect(handoff).to_have_text("3 works are in Library. Writes are off")
         summary = [query for query in queries if "lens=all" in query]
@@ -2043,6 +2040,7 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
         assert all("q=" not in query for query in summary), queries
         search.fill("Retained Terminal")
         expect(page).to_have_url(re.compile(r"q=Retained"))
+        rail.get_by_role("button", name="All works", exact=True).click()
         lenses = page.get_by_role("navigation", name="Library lenses")
         # The status shows the lens's count; its words reach screen readers only.
         shown = (
@@ -2431,21 +2429,19 @@ def test_new_lens_is_one_mark_for_every_session_and_moves_at_the_next_visit() ->
                 # A second signed-in browser reads the same mark.
                 with narrow.expect_response("**/api/v1/library/visit"):
                     _login(narrow, origin)
-                expect(
-                    narrow.get_by_role("link", name="New, 2 works", exact=True)
-                ).to_be_visible()
-                assert lens_names(narrow) == ["All", "New2", *rest]
-                at_390 = lens_row(narrow)
-                assert at_390["scrolled"] == 0 and inside(at_390, "count"), at_390
-                # Amendment 1: with New present, Looks wrong is still wholly in
-                # the row's visible width on a phone.
-                assert inside(at_390, "looksWrong"), at_390
+                filters = narrow.get_by_role("combobox", name="Filter works")
+                expect(filters).to_be_visible()
+                expect(filters.locator("option")).to_have_text(
+                    ["All", "New (2)", *rest]
+                )
+                # The phone's picker retains every lens and the new-work count.
+                expect(filters).to_have_value("all")
                 # Opening Library without New has shown nothing.
                 opened = visit()
                 assert opened is not None and opened[:2] == baseline[:2]
 
                 with narrow.expect_response("**/api/v1/library/visit") as shown:
-                    narrow.get_by_role("link", name="New, 2 works", exact=True).click()
+                    filters.select_option("new")
                 assert shown.value.status == 204
                 expect(narrow).to_have_url(f"{origin}/library?lens=new")
                 expect(narrow.locator(status)).to_have_text(
@@ -2496,8 +2492,10 @@ def test_new_lens_is_one_mark_for_every_session_and_moves_at_the_next_visit() ->
                 # The phone, opened again later, agrees without being told.
                 narrow.goto(f"{origin}/library?lens=all")
                 expect(
-                    narrow.get_by_role("link", name="New, 1 work", exact=True)
-                ).to_be_visible()
+                    narrow.get_by_role("combobox", name="Filter works").locator(
+                        'option[value="new"]'
+                    )
+                ).to_have_text("New (1)")
             browser.close()
         assert errors == []
 
@@ -2762,6 +2760,24 @@ def test_load_more_attention_keeps_focus_on_the_first_row_it_added(
                         )
                         == added[1]
                     )
+                if cohort > 24:
+                    page.goto(
+                        f"{origin}/library?lens=all&attention=open&attentionField=isbn"
+                    )
+                    rail.get_by_text("Filters 1", exact=True).click()
+                    expect(
+                        rail.get_by_role("combobox", name="Field", exact=True)
+                    ).to_have_value("isbn")
+                    expect(rows).to_have_count(1)
+                    expect(rows.first).to_contain_text("ISBN")
+                    expect(rail.locator("header p")).to_have_text("1 question · 1 work")
+                    rows.first.click()
+                    expect(rail).to_be_visible()
+                    expect(page.locator(".field-filmstrip")).to_be_visible()
+                    expect(page).to_have_url(re.compile(r"attentionField=isbn"))
+                    expect(
+                        page.get_by_role("button", name="Next question", exact=True)
+                    ).to_be_disabled()
                 context.close()
             browser.close()
 
@@ -9543,11 +9559,18 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                     source_libraries.get_by_role("checkbox", checked=True)
                 ).to_have_count(128)
                 saving_scans = page.get_by_text(
-                    "Saving scans each newly ticked library. A large library "
-                    "takes hours or days.",
+                    "Saving scans 128 newly covered libraries once. Large libraries "
+                    "take hours or days.",
                     exact=True,
                 )
                 expect(saving_scans).to_be_visible()
+                page.get_by_role("button", name="Review changes").click()
+                expect(
+                    page.get_by_role(
+                        "list", name="Newly covered libraries"
+                    ).get_by_role("listitem")
+                ).to_have_count(128)
+                page.get_by_role("button", name="Hide changes").click()
                 segment("Use Inventaire", "Off").click()
                 expect(segment("Use Inventaire", "Off")).to_have_attribute(
                     "aria-pressed", "true"
@@ -9629,17 +9652,17 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
 
                 # #967: the audiobook sources that state a cover asset of
                 # their own carry an owner-visible switch; the two that restate
-                # Audible's carry none, and the heading names the provider
-                # while the instance name stays beside it. #2014, #1495: a
+                # Audible's carry none. Sole-account headings name only the
+                # provider. #2014, #1495: a
                 # cover source starts on with its cover evidence on, and the
                 # owner can still turn it off.
                 page.get_by_role("button", name="Add Audible").click()
                 page.get_by_role("button", name="Add Audnexus").click()
                 expect(
-                    page.get_by_role("heading", name="Audible audible_catalog")
+                    page.get_by_role("heading", name="Audible", exact=True)
                 ).to_be_visible()
                 expect(
-                    page.get_by_role("heading", name="Audnexus audnexus")
+                    page.get_by_role("heading", name="Audnexus", exact=True)
                 ).to_be_visible()
                 expect(
                     page.get_by_role("group", name="Audnexus cover evidence")
@@ -9935,16 +9958,18 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 assert page.get_by_role("button", name="Save settings").count() == 0
                 choose_section("Metadata sources")
                 expect(
-                    page.get_by_role("heading", name="Audible audible_catalog")
+                    page.get_by_role("heading", name="Audible", exact=True)
                 ).to_be_visible()
                 # Each cover source shows its saved value read-only.
                 for heading in (
-                    "Audible audible_catalog",
-                    "Inventaire inventaire",
+                    "Audible",
+                    "Inventaire",
                 ):
                     expect(
                         page.locator(".settings-record")
-                        .filter(has=page.get_by_role("heading", name=heading))
+                        .filter(
+                            has=page.get_by_role("heading", name=heading, exact=True)
+                        )
                         .locator(".settings-field-row")
                         .filter(has_text="Cover evidence")
                     ).to_contain_text("On")
@@ -11921,6 +11946,9 @@ def test_keyboard_only_triage_journey(width):
         expect(page).not_to_have_url(re.compile(r"[?&]q="))
         expect(row).to_be_visible()
         page.keyboard.press("Tab")
+        if width <= 760:
+            expect(page.get_by_role("combobox", name="Filter works")).to_be_focused()
+            page.keyboard.press("Tab")
         expect(row).to_be_focused()
         if not opened:
             # A compact window lists the works first: J opens the first one.
@@ -14498,7 +14526,11 @@ def test_fetching_transition_browse_and_manual_recovery(
                             works_retry.click()
                     release_resyncs()
                     expect(
-                        page.get_by_role("heading", name="Works", exact=True)
+                        page.get_by_role(
+                            "heading",
+                            name="Attention" if attention else "Works",
+                            exact=True,
+                        )
                     ).to_be_visible()
                     expect(
                         page.get_by_text("Synthetic title", exact=True).first

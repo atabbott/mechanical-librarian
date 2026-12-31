@@ -2,10 +2,10 @@
 // items with the page each came from, and one group per work. Moved out of the
 // Library route under the route-size rule (#1903).
 import { useInfiniteQuery } from '@tanstack/react-query'
-import type { QueryClient } from '@tanstack/react-query'
+import type { InfiniteData, QueryClient } from '@tanstack/react-query'
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 
-import type { ReviewHttp } from './api/http'
+import type { AttentionItemView, AttentionView, LibrarySearch, ReviewHttp } from './api/http'
 import { queryWorkClass, runRequiredRead, useRequiredRead } from './queryWork'
 
 const useAttentionRead = (
@@ -19,14 +19,21 @@ const useAttentionRead = (
    * be offered again until the new read answers.
    */
   startFor?: string | null,
+  queueOpen = false,
 ) => {
   const enabled = startFor !== null
   const queryKey = useMemo(
     () =>
       startFor === undefined
-        ? ['attention', 'workspace', q ?? null, attentionCursor ?? null]
+        ? [
+            'attention',
+            'workspace',
+            q ?? null,
+            attentionCursor ?? null,
+            ...(queueOpen ? ['queue'] : []),
+          ]
         : ['attention', 'start', q ?? null, startFor],
-    [q, attentionCursor, startFor],
+    [q, attentionCursor, startFor, queueOpen],
   )
   // Keep the queue this rail last showed while a newer search reads; a failed
   // read shows nothing, so it leaves nothing to revive.
@@ -76,23 +83,24 @@ export const useAttentionQueue = (
   attentionCursor: string | undefined,
   /** Reports whether the attention rail is showing a retained queue. */
   onRailRetaining: ((retaining: boolean) => void) | undefined,
+  scope: AttentionScope = {},
+  queueOpen = false,
 ) => {
-  const attention = useAttentionRead(http, queryClient, q, attentionCursor)
+  const attention = useAttentionRead(http, queryClient, q, attentionCursor, undefined, queueOpen)
   useLayoutEffect(
     () => onRailRetaining?.(attention.isPlaceholderData),
     [onRailRetaining, attention.isPlaceholderData],
   )
-  const attentionItems = useMemo(
-    () =>
-      attention.data?.pages.flatMap((page, pageIndex) => {
-        const cursor = attention.data.pageParams[pageIndex]
-        return page.items.map((item) => ({
-          ...item,
-          attentionCursor: typeof cursor === 'string' ? cursor : undefined,
-        }))
-      }) ?? [],
-    [attention.data],
-  )
+  const loadedItems = useMemo(() => attentionRows(attention.data), [attention.data])
+  const { attentionLibrary, attentionField, attentionReason: reason } = scope
+  const attentionItems = useMemo(() => {
+    const filters: AttentionScope = {
+      ...(attentionLibrary ? { attentionLibrary } : {}),
+      ...(attentionField ? { attentionField } : {}),
+      ...(reason ? { attentionReason: reason } : {}),
+    }
+    return loadedItems.filter((item) => matchesAttention(item, filters))
+  }, [loadedItems, attentionLibrary, attentionField, reason])
   // One group per work, in first-appearance order; a work that continues onto
   // the next page joins its existing group.
   const attentionGroups = useMemo(() => {
@@ -104,7 +112,7 @@ export const useAttentionQueue = (
     }
     return [...groups.values()]
   }, [attentionItems])
-  return { attention, attentionItems, attentionGroups }
+  return { attention, attentionItems, attentionGroups, loadedItems }
 }
 
 /**
@@ -154,4 +162,30 @@ export const useUpcomingWork = (
     /** The read that decides whether another work asks. */
     upcomingRead: readsStart ? start : attention,
   }
+}
+
+export type AttentionScope = Pick<
+  LibrarySearch,
+  'attentionLibrary' | 'attentionField' | 'attentionReason'
+>
+export const attentionReason = (item: AttentionItemView) => item.classificationReason ?? 'Needs you'
+export const matchesAttention = (item: AttentionItemView, scope: AttentionScope) =>
+  (!scope.attentionLibrary || item.library === scope.attentionLibrary) &&
+  (!scope.attentionField || item.destination === scope.attentionField) &&
+  (!scope.attentionReason || attentionReason(item) === scope.attentionReason)
+
+/** The displayed and traversed queue share one deduplicated page order. */
+export const attentionRows = (data: InfiniteData<AttentionView> | undefined) => {
+  const seen = new Set<string>()
+  return (
+    data?.pages.flatMap((page, pageIndex) => {
+      const cursor = data.pageParams[pageIndex]
+      return page.items.flatMap((item) => {
+        const key = `${item.id}:${item.destination}`
+        if (seen.has(key)) return []
+        seen.add(key)
+        return [{ ...item, attentionCursor: typeof cursor === 'string' ? cursor : undefined }]
+      })
+    }) ?? []
+  )
 }

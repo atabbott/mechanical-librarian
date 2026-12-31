@@ -400,14 +400,13 @@ it('says to restart the service once when Works, the selected work and Attention
     getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(unavailable),
     getAttention: vi.fn(unavailable),
   })
-  const works = await screen.findByText(`Works could not be loaded. ${restartSentence}`)
   const selected = await screen.findByText(/Selected work could not be loaded\./u)
   const rail = await screen.findByRole('complementary', { name: 'Attention queue' })
   const attention = await within(rail).findByText(/Attention could not be loaded\./u)
-  expect(works).toBeVisible()
+  expect(screen.queryByText(/Works could not be loaded/u)).toBeNull()
   // Each failure keeps its own Try again; only the Works failure says to restart.
   expect(selected.textContent.trim()).toBe('Selected work could not be loaded. Try again')
-  expect(attention.textContent).toBe('Attention could not be loaded. Try again')
+  expect(attention.textContent).toBe(`Attention could not be loaded. ${restartSentence} Try again`)
   expect(restartCount()).toBe(1)
 })
 
@@ -431,7 +430,6 @@ it('keeps the restart sentence where a narrow layout hides the Works failure (#1
     getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(unavailable),
     getAttention: vi.fn(unavailable),
   })
-  await screen.findByText(`Works could not be loaded. ${restartSentence}`)
   const selected = await screen.findByText(/Selected work could not be loaded\./u)
   const rail = await screen.findByRole('complementary', { name: 'Attention queue' })
   const attention = await within(rail).findByText(/Attention could not be loaded\./u)
@@ -847,22 +845,20 @@ it('keeps Attention in the Library search scope with its own cursor', async () =
     '/library?lens=all&q=needle&cursor=library-page&attention=open',
     http,
   )
-  expect(await screen.findByRole('button', { name: /^Title · .*, Scoped work$/u })).toBeVisible()
+  expect(await screen.findByRole('button', { name: /^Title, Scoped work$/u })).toBeVisible()
   expect(http.getAttention).toHaveBeenCalledWith(
     { q: 'needle', cursor: undefined },
     expect.any(AbortSignal),
     'foreground',
   )
   await user.click(screen.getByRole('button', { name: 'Load more attention' }))
-  expect(
-    await screen.findByRole('button', { name: /^Title · .*, Later scoped work$/u }),
-  ).toBeVisible()
+  expect(await screen.findByRole('button', { name: /^Title, Later scoped work$/u })).toBeVisible()
   expect(http.getAttention).toHaveBeenCalledWith(
     { q: 'needle', cursor: 'attention-page-2' },
     expect.any(AbortSignal),
     'foreground',
   )
-  await user.click(screen.getByRole('button', { name: 'Close' }))
+  await user.click(screen.getByRole('button', { name: 'All works' }))
   await user.clear(screen.getByRole('searchbox'))
   await user.type(screen.getByRole('searchbox'), 'none')
   await waitFor(() => expect(router.state.location.search.q).toBe('none'))
@@ -876,8 +872,8 @@ it('keeps Attention in the Library search scope with its own cursor', async () =
       'foreground',
     ),
   )
-  expect(screen.queryByRole('button', { name: /^Title · .*, Scoped work$/u })).toBeNull()
-  expect(screen.queryByRole('button', { name: /^Title · .*, Later scoped work$/u })).toBeNull()
+  expect(screen.queryByRole('button', { name: /^Title, Scoped work$/u })).toBeNull()
+  expect(screen.queryByRole('button', { name: /^Title, Later scoped work$/u })).toBeNull()
 })
 
 // The shell moves focus to the route a frame after it is ready, unless focus
@@ -1241,6 +1237,8 @@ describe('Library route', () => {
     expect(screen.getByRole('radio', { name: /Choose current value/u })).toBeEnabled()
     expect(router.state.location.search).toEqual({
       lens: 'all',
+      attention: 'open',
+      attentionDetail: 'open',
       preview: 'case-1',
       field: 'title',
     })
@@ -2667,11 +2665,11 @@ describe('Library route', () => {
     await screen.findByRole('heading', { level: 2, name: 'Attention' })
     const open = outline()
     expect(open.skips).toEqual([])
-    expect(open.levels.slice(0, 2)).toEqual(['1 Library', '2 Works'])
+    expect(open.levels.slice(0, 2)).toEqual(['1 Library', '2 Attention'])
     expect(open.levels).toEqual(
       expect.arrayContaining(['2 A Book', '3 Which title should this work use?', '2 Attention']),
     )
-    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await user.click(screen.getByRole('button', { name: 'All works' }))
     await user.click(await screen.findByRole('radio', { name: 'Choose proposed value: New title' }))
     await screen.findByRole('heading', { level: 3, name: 'Review complete' })
     const complete = outline()
@@ -4299,7 +4297,7 @@ describe('Library route', () => {
       const rail = screen.getByLabelText('Attention queue')
       await waitFor(() => expect(rail).toHaveAttribute('aria-busy', 'true'))
       // The works read has settled, but the route is not loaded while its rail is retained.
-      expect(screen.getByText('Found 1 of 1 work')).not.toHaveAttribute('aria-busy')
+      expect(document.querySelector('.library-works')).toBeNull()
       const announced = document.querySelector('.navigation-status')
       expect(announced).toHaveTextContent('Loading Library')
       expect(row).toBeVisible()
@@ -11376,24 +11374,25 @@ describe('Library route', () => {
         `/library?lens=all&attention=open${start ? '&attentionCursor=starting-page' : ''}`,
         http,
       )
-      await user.click(
-        await screen.findByRole('button', { name: /^Title · .*, Split field work$/u }),
-      )
-      await waitFor(() => expect(router.state.location.search.attentionCursor).toBe(start))
-      expect(router.state.location.search.attention).toBeUndefined()
+      await user.click(await screen.findByRole('button', { name: /^Title, Split field work$/u }))
+      await waitFor(() => expect(router.state.location.search.attentionCursor).toBeUndefined())
+      expect(router.state.location.search.attention).toBe('open')
       await act(async () => router.history.back())
       expect(await screen.findByLabelText('Attention queue')).toBeVisible()
       await user.click(await screen.findByRole('button', { name: 'Load more attention' }))
-      await user.click(
-        await screen.findByRole('button', { name: /^Authors · .*, Split field work$/u }),
-      )
+      await user.click(await screen.findByRole('button', { name: /^Authors, Split field work$/u }))
       await waitFor(() =>
         expect(router.state.location.search).toMatchObject({
           attentionCursor: 'later-page',
           field: 'authors',
         }),
       )
-      await user.click(await screen.findByRole('button', { name: /^Title/u }))
+      await user.click(
+        within(document.querySelector<HTMLElement>('.field-filmstrip') ?? document.body).getByRole(
+          'button',
+          { name: /^Title/u },
+        ),
+      )
       await waitFor(() =>
         expect(router.state.location.search).toMatchObject({
           attentionCursor: 'later-page',
@@ -11496,21 +11495,13 @@ describe('Library route', () => {
       workAttentionCount: 1,
     }
     const target = { ...firstItem, id: 'case-2', title: 'Anchored target' }
-    type Page = Awaited<ReturnType<ReviewHttp['getAttention']>>
-    let settle: ((value: Page) => void) | undefined
-    let fail: ((error: Error) => void) | undefined
-    let laterReads = 0
     let caseReads = 0
     const http = createHttp()
-    http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ cursor }) => {
-      if (cursor !== 'later-page') return { total: 2, items: [firstItem], nextCursor: 'later-page' }
-      laterReads += 1
-      if (laterReads === 1) return { total: 2, items: [target] }
-      return new Promise<Page>((resolve, reject) => {
-        settle = resolve
-        fail = reject
-      })
-    })
+    http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ cursor }) =>
+      cursor
+        ? { total: 2, items: [target] }
+        : { total: 2, items: [firstItem], nextCursor: 'later-page' },
+    )
     // The anchored case's own read fails twice, then recovers.
     http.getCaseDetail = vi.fn<ReviewHttp['getCaseDetail']>(async (id) => {
       if (id !== 'case-2') return detail
@@ -11529,18 +11520,12 @@ describe('Library route', () => {
     const row = await screen.findByRole('button', { name: /, Anchored target$/u })
     row.focus()
     await user.keyboard('{Enter}')
-    await screen.findByText('Loading selected work…')
-    await act(async () => fail?.(new Error('anchored identity unavailable')))
     const retry = await screen.findByRole('button', { name: 'Try again' })
     retry.focus()
     await user.click(retry)
-    await waitFor(() => expect(laterReads).toBe(3))
     await waitFor(() => expect(caseReads).toBe(2))
-    await act(async () => fail?.(new Error('still unavailable')))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus())
     await user.keyboard('{Enter}')
-    await waitFor(() => expect(laterReads).toBe(4))
-    await act(async () => settle?.({ total: 2, items: [target] }))
     const heading = await screen.findByRole('heading', { name: target.title })
     expect(
       await screen.findByRole('radio', { name: 'Choose current value: Anchored choice' }),
@@ -11598,7 +11583,7 @@ describe('Library route', () => {
         ...createHttp(),
         getAttention: vi.fn(async (search: AttentionSearch) => {
           calls += 1
-          if (calls === 1) throw new Error('temporary attention failure')
+          if (calls <= 2) throw new Error('temporary attention failure')
           return search.cursor
             ? { total: 2, items: [{ ...item, id: 'case-2', title: 'Second queued work' }] }
             : { total: 2, nextCursor: 'next', items: [item] }
@@ -11636,7 +11621,9 @@ describe('Library route', () => {
       await waitFor(() =>
         expect(within(rail).getByRole('heading', { name: 'Attention' })).toHaveFocus(),
       )
-      expect(within(rail).getByText(/Canonical library attention reason/u)).toBeVisible()
+      expect(
+        within(rail).getByRole('button', { name: /Canonical library attention reason/u }),
+      ).toBeVisible()
       expect(within(rail).queryByText('internal-library-notice')).toBeNull()
       await user.click(screen.getByRole('button', { name: 'Load more attention' }))
       expect(await screen.findByText('Second queued work')).toBeVisible()
@@ -11879,7 +11866,7 @@ describe('Library route', () => {
       act(runFrames)
       expect(heading).toHaveFocus()
       expect(scrollsOf(heading)).toBe(1)
-      await user.click(within(rail).getByRole('button', { name: 'Close' }))
+      await user.click(within(rail).getByRole('button', { name: 'All works' }))
       await railGone()
       await waitFor(() => expect(toggle).toHaveFocus())
 
@@ -11889,7 +11876,7 @@ describe('Library route', () => {
       const focused = vi.spyOn(heading, 'focus')
       expect(queued.size).toBeGreaterThan(0)
       if (closer === 'Close') {
-        const close = within(rail).getByRole('button', { name: 'Close' })
+        const close = within(rail).getByRole('button', { name: 'All works' })
         close.focus()
         fireEvent.click(close)
       } else if (closer === 'toggle') fireEvent.click(toggle)
@@ -11938,7 +11925,7 @@ describe('Library route', () => {
     const rail = await screen.findByRole('complementary', { name: 'Attention queue' })
     const heading = within(rail).getByRole('heading', { name: 'Attention' })
     // Tab from the toggle reaches the rail's first control, its Close.
-    const close = within(rail).getByRole('button', { name: 'Close' })
+    const close = within(rail).getByRole('button', { name: 'All works' })
     act(() => close.focus())
     expect(queued.size).toBeGreaterThan(0)
     act(runFrames)
@@ -12202,10 +12189,10 @@ describe('Library route', () => {
         }),
       }
       const { queryClient, router } = renderRoute(
-        `/library?lens=needs_attention&attention=open&preview=case-1&field=title${paged ? '&attentionCursor=own' : ''}`,
+        `/library?lens=needs_attention&preview=case-1&field=title${paged ? '&attentionCursor=own' : ''}`,
         http,
       )
-      await screen.findByRole('button', { name: paged ? /, A Book$/u : /, Earlier queue work$/u })
+      await screen.findByRole('radio', { name: 'Choose current value: Old title' })
       if (paged) {
         // The queue's start as read earlier, with a work decided since.
         queryClient.setQueryData(['attention', 'workspace', null, null], {
@@ -12455,6 +12442,9 @@ describe('Library route', () => {
       expect(screen.getByLabelText('Attention queue')).toHaveAttribute('aria-busy', 'true'),
     )
     // The retained rail ranks the earlier search's work ahead of this one.
+    await user.click(
+      within(screen.getByLabelText('Attention queue')).getByRole('button', { name: 'All works' }),
+    )
     await user.click(choose)
     expect(await screen.findByText('Review complete')).toBeVisible()
     await act(async () => searched.forEach((resolve) => resolve({ total: 1, items: [earlier] })))
@@ -17352,7 +17342,9 @@ it.each([
       '/library?lens=all&q=before&cursor=library-page&attentionCursor=attention-page' + extra,
     )
     const query = await screen.findByRole('searchbox')
-    await screen.findByRole('heading', { name: extra.includes('preview') ? 'A Book' : 'Works' })
+    await screen.findByRole('heading', {
+      name: extra.includes('preview') ? 'A Book' : closing ? 'Attention' : 'Works',
+    })
     const user = userEvent.setup()
     if (closing)
       await waitFor(() => expect(screen.getByRole('heading', { name: 'Attention' })).toHaveFocus())
@@ -17362,7 +17354,7 @@ it.each([
       kind === 'rail-close'
         ? within(screen.getByRole('complementary', { name: 'Attention queue' })).getByRole(
             'button',
-            { name: 'Close' },
+            { name: 'All works' },
           )
         : screen.getByRole('button', { name: 'Attention 1 work' })
     await user.click(button)
@@ -17373,7 +17365,7 @@ it.each([
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 200))
     })
-    expect(query).toHaveValue('after ')
+    expect(screen.getByRole('searchbox')).toHaveValue('after ')
     expect(router.state.location.search.cursor).toBeUndefined()
     expect(router.state.location.search.attentionCursor).toBeUndefined()
   },
@@ -17439,12 +17431,12 @@ it('restores the combined search and drawer through real Back and Forward', asyn
   )
   act(() => router.history.back())
   await waitFor(() => expect(router.state.location.search).toEqual({ lens: 'all', q: 'before' }))
-  expect(query).toHaveValue('before')
+  expect(screen.getByRole('searchbox')).toHaveValue('before')
   act(() => router.history.forward())
   await waitFor(() =>
     expect(router.state.location.search).toEqual({ lens: 'all', q: 'after', attention: 'open' }),
   )
-  expect(query).toHaveValue('after')
+  expect(screen.getByRole('searchbox')).toHaveValue('after')
 })
 
 it('abandons composed Attention and search when external same-route navigation wins', async () => {
@@ -17528,7 +17520,9 @@ describe('an empty Attention queue', () => {
     await waitFor(() =>
       expect(router.state.location.search).toEqual({ lens: 'all', attention: 'open' }),
     )
-    expect(await within(rail).findByRole('button', { name: /^Title · .*, A Book$/u })).toBeVisible()
+    expect(
+      await within(rail).findByRole('button', { name: 'Title · Title needs a decision, A Book' }),
+    ).toBeVisible()
     expect(within(rail).queryByText(/need you\.$/u)).toBeNull()
     expect(within(rail).queryByRole('button', { name: 'Clear search' })).toBeNull()
     expect(screen.getByRole('searchbox')).toHaveValue('')
@@ -17598,7 +17592,7 @@ describe('an empty Attention queue', () => {
     expect(within(rail).queryByRole('button', { name: 'Clear search' })).toBeNull()
   })
 
-  it('says nothing when the read starts at a later, empty page', async () => {
+  it('starts at the first page even when a deep link carries a later cursor', async () => {
     const http = createHttp()
     http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ cursor }) =>
       cursor ? { total: 1, items: [] } : { total: 1, items: [emptyItem] },
@@ -17607,7 +17601,7 @@ describe('an empty Attention queue', () => {
     const rail = await screen.findByRole('complementary', { name: 'Attention queue' })
     await waitFor(() =>
       expect(http.getAttention).toHaveBeenCalledWith(
-        { q: undefined, cursor: 'c2' },
+        { q: undefined, cursor: undefined },
         expect.any(AbortSignal),
         'foreground',
       ),
@@ -18639,58 +18633,35 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
       },
     })
 
-  it('groups both numbers of a searched Attention count above 999 (#1335)', async () => {
-    const http = createHttp()
-    http.getLibrary = vi.fn<ReviewHttp['getLibrary']>(async () => counted(1100, 2026))
-    renderRoute('/library?lens=needs_attention&attention=open&q=needle', http)
-    const rail = await screen.findByRole('complementary', { name: 'Attention queue' })
-    expect(
-      await within(rail).findByText('Matching: 1,100 of 1,100 works needing you'),
-    ).toBeVisible()
-    await waitFor(() =>
-      expect(worksStatus()).toHaveTextContent(/^Found 1,100 of 1,100 works needing you$/u),
-    )
-  })
-
-  it('V1: a search narrows only the list and the rail, never the badge or its denominators', async () => {
+  it('keeps the global badge while the queue counts only its matching questions', async () => {
     const user = userEvent.setup()
     const http = createHttp()
     http.getLibrary = vi.fn<ReviewHttp['getLibrary']>(async (search) =>
       search.q ? counted(1, 1) : counted(3, 5),
     )
+    http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ q }) => ({
+      total: q ? 1 : 2,
+      items: q
+        ? [railItem('case-1', 'title', 'Work A', 1)]
+        : [railItem('case-1', 'title', 'Work A', 1), railItem('case-2', 'title', 'Work B', 1)],
+    }))
     const { router } = renderRoute('/library?lens=needs_attention&attention=open', http)
-    await waitFor(() => expect(worksStatus()).toHaveTextContent(/^5 works$/u))
-    expect(badge()).toHaveTextContent(/^3 works$/u)
-    expect(screen.getByRole('button', { name: 'Attention 3 works' })).toBeVisible()
-    const rail = screen.getByRole('complementary', { name: 'Attention queue' })
-    expect(within(rail).getByText('3 works need you')).toBeVisible()
-    // Opening the rail moves focus to its heading; type only once it has settled there.
+    const rail = await screen.findByRole('complementary', { name: 'Attention queue' })
     await waitFor(() =>
-      expect(within(rail).getByRole('heading', { name: 'Attention' })).toHaveFocus(),
+      expect(rail.querySelector('header p')).toHaveTextContent('2 questions · 2 works'),
     )
-
+    expect(badge()).toHaveTextContent(/^3 works$/u)
+    expect(document.querySelector('.library-works')).toBeNull()
     await user.type(screen.getByRole('searchbox'), 'needle')
     await waitFor(() => expect(router.state.location.search.q).toBe('needle'))
     await waitFor(() =>
+      expect(rail.querySelector('header p')).toHaveTextContent('1 question · 1 work'),
+    )
+    expect(badge()).toHaveTextContent(/^3 works$/u)
+    await user.click(within(rail).getByRole('button', { name: 'All works' }))
+    await waitFor(() =>
       expect(worksStatus()).toHaveTextContent(/^Found 1 of 3 works needing you$/u),
     )
-    expect(shownStatus()).toBe('Found 1 of 3 works')
-    expect(badge()).toHaveTextContent(/^3 works$/u)
-    expect(
-      within(screen.getByRole('complementary', { name: 'Attention queue' })).getByText(
-        'Matching: 1 of 3 works needing you',
-      ),
-    ).toBeVisible()
-
-    await user.clear(screen.getByRole('searchbox'))
-    await waitFor(() => expect(router.state.location.search.q).toBeUndefined())
-    await waitFor(() => expect(worksStatus()).toHaveTextContent(/^5 works$/u))
-    expect(badge()).toHaveTextContent(/^3 works$/u)
-    // The summary is the unsearched lens=all read, read once and never with q.
-    const summaryCalls = vi
-      .mocked(http.getLibrary)
-      .mock.calls.filter(([search]) => search.lens === 'all')
-    expect(summaryCalls.map(([search]) => search)).toEqual([{ lens: 'all' }])
   })
 
   it.each([
@@ -18730,10 +18701,9 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
   it('V1: singular forms name one work', async () => {
     const http = createHttp()
     http.getLibrary = vi.fn<ReviewHttp['getLibrary']>(async () => counted(1, 1))
-    renderRoute('/library?lens=all&attention=open', http)
+    renderRoute('/library?lens=all', http)
     await waitFor(() => expect(worksStatus()).toHaveTextContent(/^1 work$/u))
     expect(badge()).toHaveTextContent(/^1 work$/u)
-    expect(screen.getByText('1 work needs you')).toBeVisible()
   })
 
   it('V2: Attention lists each work once with its fields as rows, and Load more continues a work', async () => {
@@ -18772,26 +18742,23 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     ])
     expect(
       groups.map((group) => group.querySelector('.attention-work-count')?.textContent),
-    ).toEqual(['2 fields', '2 fields'])
+    ).toEqual(['2 fields', '1 field'])
     const rows = within(groups[0] ?? rail).getAllByRole('button')
     expect(rows.map((row) => row.querySelector('.attention-queue-copy b')?.textContent)).toEqual([
-      'Title · Needs you',
-      'Description · Needs you',
+      'Title',
+      'Description',
     ])
     // Each row's name says which work it belongs to, so the same field in two
     // works is told apart in a screen reader's list of buttons (#1361).
     expect(rows.map((row) => row.getAttribute('aria-describedby'))).toEqual([null, null])
     expect(rows).toHaveLength(2)
-    expect(rows[0]).toHaveAccessibleName('Title · Needs you, Work A')
-    expect(rows[1]).toHaveAccessibleName('Description · Needs you, Work A')
+    expect(rows[0]).toHaveAccessibleName('Title, Work A')
+    expect(rows[1]).toHaveAccessibleName('Description, Work A')
 
     await user.click(screen.getByRole('button', { name: 'Load more attention' }))
     await waitFor(() => expect(rail.querySelectorAll('.attention-work-group')).toHaveLength(3))
     const workB = within(rail).getAllByRole('button', { name: /, Work B$/u })
-    expect(workB.map((row) => row.querySelector('b')?.textContent)).toEqual([
-      'Title · Needs you',
-      'Authors · Needs you',
-    ])
+    expect(workB.map((row) => row.querySelector('b')?.textContent)).toEqual(['Title', 'Authors'])
     expect(workB[0]?.closest('.attention-work-group')).toBe(
       workB[1]?.closest('.attention-work-group'),
     )
@@ -18841,7 +18808,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     release()
     const added = await within(rail).findByRole('button', { name: /^Authors/u })
     await waitFor(() => expect(added).toHaveFocus())
-    expect(added).toHaveAccessibleName('Authors · Needs you, Work B')
+    expect(added).toHaveAccessibleName('Authors, Work B')
     expect(
       vi
         .mocked(http.getAttention)
@@ -18849,9 +18816,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     ).toHaveLength(1)
     await user.tab()
     expect(document.activeElement).not.toBe(document.body)
-    expect(document.activeElement).toBe(
-      within(rail).getByRole('button', { name: 'Title · Needs you, Work C' }),
-    )
+    expect(document.activeElement).toBe(within(rail).getByRole('button', { name: 'Title, Work C' }))
   })
 
   it('CR-b: Load more still loads the next page when each page lands at once', async () => {
@@ -18877,9 +18842,9 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
       expect(within(rail).getByRole('heading', { name: 'Attention' })).toHaveFocus(),
     )
     await user.click(await within(rail).findByRole('button', { name: 'Load more attention' }))
-    await within(rail).findByRole('button', { name: 'Title · Needs you, Work B' })
+    await within(rail).findByRole('button', { name: 'Title, Work B' })
     await user.click(within(rail).getByRole('button', { name: 'Load more attention' }))
-    await within(rail).findByRole('button', { name: 'Title · Needs you, Work C' })
+    await within(rail).findByRole('button', { name: 'Title, Work C' })
     expect(vi.mocked(http.getAttention).mock.calls.map(([read]) => read.cursor)).toEqual([
       undefined,
       'attention-page-2',
@@ -18914,7 +18879,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     await queryClient.invalidateQueries({ queryKey: ['attention'] })
     await waitFor(() => expect(more).not.toHaveAttribute('aria-disabled'))
     await user.click(more)
-    await within(rail).findByRole('button', { name: 'Title · Needs you, Work B' })
+    await within(rail).findByRole('button', { name: 'Title, Work B' })
     expect(secondPages).toBe(2)
   })
 
@@ -18945,7 +18910,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     await user.click(search)
     await user.keyboard('Work')
     release()
-    await within(rail).findByRole('button', { name: 'Title · Needs you, Work B' })
+    await within(rail).findByRole('button', { name: 'Title, Work B' })
     expect(search).toHaveFocus()
   })
 
@@ -18963,16 +18928,15 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
         ...(more ? { nextCursor: 'attention-page-2' } : {}),
       }))
       renderRoute('/library?lens=all&attention=open', http)
-      await user.click(await screen.findByRole('button', { name: /^Title · .*, A Book$/u }))
+      await user.click(await screen.findByRole('button', { name: /^Title, A Book$/u }))
       await screen.findByRole('heading', { level: 2, name: 'A Book' })
       expect(screen.queryByText('Queue position')).toBeNull()
       expect(screen.queryByText(position)).toBeNull()
-      await user.click(screen.getByRole('button', { name: /^Attention/u }))
-      expect(await screen.findByRole('button', { name: /^Title · .*, A Book$/u })).toHaveAttribute(
+      expect(await screen.findByRole('button', { name: /^Title, A Book$/u })).toHaveAttribute(
         'aria-current',
         'true',
       )
-      expect(screen.getByRole('button', { name: 'Title · Needs you, Work B' })).toHaveAttribute(
+      expect(screen.getByRole('button', { name: 'Title, Work B' })).toHaveAttribute(
         'aria-current',
         'false',
       )
@@ -18984,6 +18948,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     const view = writesOff()
     const http: ReviewHttp = {
       ...createHttp(),
+      getAttention: vi.fn<ReviewHttp['getAttention']>(() => new Promise(() => undefined)),
       getActivityConsent: vi.fn(async () => consentOf(view)),
       getLibrary: vi.fn(
         () =>
@@ -18997,8 +18962,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
       await screen.findByRole('heading', { name: 'Counting works in Library… Writes are off' }),
     ).toBeVisible()
     expect(badge()).toHaveTextContent(/^…$/u)
-    expect(worksStatus()).toHaveTextContent(/^Loading count…$/u)
-    expect(screen.getByText('Counting works…')).toBeVisible()
+    expect(screen.getByText('Counting questions…')).toBeVisible()
     expect(document.body.textContent).not.toMatch(/\b0 works?\b/u)
     await act(async () => release?.(counted(2, 5)))
     expect(
@@ -19345,8 +19309,8 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
   })
 
   it.each([
-    ['', 'Count unavailable'],
-    ['&q=needle', 'Matching: 1 work needing you'],
+    ['', '0 questions · 0 works'],
+    ['&q=needle', '0 questions · 0 works'],
   ] as const)('V3: a failed summary never leaves the rail counting (%s)', async (query, copy) => {
     const http = createHttp()
     http.getLibrary = vi.fn<ReviewHttp['getLibrary']>(async (search) =>
@@ -19627,7 +19591,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(screen.queryByRole('button', { name: 'Back to works' })).toBeNull()
     expect(children()).toEqual(before)
-    await user.click(within(rail).getByRole('button', { name: 'Close' }))
+    await user.click(within(rail).getByRole('button', { name: 'All works' }))
     await waitFor(() => expect(toggle).toHaveAttribute('aria-expanded', 'false'))
     await waitFor(() => expect(document.activeElement).not.toBe(document.body))
     expect(screen.getByRole('button', { name: 'Back to works' })).toBeVisible()
@@ -20383,7 +20347,7 @@ describe('Library progress in the finished run box', () => {
           .map((link) => [link.textContent, link.getAttribute('href')]),
       ).toEqual([
         ['1,840 of 2,026 works settled', '/library?lens=no_attention_needed'],
-        ['174 need you', '/library?lens=needs_attention'],
+        ['174 need you', '/library?lens=needs_attention&attention=open'],
         ['3 could not finish', '/library?lens=preparation_failed'],
         ['9 not matched', '/library?lens=not_matched'],
         [
@@ -21212,9 +21176,17 @@ describe('the open work, read first and once (#2117)', () => {
       const http = twoWorks()
       const updates = createLiveStream()
       const goIdle = ownerGoesIdle()
-      renderRoute('/library?lens=all&preview=case-1&field=title&attention=open', http, updates)
+      renderRoute(
+        `/library?lens=all&preview=case-1&field=title${navigation === 'an Attention row' ? '&attention=open' : ''}`,
+        http,
+        updates,
+      )
       const choice = await screen.findByRole('radio', { name: 'Choose current value: Old title' })
-      expect(await screen.findByRole('button', { name: /^Second work\./u })).toBeVisible()
+      expect(
+        await screen.findByRole('button', {
+          name: navigation === 'an Attention row' ? /, Second work$/u : /^Second work\./u,
+        }),
+      ).toBeVisible()
       if (navigation === 'Review next work') {
         await user.click(choice)
         expect(await screen.findByRole('button', { name: 'Review next work' })).toBeVisible()
