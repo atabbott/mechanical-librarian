@@ -21,6 +21,11 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- Attention stays beside the work in place of the work list, with library,
+  field and reason filters. Move through outstanding questions across books,
+  skip without deciding, and advance after a confirmed answer while keeping
+  the full field ribbon and editor (#3055, #2815).
+
 - Finishing the last work in the Attention queue no longer says "No other work
   needs you." while an earlier one still asks. Review next work opens it (#3044).
 - A pin is no longer offered on a choice of yours that is still waiting to be

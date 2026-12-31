@@ -15,10 +15,15 @@ const keepKeys = (on: boolean) => {
     : `${cookie}=off; Path=/; Max-Age=31536000; SameSite=Strict${secure}`
 }
 
-const blocked = (element: Element) =>
-  element.closest('[hidden], [inert]') !== null ||
-  (element instanceof HTMLButtonElement && element.disabled) ||
-  element.getAttribute('aria-disabled') === 'true'
+const blocked = (element: Element) => {
+  const workspace = element.closest('.workspace-detail')
+  return (
+    (workspace !== null && getComputedStyle(workspace).display === 'none') ||
+    element.closest('[hidden], [inert]') !== null ||
+    (element instanceof HTMLButtonElement && element.disabled) ||
+    element.getAttribute('aria-disabled') === 'true'
+  )
+}
 
 const press = (element: HTMLElement) => {
   element.focus()
@@ -125,6 +130,14 @@ const pressWork = (step: 1 | -1) => {
 
 const move = (step: 1 | -1) => {
   if (document.querySelector('#main-content[aria-busy="true"]')) return false
+  const question = document.querySelector<HTMLElement>(
+    step === 1 ? '[data-question-next]' : '[data-question-previous]',
+  )
+  if (question) {
+    if (blocked(question)) return false
+    press(question)
+    return true
+  }
   const tabs = [
     ...document.querySelectorAll<HTMLElement>('.field-filmstrip > button:not(.field-more)'),
   ]
@@ -175,8 +188,8 @@ const openList = (
 
 // Two names are the first and last of a run of keys.
 const rows: readonly (readonly [readonly string[], string])[] = [
-  [['J'], 'Next field, then the next work'],
-  [['K'], 'Previous field, then the previous work'],
+  [['J'], 'Next field or question, then the next work'],
+  [['K'], 'Previous field or question, then the previous work'],
   [['1', '9'], 'Choose the value with that number'],
   [['E'], 'Enter your own value'],
   [['U'], 'Withdraw your choice for this field'],
@@ -209,10 +222,10 @@ export function ReviewKeys({ ready }: { ready: boolean }) {
       const key = reviewKey(event)
       if (
         key === null ||
-        // Quiet under any open dialog, popover or Attention, and while the
+        // Quiet under any open dialog, popover, and while the
         // owner entry form is open, wherever focus is.
         document.querySelector(
-          'dialog[open], .library-page form.owner-entry, .masthead [aria-expanded="true"], [aria-haspopup][aria-expanded="true"], .library-page .attention-toggle[aria-expanded="true"]',
+          'dialog[open], .library-page form.owner-entry, .masthead [aria-expanded="true"], [aria-haspopup][aria-expanded="true"]',
         )
       )
         return

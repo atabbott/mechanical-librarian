@@ -39,7 +39,7 @@ import { TARGET_DESTINATIONS } from './api/http'
 // keep one neutral sentence for a code this build does not know.
 
 // One name per field, in Library, review, Activity and Policy alike.
-const destinationLabels = {
+export const destinationLabels = {
   title: 'Title',
   subtitle: 'Subtitle',
   authors: 'Authors',

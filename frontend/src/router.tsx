@@ -105,6 +105,9 @@ export interface RouterContext {
 }
 const bounded = (value: unknown) =>
   typeof value === 'string' && value.length > 0 && value.length <= 128 ? value : undefined
+// Reasons are exact API prose, whose schema has no string-length bound.
+const attentionReasonSearch = (value: unknown) =>
+  typeof value === 'string' && value.length > 0 ? value : undefined
 const libraryLens = (value: unknown): LibraryLens =>
   value === 'flagged' ||
   value === 'new' ||
@@ -230,6 +233,9 @@ export const normalizeLibrarySearch = (search: Record<string, unknown>): Library
   const q = bounded(search.q)
   const cursor = bounded(search.cursor)
   const attentionCursor = bounded(search.attentionCursor)
+  const attentionLibrary = bounded(search.attentionLibrary)
+  const attentionField = bounded(search.attentionField)
+  const attentionReason = attentionReasonSearch(search.attentionReason)
   const preview = bounded(search.preview)
   // A work with no current review case has no case identity to preview, so its
   // selection is owned by its own key rather than by borrowing ``preview``.
@@ -246,6 +252,10 @@ export const normalizeLibrarySearch = (search: Record<string, unknown>): Library
     ...(field ? { field } : {}),
     ...(preparation ? { preparation } : {}),
     ...(search.attention === 'open' ? { attention: 'open' } : {}),
+    ...(attentionLibrary ? { attentionLibrary } : {}),
+    ...(attentionField ? { attentionField } : {}),
+    ...(attentionReason ? { attentionReason } : {}),
+    ...(search.attentionDetail === 'open' ? { attentionDetail: 'open' } : {}),
   }
 }
 export const normalizeDetailSearch = (search: Record<string, unknown>): DetailSearch => {
@@ -255,6 +265,9 @@ export const normalizeDetailSearch = (search: Record<string, unknown>): DetailSe
   const q = bounded(search.q)
   const cursor = bounded(search.cursor)
   const attentionCursor = bounded(search.attentionCursor)
+  const attentionLibrary = bounded(search.attentionLibrary)
+  const attentionField = bounded(search.attentionField)
+  const attentionReason = attentionReasonSearch(search.attentionReason)
   const preparation = bounded(search.preparation)
   return {
     ...(field ? { field } : {}),
@@ -265,6 +278,10 @@ export const normalizeDetailSearch = (search: Record<string, unknown>): DetailSe
     ...(attentionCursor ? { attentionCursor } : {}),
     ...(preparation ? { preparation } : {}),
     ...(search.attention === 'open' ? { attention: 'open' } : {}),
+    ...(attentionLibrary ? { attentionLibrary } : {}),
+    ...(attentionField ? { attentionField } : {}),
+    ...(attentionReason ? { attentionReason } : {}),
+    ...(search.attentionDetail === 'open' ? { attentionDetail: 'open' } : {}),
   }
 }
 export const normalizePolicySearch = (search: Record<string, unknown>): PolicySearch => ({

@@ -1802,16 +1802,16 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             .get_by_text("Conflicting retained evidence", exact=True)
             .count()
         )
-        expect(page.locator(".library-works")).to_be_visible()
+        expect(page.locator(".library-works")).to_have_count(0)
         expect(page.locator(".workspace-detail")).to_be_visible()
         assert (
             page.locator(".library-workspace").evaluate(
                 "node => getComputedStyle(node).gridTemplateColumns.split(' ').length"
             )
-            == 3
+            == 2
         )
         page.locator(".attention-rail header button").click()
-        assert page.locator(".library-work-row").count() == 6
+        expect(page.locator(".library-work-row")).to_have_count(6)
         page.locator(".library-work-row").first.get_by_text(
             "Mara Venn", exact=False
         ).wait_for()
@@ -1887,7 +1887,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         expect(page.locator(".library-work-row")).to_have_count(6)
         page.get_by_role("button", name="Next \u2192").click()
         page.get_by_text("Unicode shelves:", exact=False).wait_for()
-        assert page.locator(".library-work-row").count() == 6
+        expect(page.locator(".library-work-row")).to_have_count(6)
         page.get_by_text("Page 2", exact=False).wait_for()
         # A published work with no review case still opens, and says so.
         page.get_by_text("Pre-admission observation", exact=True).click()
@@ -2065,33 +2065,20 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         page.get_by_role("button", name="Attention 5 works").click()
         expect(page.locator(".attention-rail")).to_be_visible()
         expect(page.locator(".library-works")).to_be_hidden()
-        expect(page.locator(".workspace-detail")).to_be_visible()
+        expect(page.locator(".workspace-detail")).to_be_hidden()
         assert (
             page.locator(".attention-rail").evaluate(
                 "node => getComputedStyle(node).position"
             )
-            == "fixed"
+            == "static"
         )
 
         def attention_rail_clears_masthead() -> None:
-            # Visibility does not wait for the fixed rail's `top` calculation.
-            # Take both measurements in one browser-side layout snapshot after
-            # the masthead-to-rail clearance reaches its accepted layout state.
-            snapshot = page.wait_for_function(
-                """() => {
-                  const masthead = document.querySelector('.masthead')
-                  const rail = document.querySelector('.attention-rail')
-                  if (masthead === null || rail === null) return false
-                  const mastheadBottom = masthead.getBoundingClientRect().bottom
-                  const railY = rail.getBoundingClientRect().y
-                  return railY >= mastheadBottom + 8 ? [railY, mastheadBottom] : false
-                }"""
-            ).json_value()
-            assert type(snapshot) is list and len(snapshot) == 2
-            rail_y, masthead_bottom = snapshot
-            assert type(rail_y) in {int, float}
-            assert type(masthead_bottom) in {int, float}
-            assert rail_y >= masthead_bottom + 8
+            heading = page.locator(".attention-rail h2")
+            expect(heading).to_be_in_viewport()
+            assert heading.evaluate(
+                "node => node.getBoundingClientRect().top >= document.querySelector('.masthead').getBoundingClientRect().bottom - 1"
+            )
 
         attention_rail_clears_masthead()
         capture_visual_proof("library-attention-rail")
@@ -2101,7 +2088,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             page.locator(".attention-rail").evaluate(
                 "node => getComputedStyle(node).position"
             )
-            == "fixed"
+            == "static"
         )
         # A masthead grown to 140 px is under a sixth of this 900 px window,
         # so it still sticks and the rail must clear its new height.
@@ -2256,14 +2243,15 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         expect(
             page.locator(".library-workspace > .compact-workspace-back:first-child")
         ).to_be_visible()
-        expect(page.get_by_role("button", name="Back to works")).to_be_visible()
+        expect(page.get_by_role("button", name="Back to Attention")).to_be_visible()
         for control in (
             page.locator(".library-header button:visible").all()
             + page.locator(".compact-workspace-back").all()
         ):
             assert control.bounding_box()["height"] >= 44
-        page.get_by_role("button", name="Back to works").click()
-        expect(page.locator(".library-works")).to_be_visible()
+        page.get_by_role("button", name="Back to Attention").click()
+        expect(page.locator(".attention-rail")).to_be_visible()
+        expect(page.locator(".library-works")).to_have_count(0)
         expect(page.locator(".workspace-detail")).to_be_hidden()
         # Evidence and History are read-only per-work diagnostics. Library
         # remains the only decision surface, and owns the exact route back.
@@ -3826,7 +3814,7 @@ def test_library_attention_groups_works_and_counts_never_read_zero_while_loading
         expect(groups).to_have_count(4)
         rows = rail.locator("button.attention-queue-item")
         expect(rows).to_have_count(6)
-        expect(rail.locator("header p")).to_have_text("5 works need you")
+        expect(rail.locator("header p")).to_have_text("6 questions · 4 works")
         titles = groups.evaluate_all(
             "groups => groups.map(group => group.querySelector('strong').textContent)"
         )
@@ -3885,15 +3873,15 @@ def test_library_attention_groups_works_and_counts_never_read_zero_while_loading
             "row => row.getAttribute('aria-label').slice(row.querySelector('b').textContent.length + 2)"
         )
         page.keyboard.press("Enter")
-        expect(page).not_to_have_url(re.compile(r"attention=open"))
+        expect(page).to_have_url(re.compile(r"attention=open"))
         expect(page.locator(".selected-work-header h2")).to_have_text(expected)
         page.evaluate(_TWO_FRAMES)
         assert not page.evaluate(_FOCUS_ON_BODY)
-        page.get_by_role("button", name="Attention 5 works").click()
+        expect(rail).to_be_visible()
         expect(
             rail.locator("button.attention-queue-item[aria-current='true']")
         ).to_have_text(rows.nth(1).inner_text())
-        rail.get_by_role("button", name="Close").click()
+        rail.get_by_role("button", name="All works").click()
         page.evaluate(_TWO_FRAMES)
         assert not page.evaluate(_FOCUS_ON_BODY)
         assert all("q=" not in query for query in requests), requests
@@ -4375,7 +4363,9 @@ def test_attention_beside_a_work_never_clips_its_choices() -> None:
         failures = []
         for width in (1200, 1240, 1280, 1320, 1360, 1440):
             page.set_viewport_size({"width": width, "height": 900})
-            page.goto("https://react-platform.invalid/library?lens=all&attention=open")
+            page.goto(
+                "https://react-platform.invalid/library?lens=all&attention=open&preview=case-1"
+            )
             page.wait_for_load_state("networkidle")
             expect(
                 page.locator(".workspace-detail .direct-choice-grid").first
@@ -4420,7 +4410,7 @@ def test_closing_the_rail_keeps_back_to_works_in_view() -> None:
         heading = rail.get_by_role("heading", name="Attention")
         toggle = page.locator(".attention-toggle")
         closers = {
-            "Close": rail.get_by_role("button", name="Close", exact=True),
+            "Close": rail.get_by_role("button", name="All works", exact=True),
             "the toggle": toggle,
         }
         for closer, control in closers.items():
@@ -4450,19 +4440,9 @@ def test_closing_the_rail_keeps_back_to_works_in_view() -> None:
 
 
 def test_attention_drawer_holds_focus_and_returns_it() -> None:
-    """Opening Attention focuses its heading. Between 761 and 1199px the rail
-    is a drawer: the page behind it, but for the toolbar that toggles it, is
-    inert and Tab wraps inside it, and crossing out of that range while it is
-    open releases the page. Escape or Close shuts it at any width and hands
-    focus back to the toggle, or at 760px and below to the selected work it
-    reveals; whatever takes focus is in view (#1288)."""
-    inert = """() => ['.masthead', '.library-works', '.workspace-detail']
-      .filter(selector => document.querySelector(selector)?.closest('[inert]'))"""
-    inside = """() => Boolean(document.activeElement?.closest('.attention-rail'))"""
-    in_view = """() => {
-      const bounds = document.activeElement.getBoundingClientRect();
-      return bounds.top >= -1 && bounds.bottom <= innerHeight + 1;
-    }"""
+    """The persistent queue keeps the page operable and returns focus on exit.
+    Compact review is list to detail; desktop keeps the queue beside the work.
+    """
     with ExitStack() as stack:
         playwright = stack.enter_context(sync_playwright())
         browser = playwright.chromium.launch(headless=True)
@@ -4470,68 +4450,38 @@ def test_attention_drawer_holds_focus_and_returns_it() -> None:
         page = browser.new_page(viewport={"width": 1440, "height": 900}, locale="en-US")
         _serve_cohort(page)
         rail = page.get_by_role("complementary", name="Attention queue")
-        heading = rail.get_by_role("heading", name="Attention")
         toggle = page.locator(".attention-toggle")
         for scheme in ("light", "dark"):
             page.emulate_media(color_scheme=scheme)
-            for width, drawer, preview in (
-                (1440, False, False),
-                (1100, True, False),
-                (900, True, False),
-                (900, True, True),
-                (390, False, False),
-                (390, False, True),
-                (320, False, False),
-            ):
-                where = f"{scheme} at {width}px{' over a work' if preview else ''}"
+            for width in (1440, 1100, 900, 390, 320):
                 page.set_viewport_size({"width": width, "height": 900})
                 page.goto(
-                    "https://react-platform.invalid/library?lens=all"
-                    + ("&preview=case-1" if preview else "")
+                    "https://react-platform.invalid/library?lens=all&preview=case-1"
                 )
-                page.locator(".attention-toggle strong").filter(
-                    has_text=re.compile(r"works?$")
-                ).wait_for()
-                if preview:
-                    page.locator(".selected-work-header").wait_for()
                 toggle.click()
-                expect(heading).to_be_focused()
-                assert page.evaluate(in_view), f"{where}: heading out of view"
-                assert page.evaluate(inert) == (
-                    [".masthead", ".library-works", ".workspace-detail"]
-                    if drawer
-                    else []
-                ), where
-                # The toolbar that opened the drawer can still close it.
-                assert not toggle.evaluate("node => Boolean(node.closest('[inert]'))")
-                if drawer:
-                    stops = rail.locator("button, a[href], input").count()
-                    for key in ("Tab", "Shift+Tab"):
-                        for _ in range(stops + 1):
-                            page.keyboard.press(key)
-                            assert page.evaluate(inside), (
-                                f"{where}: {key} left the drawer"
-                            )
-                if width == 1100:
-                    page.set_viewport_size({"width": 1440, "height": 900})
-                    page.wait_for_function(f"() => ({inert})().length === 0")
-                    page.set_viewport_size({"width": width, "height": 900})
-                    page.wait_for_function(f"() => ({inert})().length === 3")
+                expect(rail.get_by_role("heading", name="Attention")).to_be_focused()
+                assert page.locator("[inert]").count() == 0
+                expect(page.locator(".library-works")).to_have_count(0)
+                rail.locator(".attention-queue-item").first.focus()
+                page.keyboard.press("Enter")
+                expect(page).to_have_url(re.compile("attention=open"))
+                expect(page.locator(".workspace-detail")).to_be_visible()
+                if width <= 1024:
+                    expect(rail).to_be_hidden()
+                    page.get_by_role(
+                        "button", name="Back to Attention", exact=True
+                    ).click()
                     expect(rail).to_be_visible()
-                # Each width leaves once by Escape and once by Close.
+                else:
+                    expect(rail).to_be_visible()
+                rail.get_by_role("heading", name="Attention").focus()
                 if scheme == "light":
                     page.keyboard.press("Escape")
                 else:
-                    rail.get_by_role("button", name="Close", exact=True).click()
+                    rail.get_by_role("button", name="All works", exact=True).click()
                 expect(rail).to_have_count(0)
-                if preview and not drawer and width <= 760:
-                    expect(page.locator(".selected-work-header")).to_be_focused()
-                else:
-                    expect(toggle).to_be_focused()
-                # The close-reveal may still be scrolling; focus must end in view.
-                page.wait_for_function(in_view, timeout=2_000)
-                assert page.evaluate(inert) == [], where
-                assert page.locator("[inert]").count() == 0, where
+                expect(toggle).to_be_focused()
+                assert page.locator("[inert]").count() == 0
 
 
 # Every visible disclosure summary under a full 44px target (#1288).

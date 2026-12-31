@@ -6,6 +6,7 @@ import type { UseNavigateResult } from '@tanstack/react-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RefObject, SyntheticEvent } from 'react'
 
+import type { AttentionScope } from './attentionQueue'
 import { librarySearchIdentity } from './libraryPreparation'
 
 const searchNavigationDelay = 150
@@ -26,7 +27,12 @@ export const useLibrarySearchNavigation = ({
   /** Address fields a new search clears beside the page, as Covers' open book (#2194). */
   dropOnSearch?: readonly string[]
 }) => {
-  const pendingSearchQuery = useRef<{ q: string | null; attention?: boolean } | null>(null)
+  const pendingSearchQuery = useRef<{
+    q: string | null
+    attention?: boolean
+    clearFilters?: boolean
+    filter?: { key: keyof AttentionScope; value: string }
+  } | null>(null)
   const searchNavigation = useRef<Promise<void> | null>(null)
   const searchCommitTimer = useRef<number | null>(null)
   const searchGeneration = useRef(0)
@@ -103,6 +109,16 @@ export const useLibrarySearchNavigation = ({
                   if (pending.q) next.q = pending.q
                   else delete next.q
                 }
+                if (pending.filter) {
+                  if (pending.filter.value) next[pending.filter.key] = pending.filter.value
+                  else Reflect.deleteProperty(next, pending.filter.key)
+                }
+                if (pending.clearFilters) {
+                  delete next.attentionLibrary
+                  delete next.attentionField
+                  delete next.attentionReason
+                }
+                if (pending.attention !== undefined) delete next.attentionDetail
                 if (pending.attention === true) next.attention = 'open'
                 else if (pending.attention === false) delete next.attention
                 expectedSearchIdentity.current = librarySearchIdentity(next)
@@ -131,12 +147,12 @@ export const useLibrarySearchNavigation = ({
       searchNavigation.current = drain()
     }, delay)
   }
-  const runSearch = (value: string) => {
+  const runSearch = (value: string, clearFilters = false) => {
     const q = value.trim()
     searchRequestedFromRef.current = document.activeElement
     setTypedQuery({ echo: q, text: value })
     setSearchPending(true)
-    pendingSearchQuery.current = { ...pendingSearchQuery.current, q }
+    pendingSearchQuery.current = { ...pendingSearchQuery.current, q, clearFilters }
     scheduleSearchNavigation()
   }
   /** Opens or closes the Attention rail, committing any typed query with it. */
@@ -145,6 +161,14 @@ export const useLibrarySearchNavigation = ({
     pendingSearchQuery.current = {
       q: searchPending ? queryText.trim() : null,
       attention: open,
+    }
+    scheduleSearchNavigation(0)
+  }
+  const changeAttentionFilter = (key: keyof AttentionScope, value: string) => {
+    searchRequestedFromRef.current = document.activeElement
+    pendingSearchQuery.current = {
+      q: searchPending ? queryText.trim() : null,
+      filter: { key, value },
     }
     scheduleSearchNavigation(0)
   }
@@ -169,6 +193,7 @@ export const useLibrarySearchNavigation = ({
     searchPending,
     runSearch,
     changeAttentionSearch,
+    changeAttentionFilter,
     submitSearch,
     searchDrafting,
     expectAutomaticSelection,

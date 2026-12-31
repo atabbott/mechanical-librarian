@@ -8,6 +8,7 @@ import type userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 
 import type {
+  AttentionItemView,
   ActivityConsentView,
   ActivityDisplayView,
   ActivityView,
@@ -800,3 +801,18 @@ export const renderRoute = (entry: string, http = createHttp(), updates?: LiveUp
 export const openActivityAuthority = async (user: ReturnType<typeof userEvent.setup>) => {
   await user.click(await screen.findByText('Write controls'))
 }
+
+/** One synthetic outstanding question, shared by queue and navigation proof. */
+export const attentionItem = (overrides: Partial<AttentionItemView> = {}): AttentionItemView => ({
+  id: 'case-1',
+  destination: 'title',
+  title: 'A Book',
+  authors: [],
+  library: 'Books',
+  mediaKind: 'epub',
+  classificationReason: 'Title needs a decision',
+  notices: [],
+  provenance: [],
+  workAttentionCount: 1,
+  ...overrides,
+})
