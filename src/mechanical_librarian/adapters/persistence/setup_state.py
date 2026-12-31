@@ -21,9 +21,7 @@ from mechanical_librarian.adapters.persistence.schema import (
     _SETUP_AUTOMATIC_SAFETY_ROW,
     _SETUP_BROWSE_FACT_IDENTITY_ROW,
     _SETUP_FIELD_EFFECT_CONTROL_ROW,
-    _SETUP_POLICY_DRAFT_ROW,
-    _SETUP_POLICY_STATE_ROW,
-    _SETUP_POLICY_TRANSITION_ROW,
+    _SETUP_POLICY_ROWS,
     _SETUP_REVIEW_CONTROL_ROW,
     _SETUP_REVIEW_OWNER_CONTROL_ROW,
     setup_ledger_meta_row,
@@ -635,6 +633,33 @@ class SetupStateStore(ConnectionScoped):
         except (SetupStateError, ValueError, sqlite3.Error) as error:
             raise SetupStateError("setup state is unavailable") from error
 
+    def _setup_policy_rows_are_closed(self, tables: set[str]) -> bool:
+        """Whether the policy tables hold one built-in policy's rows and no more."""
+        stored = tuple(
+            self._connection.execute(f"SELECT {columns} FROM {table}").fetchall()
+            if table in tables
+            else None
+            for table, columns in (
+                ("metadata_policy_drafts", "policy_id,document"),
+                (
+                    "metadata_policy_state",
+                    "singleton,active_policy_id,generation,activated_at,posture",
+                ),
+                (
+                    "metadata_policy_transitions",
+                    "transition_id,from_policy_id,to_policy_id,generation,state,total,"
+                    "acknowledged,created_at,updated_at",
+                ),
+            )
+        )
+        return any(
+            all(
+                found is None or found == [expected]
+                for found, expected in zip(stored, rows, strict=True)
+            )
+            for rows in _SETUP_POLICY_ROWS
+        )
+
     def _setup_rows_are_closed(self) -> bool:
         tables = {
             name
@@ -645,19 +670,7 @@ class SetupStateStore(ConnectionScoped):
         for table in tables - _SETUP_ROW_TABLES:
             if self._connection.execute(f'SELECT 1 FROM "{table}" LIMIT 1').fetchone():
                 return False
-        if "metadata_policy_drafts" in tables and self._connection.execute(
-            "SELECT policy_id,document FROM metadata_policy_drafts"
-        ).fetchall() != [_SETUP_POLICY_DRAFT_ROW]:
-            return False
-        if "metadata_policy_state" in tables and self._connection.execute(
-            "SELECT singleton,active_policy_id,generation,activated_at,posture "
-            "FROM metadata_policy_state"
-        ).fetchall() != [_SETUP_POLICY_STATE_ROW]:
-            return False
-        if "metadata_policy_transitions" in tables and self._connection.execute(
-            "SELECT transition_id,from_policy_id,to_policy_id,generation,state,total,"
-            "acknowledged,created_at,updated_at FROM metadata_policy_transitions"
-        ).fetchall() != [_SETUP_POLICY_TRANSITION_ROW]:
+        if not self._setup_policy_rows_are_closed(tables):
             return False
         if "automatic_safety_state" in tables and self._connection.execute(
             "SELECT singleton,paused,global_suspension,category_suspensions_document,"

@@ -260,6 +260,30 @@ def test_a_settled_asin_fill_leaves_the_queue_and_stays_choosable(
         )
 
 
+@pytest.mark.parametrize("paused", (False, True), ids=("running", "paused"))
+def test_automatic_asin_leaves_an_ebooks_suggestion_to_the_owner(
+    tmp_path: Path, paused: bool
+) -> None:
+    """Automatic on ASIN fills recordings alone, so an ebook's reads as Ask (#3059).
+
+    The suggestion stays an optional choice on the book's page, and pausing
+    Automatic asks nothing about a fill Automatic never makes.
+    """
+    with closing(open_repository(tmp_path / "application.sqlite3")) as repository:
+        case_id, _ = publish_audiobook_preview(
+            repository, _ebook_asin_report(), ("isbn_form", "asin")
+        )
+        repository.persist_shadow_outcome(case_id, 4)
+        repository.pause_automatic_safety(paused, 5)
+        detail = InspectCurrentReviewCase(repository).run(case_id)
+        asin = next(f for f in detail["fields"] if f["destination"] == "asin")
+        assert asin["decision_actions"] == ["keep_current", "accept"]
+        assert asin["classification"] == "owner_choosable"
+        assert asin["classification_reason"] == _OWNER_CHOOSABLE
+        assert asin["editable"] is True
+        assert repository.count_current_attention_fields(None) == 0
+
+
 def test_a_policy_decided_asin_fill_has_no_fact_on_either_medium(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -112,7 +112,10 @@ from mechanical_librarian.domain.human_decision import (
     target_value,
 )
 from mechanical_librarian.domain.library_visit import ListingPositions
-from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
+from mechanical_librarian.domain.metadata_policy import (
+    ResolvedMetadataPolicy,
+    destinations_for,
+)
 from mechanical_librarian.domain.metadata_report import (
     PREPARED_EBOOK_FORMATS,
     ClaimKind,
@@ -1474,16 +1477,19 @@ _POLICY_CATEGORY_BY_DESTINATION: Mapping[str, str] = MappingProxyType(
 
 
 def _ask_destinations(
-    snapshot: CurrentReviewCaseSnapshot, proposals: tuple[dict[str, object], ...]
+    snapshot: CurrentReviewCaseSnapshot,
+    proposals: tuple[dict[str, object], ...],
+    media_kind: str,
 ) -> frozenset[str]:
-    """The proposed destinations the live policy sets to Ask me (#1707)."""
+    """The proposed destinations the live policy asks about for this medium (#1707)."""
     if snapshot.resolved_policy_document is None:
         return frozenset()
     try:
-        postures = dict(
+        postures = destinations_for(
             ResolvedMetadataPolicy.from_data(
                 json.loads(snapshot.resolved_policy_document)
-            ).destinations
+            ),
+            media_kind,
         )
     except Exception as error:
         raise ReviewWebError("unavailable") from error
@@ -2352,7 +2358,7 @@ class InspectCurrentReviewCase:
             cover_is_current=cover_is_current,
             cover_refresh_required=cover_refresh_required,
             cover_undecided=cover_undecided,
-            ask_destinations=_ask_destinations(snapshot, proposals),
+            ask_destinations=_ask_destinations(snapshot, proposals, case.media_kind),
         )
         for proposal in proposals:
             projected = self._field(context, proposal)
@@ -2858,6 +2864,7 @@ class InspectCurrentReviewCase:
             case = ReviewCase.create_from_data(
                 json.loads(snapshot.case_document)["case"]
             )
+            destinations = destinations_for(policy, case.media_kind)
             outcome_set = (
                 None
                 if snapshot.final_outcome_document is None
@@ -2892,7 +2899,7 @@ class InspectCurrentReviewCase:
                     )
                 advice = field.get("description_advice")
                 if (
-                    dict(policy.destinations).get(category) != "automatic"
+                    destinations.get(category) != "automatic"
                     or field["human_decision"] is not None
                     or field["automatic_decision"] is not None
                     # An admitted automatic description is its evaluation.

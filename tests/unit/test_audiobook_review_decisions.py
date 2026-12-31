@@ -2979,6 +2979,32 @@ def test_a_narrator_replacement_disjoint_from_the_files_own_cast_is_asked(
 
 
 @pytest.mark.parametrize(
+    "local,subtitle,asked",
+    (
+        ((), None, False),
+        (("Ilsa Brandt",), None, False),
+        (("Rory Sample, Ilsa Brandt",), None, False),
+        (("Rory Sample",), None, True),
+        (("Ilsa Brandt",), "Booktrack Edition", True),
+        # The words must be the edition's own name.
+        ((), "The Edition of 1900", False),
+        ((), "A Sea Story (booktrack edition)", True),
+    ),
+)
+def test_an_asin_of_another_version_of_the_recording_is_left_to_the_owner(
+    local, subtitle, asked
+):
+    """The record's cast or its title says it is not this file's version (#3059)."""
+    report = corroborated_audiobook_report(local_narrators=local, subtitle=subtitle)
+    asin = _recording_outcomes(report, ("asin",))["asin"]
+    assert _routing(asin) == (
+        ("ask", "manual", "preserve_exact:audiobook_asin_fill")
+        if asked
+        else ("automatic", "candidate", "preserve_exact:audiobook_asin_fill")
+    )
+
+
+@pytest.mark.parametrize(
     "source,second,target,routing",
     (
         (

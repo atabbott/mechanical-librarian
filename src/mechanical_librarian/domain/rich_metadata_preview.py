@@ -55,7 +55,7 @@ from mechanical_librarian.domain.genre_list import (
     tidy_genres,
 )
 from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
-from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
+from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy, destinations_for
 from mechanical_librarian.domain.metadata_report import (
     AUDIO_FILE_FORMATS,
     MAX_TAGS,
@@ -648,7 +648,7 @@ def compile_rich_metadata_preview(
     targets = {field.destination: field for field in report.target.fields}
     results = {result.destination: result for result in proposal.results}
     options = dict(policy.options)
-    destinations = dict(policy.destinations)
+    destinations = destinations_for(policy, proposal.media_kind)
     set_level = level_evidence(report, work_identity_level)
     levels = {
         destination: set_level or level_fill_evidence(report, proposal, destination)

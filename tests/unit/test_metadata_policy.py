@@ -218,6 +218,7 @@ def test_preview_categories_are_the_exact_resolved_delta_from_active_policy() ->
         "description_fill",
         "isbn_form",
         "cover_order",
+        "asin",
     ) == preview.libraries[0].affected_categories
     assert (
         "title_layout",
@@ -231,6 +232,7 @@ def test_preview_categories_are_the_exact_resolved_delta_from_active_policy() ->
         "description_fill",
         "isbn_form",
         "cover_order",
+        "asin",
     ) == preview.libraries[1].affected_categories
 
 
@@ -371,6 +373,46 @@ def test_preview_reads_a_field_whose_sources_only_repeat_it_as_kept(
     if not changed:
         assert row.draft.current_value == row.draft.desired_value
         assert ("no_op", "target_preserved") == (row.active.outcome, row.active.reason)
+
+
+def test_preview_never_says_automatic_writes_an_ebooks_asin() -> None:
+    """Automatic on ASIN fills recordings alone, so an ebook's asks either way."""
+    from mechanical_librarian.domain.metadata_report import ClaimKind, ClaimScope
+    from mechanical_librarian.domain.proposal_set import evaluate_report
+    from tests.support.proposal_evidence import _claim, _provider, _report
+
+    asin = _claim(
+        "catalogue",
+        "edition-1",
+        ClaimKind.ASIN,
+        "B012345678",
+        scope=ClaimScope.EDITION,
+        applicability="ebook",
+    )
+    report = _report(providers=(_provider("catalogue", "edition-1", (asin,)),))
+    proposal = evaluate_report(report)
+
+    class Repository(_PreviewRepository):
+        def current_unapplied_count(self, library: str) -> int:
+            return 1
+
+        def current_policy_impact_pairs(self, library: str, limit: int):
+            return (1, ((report, proposal),))
+
+    library = preview_policy(
+        MetadataPolicyProfile.asked_asin_builtin(),
+        (report.target.library,),
+        {},
+        Repository(),
+    ).libraries[0]
+    row = next(f for f in library.comparisons[0].fields if f.destination == "asin")
+    assert ("asin",) == library.affected_categories
+    assert ("projected", "B012345678") == (row.active.outcome, row.active.desired_value)
+    assert ("ask", "ask", False) == (
+        row.active_destination,
+        row.draft_destination,
+        row.changed,
+    )
 
 
 def test_preview_caps_cases_across_libraries_and_uses_pair_snapshot_counts() -> None:

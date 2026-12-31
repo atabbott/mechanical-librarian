@@ -2379,22 +2379,40 @@ _REVIEWER_ACCESS_SECRETS_SQL = "CREATE TABLE reviewer_access_secrets (field_id T
 # decision 10). Derived: it binds the access revision it was refused at, so
 # any reviewer save ends it, and a regeneration loses only a pause.
 _REVIEWER_SERVICE_HOLDS_SQL = "CREATE TABLE reviewer_service_holds (engine TEXT PRIMARY KEY NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')),reason TEXT NOT NULL CHECK(reason IN ('quota_exhausted','spend_limit_reached','unconfirmed_charges')),access_revision INTEGER NOT NULL CHECK(typeof(access_revision)='integer' AND access_revision>=1),refusals INTEGER NOT NULL CHECK(typeof(refusals)='integer' AND refusals>=1),next_check_at INTEGER NOT NULL CHECK(typeof(next_check_at)='integer' AND next_check_at BETWEEN 0 AND 8640000000000),held_at INTEGER CHECK(held_at IS NULL OR (typeof(held_at)='integer' AND held_at>=0)),CHECK((reason='unconfirmed_charges')=(held_at IS NOT NULL)))"
-_BUILTIN_POLICY = MetadataPolicyProfile.builtin()
-_SETUP_POLICY_DRAFT_ROW = (_BUILTIN_POLICY.policy_id, _BUILTIN_POLICY.canonical_json)
-_SETUP_POLICY_STATE_ROW = (1, _BUILTIN_POLICY.policy_id, 1, 0, "automatic")
-_SETUP_POLICY_TRANSITION_ROW = (
-    "policy_transition_"
-    + hashlib.sha256(
-        ("automatic-bootstrap-v1:" + _BUILTIN_POLICY.policy_id).encode("utf-8")
-    ).hexdigest(),
-    _BUILTIN_POLICY.policy_id,
-    _BUILTIN_POLICY.policy_id,
-    1,
-    "completed",
-    0,
-    0,
-    0,
-    0,
+
+
+def _setup_policy_rows(
+    policy: MetadataPolicyProfile,
+) -> tuple[tuple[object, ...], tuple[object, ...], tuple[object, ...]]:
+    """The draft, state and transition rows a new store starts its policy with."""
+    identity = policy.policy_id
+    return (
+        (identity, policy.canonical_json),
+        (1, identity, 1, 0, "automatic"),
+        (
+            "policy_transition_"
+            + hashlib.sha256(
+                ("automatic-bootstrap-v1:" + identity).encode("utf-8")
+            ).hexdigest(),
+            identity,
+            identity,
+            1,
+            "completed",
+            0,
+            0,
+            0,
+            0,
+        ),
+    )
+
+
+_SETUP_POLICY_DRAFT_ROW, _SETUP_POLICY_STATE_ROW, _SETUP_POLICY_TRANSITION_ROW = (
+    _setup_policy_rows(MetadataPolicyProfile.builtin())
+)
+# A store created before ASIN was Automatic keeps the policy it started with.
+_SETUP_POLICY_ROWS = (
+    _setup_policy_rows(MetadataPolicyProfile.builtin()),
+    _setup_policy_rows(MetadataPolicyProfile.asked_asin_builtin()),
 )
 _SETUP_REVIEW_CONTROL_ROW = (1, 0, None, 0, 0, 0)
 _SETUP_REVIEW_OWNER_CONTROL_ROW = (1, 0, 0)

@@ -251,13 +251,13 @@
     {
       "author_label": "Author details are not recorded",
       "category": "policy",
-      "change": "10 changes activated",
-      "change_detail": "10 changes activated",
-      "change_id": "policy_transition_8fb80737b8d3d29c9ac74b4819c2de4156f36839490f97da6d5a3ea54462da5c",
+      "change": "11 changes activated",
+      "change_detail": "11 changes activated",
+      "change_id": "policy_transition_657a5d572fa5e8ee47b16a05eae4a329a6b2d40d57561f6c2327f8aa5abc22f7",
       "check_group": null,
       "destination": "policy",
       "diagnostic": null,
-      "event_id": "policy_transition_8fb80737b8d3d29c9ac74b4819c2de4156f36839490f97da6d5a3ea54462da5c",
+      "event_id": "policy_transition_657a5d572fa5e8ee47b16a05eae4a329a6b2d40d57561f6c2327f8aa5abc22f7",
       "event_type": "policy",
       "evidence": [
         {
@@ -277,6 +277,12 @@
       "occurred_at": 2,
       "origin": "policy",
       "policy_changes": [
+        {
+          "field": "ASIN",
+          "next": "Ask me",
+          "previous": "Automatic",
+          "setting": "Setting"
+        },
         {
           "field": "Authors and narrators",
           "next": "Ask me",
@@ -348,11 +354,11 @@
       "category": "policy",
       "change": "0 changes activated",
       "change_detail": "0 changes activated",
-      "change_id": "policy_transition_45a1fe63849ae68024cfad271ae6af31d922a7869de6e05c137124e24bb6e087",
+      "change_id": "policy_transition_3464afb2f8c193cfe6b5d3bc51343cc412ed6c3231baf74bed0902a1b1d06c96",
       "check_group": null,
       "destination": "policy",
       "diagnostic": null,
-      "event_id": "policy_transition_45a1fe63849ae68024cfad271ae6af31d922a7869de6e05c137124e24bb6e087",
+      "event_id": "policy_transition_3464afb2f8c193cfe6b5d3bc51343cc412ed6c3231baf74bed0902a1b1d06c96",
       "event_type": "policy",
       "evidence": [
         {
