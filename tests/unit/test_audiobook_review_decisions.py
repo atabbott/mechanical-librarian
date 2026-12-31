@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -3009,6 +3010,20 @@ def test_an_asin_of_another_version_of_the_recording_is_left_to_the_owner(
         if asked
         else ("automatic", "candidate", "preserve_exact:audiobook_asin_fill")
     )
+
+
+@pytest.mark.parametrize("word,held", (("Booktrack", True), ("Booktracker", False)))
+def test_a_record_title_that_names_booktrack_is_another_version(word, held):
+    """The record's title counts as its subtitle does (#3079)."""
+    report = corroborated_audiobook_report()
+    record = audiobook_candidate(report.local_claims, title=f"Ember Tide: {word}")
+    observed = SimpleNamespace(
+        audio=report.audio,
+        target=report.target,
+        local_claims=report.local_claims,
+        providers=(SimpleNamespace(candidates=(record,)),),
+    )
+    assert other_recording_asin(cast("MetadataReport", observed), "B0SYNE7P1K") is held
 
 
 def test_another_version_holds_back_only_its_own_record_and_the_asin():
