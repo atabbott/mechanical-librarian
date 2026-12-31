@@ -481,7 +481,10 @@ describe('applying a genre answer: the screen (#1347)', () => {
       await user.click(button)
     }
     expect(http.changeGenreList).not.toHaveBeenCalled()
-    expect(screen.queryByRole('combobox')).toBeNull()
+    // Library's view picker remains; Change must not open any editor control.
+    expect(screen.queryAllByRole('combobox')).toEqual([
+      screen.getByRole('combobox', { name: 'Library view' }),
+    ])
     focusKept()
     await act(async () => release())
     // The owner moved to Change, so the result line does not take focus from it.
