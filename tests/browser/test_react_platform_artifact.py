@@ -1795,7 +1795,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         expect(page.locator(".attention-rail")).to_be_visible()
         expect(
             page.locator(".attention-rail .attention-queue-copy b").first
-        ).to_have_text("Title · This field needs your choice.")
+        ).to_have_text("Title")
         assert (
             0
             == page.locator(".attention-rail")

@@ -298,3 +298,40 @@ it.each(['first', 'later'] as const)(
     expect(http.recordDecision).not.toHaveBeenCalled()
   },
 )
+
+it('keeps queue labels concise without changing exact reason filters', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  const meaningful = 'Two sources disagree about the title.'
+  const missingReason = attentionItem({ id: 'case-3', title: 'Missing reason' })
+  delete missingReason.classificationReason
+  http.getAttention = vi.fn(async () => ({
+    total: 4,
+    items: [
+      attentionItem({ classificationReason: 'This field needs your choice.' }),
+      attentionItem({ id: 'case-2', title: 'Empty reason', classificationReason: '' }),
+      missingReason,
+      attentionItem({ id: 'case-4', title: 'Meaningful reason', classificationReason: meaningful }),
+    ],
+  }))
+  const { router } = renderRoute('/library?attention=open', http)
+  const rail = await screen.findByLabelText('Attention queue')
+  expect(await within(rail).findByRole('button', { name: 'Title, A Book' })).toHaveTextContent(
+    /^Title$/u,
+  )
+  expect(within(rail).getByRole('button', { name: 'Title, Empty reason' })).toHaveTextContent(
+    /^Title$/u,
+  )
+  expect(within(rail).getByRole('button', { name: 'Title, Missing reason' })).toHaveTextContent(
+    /^Title$/u,
+  )
+  expect(
+    within(rail).getByRole('button', {
+      name: 'Title · Two sources disagree about the title, Meaningful reason',
+    }),
+  ).toHaveTextContent('Title · Two sources disagree about the title')
+  await user.click(within(rail).getByText('Filters', { selector: 'summary' }))
+  await user.selectOptions(within(rail).getByRole('combobox', { name: 'Reason' }), meaningful)
+  await waitFor(() => expect(router.state.location.search.attentionReason).toBe(meaningful))
+  await waitFor(() => expect(rail.querySelectorAll('.attention-queue-item')).toHaveLength(1))
+})

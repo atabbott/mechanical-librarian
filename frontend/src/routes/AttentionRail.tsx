@@ -154,7 +154,12 @@ const AttentionWorkGroup = ({
       </div>
       <ul className="attention-field-rows">
         {group.map((item) => {
-          const line = `${destinationLabel(item.destination)} · ${askedAgainSentence(item.askedAgain) ?? item.classificationReason ?? 'Needs you'}`
+          const reason =
+            askedAgainSentence(item.askedAgain) ??
+            (item.classificationReason === 'This field needs your choice.'
+              ? undefined
+              : item.classificationReason?.replace(/\.$/u, ''))
+          const line = `${destinationLabel(item.destination)}${reason ? ` · ${reason}` : ''}`
           return (
             <li key={item.destination}>
               <button
