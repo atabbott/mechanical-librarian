@@ -306,9 +306,9 @@ def volume_labels(title: str) -> Iterator[tuple[str, str]]:
     Harbour"."""
     for divider in _LABEL_START.finditer(title):
         before, after = title[: divider.start()], title[divider.end() :]
-        if _read_label(after)[0]:
+        if volume_numbers_and_name(after)[0]:
             yield after, before
-        if ":" in divider[0] and _read_label(before)[0]:
+        if ":" in divider[0] and volume_numbers_and_name(before)[0]:
             yield before, after
     for space in re.finditer(r"\s+", title):
         before, after = title[: space.start()], title[space.end() :]
@@ -323,14 +323,14 @@ def labels_number_two_volumes(one: str, other: str) -> bool:
     #3" name two series, and one book can be in both. So does a label that
     names a series inside another: "A Discworld Novel, Death Book 1".
     """
-    volumes, names = _read_label(one)
-    others, other_names = _read_label(other)
+    volumes, names = volume_numbers_and_name(one)
+    others, other_names = volume_numbers_and_name(other)
     return bool(volumes - others and others - volumes) and (
         not names or not other_names or names == other_names
     )
 
 
-def _read_label(label: str) -> tuple[frozenset[str], frozenset[str]]:
+def volume_numbers_and_name(label: str) -> tuple[frozenset[str], frozenset[str]]:
     """The volume numbers a label holds, "2" for "Book 2 of 5", and the words
     of the series it names, none for "Book 2"."""
     label = _comparable(label)
@@ -471,4 +471,5 @@ __all__ = [
     "leaves_only_the_series",
     "series_name_in_own_title",
     "tail_numbers_a_volume",
+    "volume_numbers_and_name",
 ]

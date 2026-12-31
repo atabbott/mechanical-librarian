@@ -108,14 +108,18 @@ class AgreedSeries:
 
 
 def agreed_series(
-    report: MetadataReport, level: LevelEvidence | None = None
+    report: MetadataReport,
+    level: LevelEvidence | None = None,
+    *,
+    main_title: bool = True,
 ) -> AgreedSeries | None:
     """The one series the report's evidence agrees on, or None.
 
     A source counts once however many of its records give the series. A record
     that contradicts the book, and that the book's own identifier did not find,
     is no witness; giving this very series and number, it refuses the fill
-    (ADR-0070, amendment 1).
+    (ADR-0070, amendment 1). Without ``main_title`` no record is proven only by
+    its main title and authors (#3075).
     """
     given: dict[str, list[tuple[str, TargetSeries, Record]]] = {}
     contradicted: list[tuple[TargetSeries, Record]] = []
@@ -153,7 +157,7 @@ def agreed_series(
             continue
         numbered = tuple(row for row in rows if row[1].sequence is not None)
         records = tuple(dict.fromkeys(record for *_, record in numbered))
-        if _refused(report, records, numbered[0][1], level):
+        if _refused(report, records, numbered[0][1], level, main_title):
             continue
         if len({witness for witness, *_ in numbered}) >= 2 and all(
             len(witnesses[key]) > len(others)
@@ -216,6 +220,7 @@ def _refused(
     records: tuple[Record, ...],
     series: TargetSeries,
     level: LevelEvidence | None,
+    main_title: bool,
 ) -> bool:
     return (
         _AUTHOR_UNIVERSE.search(series.name) is not None
@@ -225,7 +230,12 @@ def _refused(
             for text in _titles(candidate)
         )
         or proven_record_refusal(
-            report, records, "series", level=level, offered=(series,)
+            report,
+            records,
+            "series",
+            level=level,
+            offered=(series,),
+            main_title=main_title,
         )
         is not None
     )

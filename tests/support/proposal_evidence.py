@@ -417,13 +417,14 @@ def _target_work_candidate(
     )
 
 
-def _local_isbn(value, checksum):
+def _local_isbn(value, checksum, basis="opening_matter"):
     return LocalClaim.create(
         kind=ClaimKind.ISBN,
         observed=value,
         canonical=value,
         excerpt=value,
         applicability="ebook",
+        basis=basis,
         checksum=checksum,
         applicability_basis="ebook",
         scope=ClaimScope.EDITION,
@@ -806,8 +807,10 @@ def retained_decoration_report(
     supported: bool = True,
     state: TargetFieldState = TargetFieldState.MISSING,
     component_text: str | None = None,
+    author: str = "Ada Example",
 ) -> MetadataReport:
-    """One plain authority and one decorated representation with its component."""
+    """One plain authority and one decorated representation with its component,
+    which names `author`."""
     plain = "Plain Work"
     value = "A Second Look" if component == "subtitle" else "The Sequence"
     if component_text is not None:
@@ -866,7 +869,7 @@ def retained_decoration_report(
                 provider,
                 candidate,
                 ClaimKind.CREATOR,
-                "Ada Example",
+                author,
                 scope=ClaimScope.WORK,
                 role="author",
             ),

@@ -19,8 +19,9 @@ The proof is `record_proves_book`. The title and creator comparison it rests
 on is the one place a later comparison rule (#2250) changes. It also accepts
 an ebook record the book's own ISBN lookup returned when only labels on the
 book's title or the writing of an author's name part them
-(`decorated_isbn_proof`, #2900, #2998); a list of several series keeps
-the strict proof. A record kept through the owner's link proves the book as
+(`decorated_isbn_proof`, #2900, #2998), or when both have one main title and
+the same authors (`main_title_isbn_proof`, #3075); a list of several series
+keeps the strict proof. A record kept through the owner's link proves the book as
 any other does (ADR-0104, #2893). While that link stands the book is the one
 it names: titles are compared with the linked work's, and the file's own title,
 ISBN and ASIN, which may name another book, prove and excuse nothing.
@@ -31,16 +32,28 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable
+from dataclasses import replace
 from decimal import Decimal
+from functools import lru_cache
 from typing import Final, Literal
 
 from mechanical_librarian.domain.audio_inspection import AudioInspectionField
 from mechanical_librarian.domain.audiobook_corroboration import (
     provider_claim_edition_asins,
 )
-from mechanical_librarian.domain.dropped_volume import stated_number
+from mechanical_librarian.domain.dropped_volume import (
+    stated_number,
+    volume_numbers_and_name,
+)
 from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
 from mechanical_librarian.domain.field_outcomes import language_equivalence_class
+from mechanical_librarian.domain.main_title import (
+    main_titles_agree,
+    name_key,
+    read_title,
+    series_key,
+    titled_series_first,
+)
 from mechanical_librarian.domain.metadata_report import (
     ASSERTED_ASIN_BASES,
     AUDIOBOOK_MARKETPLACE_LANGUAGES,
@@ -66,6 +79,8 @@ from mechanical_librarian.domain.metadata_report import (
     echoed_target_values,
     field_evidence_providers,
     isbn_family,
+    names_no_value,
+    provider_candidate_has_work_identity_veto,
     provider_candidate_identity_title_claims,
     provider_candidate_work_identity_contradiction,
     report_work_identity_context,
@@ -75,7 +90,6 @@ from mechanical_librarian.domain.proposal_set import (
     names_another_book_than_the_link,
     owner_link_holds,
     provider_candidate_represents_target_series_work,
-    series_name_equivalence_key,
 )
 from mechanical_librarian.domain.work_identity import (
     WorkTitleTransformationFamily,
@@ -98,6 +112,7 @@ from mechanical_librarian.domain.work_identity_levels import (
 from mechanical_librarian.domain.written_form import (
     GENERIC_SUBTITLES,
     DecorationFamily,
+    names_may_be_one_person,
     names_one_person,
     people_written_alike,
     title_decorations,
@@ -183,6 +198,9 @@ _COLLECTION: Final = re.compile(
     r"|[0-9]{1,3}[\t\n\r\f\v ]*[-\u2013\u2014][\t\n\r\f\v ]*[0-9]{1,3}",
     re.IGNORECASE,
 )
+# Where an ISBN claim is the file's own statement about itself, not text a page
+# of the book prints (#3075).
+_METADATA_BASES: Final = frozenset({"package_metadata", "kindle_header"})
 # One book's position: one unsigned number, never a range or a list.
 _ONE_POSITION: Final = re.compile(r"^[0-9]{1,4}(?:\.[0-9]{1,2})?$")
 
@@ -230,6 +248,8 @@ def record_proves_book(
     level: LevelEvidence | None = None,
     *,
     strict: bool = False,
+    field: ProvenRecordField | None = None,
+    main_title: bool = True,
 ) -> bool:
     """Whether one record is proven to be this book.
 
@@ -238,9 +258,12 @@ def record_proves_book(
     wider Book matching level's projection, that level's admission. Unless
     ``strict``, an ebook record the book's own ISBN lookup returned also
     proves it when only labels part the titles and only their writing parts
-    the authors' names (`decorated_isbn_proof`, #2900, #2998). While an owner's link stands that gave no
-    work to compare with, only the linked record itself is known to be the
-    book, whatever the file's own identifiers name (#2893).
+    the authors' names (`decorated_isbn_proof`, #2900, #2998), or when both
+    have one main title (`main_title_isbn_proof`, #3075), which reads a series
+    more strictly where that is the `field` to fill and which ``main_title``
+    leaves out, for a field another proof already fills. While an owner's link
+    stands that gave no work to compare with, only the linked record itself is
+    known to be the book, whatever the file's own identifiers name (#2893).
     """
     if (
         _link_stands(report)
@@ -252,7 +275,36 @@ def record_proves_book(
         return True
     return candidate in provider.candidates and (
         provider_candidate_represents_target_series_work(report, provider, candidate)
-        or (not strict and decorated_isbn_proof(report, provider, candidate))
+        or (
+            not strict
+            and (
+                decorated_isbn_proof(report, provider, candidate)
+                or (
+                    main_title
+                    and main_title_isbn_proof(
+                        report, provider, candidate, for_series=field == "series"
+                    )
+                )
+            )
+        )
+    )
+
+
+def _own_isbn_lanes(
+    report: MetadataReport, provider: ProviderObservation, candidate: ProviderCandidate
+) -> tuple[ProviderLaneObservation, ...]:
+    """The book's own ISBN lookups that returned this record."""
+    return tuple(
+        lane
+        for lane in provider.lanes
+        if lane.kind is ProviderQueryKind.ISBN
+        and lane.status is ProviderStatus.CANDIDATES
+        and any(
+            member.edition_identity == candidate.identity
+            and member.work_identity == candidate.work_identity
+            for member in lane.candidates
+        )
+        and _own_isbn_lane(report, lane, candidate)
     )
 
 
@@ -279,18 +331,7 @@ def decorated_isbn_proof(
     """
     context = report_work_identity_context(report)
     claims = provider_candidate_identity_title_claims(candidate)
-    lanes = tuple(
-        lane
-        for lane in provider.lanes
-        if lane.kind is ProviderQueryKind.ISBN
-        and lane.status is ProviderStatus.CANDIDATES
-        and any(
-            member.edition_identity == candidate.identity
-            and member.work_identity == candidate.work_identity
-            for member in lane.candidates
-        )
-        and _own_isbn_lane(report, lane, candidate)
-    )
+    lanes = _own_isbn_lanes(report, provider, candidate)
     if (
         report.audio is not None
         or context is None
@@ -339,6 +380,301 @@ def decorated_isbn_proof(
     return _labels_leave_title(title, record_title, candidate)
 
 
+def main_title_isbn_proof(
+    report: MetadataReport,
+    provider: ProviderObservation,
+    candidate: ProviderCandidate,
+    *,
+    for_series: bool = False,
+) -> bool:
+    """Whether a record the book's own ISBN found has its main title and its
+    authors, however the text around the title is written (#3075).
+
+    Wider than `decorated_isbn_proof`: text either side carries is set aside
+    (`main_titles_agree`), a leading article and punctuation are not compared,
+    a credited translator is none of the comparison where the record is the
+    book's own language (`_translation_or_adaptation`). A record that names no
+    author, only some of the book's, more, or one by an initial proves the
+    book only beside another record of the same ISBN that proves it with the
+    authors named. Every other record the lookup returned must be of the same
+    work: this ISBN alone, the same main title, nobody else's name. No other
+    source's record of the ISBN may name another book (`_names_another_book`).
+
+    An ISBN printed on a page of the text may be a later book's, so there a
+    subtitle or other name only the record gives refuses; one the file's own
+    metadata or header states is the file's.
+    """
+    if not _own_isbn_main_title(report, provider, candidate, for_series=for_series):
+        return False
+    families = {
+        lane.matched_family for lane in _own_isbn_lanes(report, provider, candidate)
+    }
+    same_isbn = [
+        (source, other)
+        for source in field_evidence_providers(report)
+        for other in source.candidates
+        if other is not candidate
+        and any(
+            lane.matched_family in families
+            for lane in _own_isbn_lanes(report, source, other)
+        )
+    ]
+    return (
+        _authors_agree(report, candidate) is True
+        or any(
+            _authors_agree(report, other) is True
+            and (
+                provider_candidate_represents_target_series_work(report, source, other)
+                or decorated_isbn_proof(report, source, other)
+                or _own_isbn_main_title(report, source, other)
+            )
+            for source, other in same_isbn
+        )
+    ) and not any(
+        _names_another_book(report, other)
+        for source, other in same_isbn
+        if source is not provider
+    )
+
+
+def _own_isbn_main_title(
+    report: MetadataReport,
+    provider: ProviderObservation,
+    candidate: ProviderCandidate,
+    *,
+    for_series: bool = False,
+) -> bool:
+    """`main_title_isbn_proof` on this source's own lookups: the main title
+    agrees, nobody else is named, and every record returned is of one work."""
+    lanes = _own_isbn_lanes(report, provider, candidate)
+    if (
+        report.audio is not None
+        or candidate not in provider.candidates
+        or not (lanes or _linked_by_identifier(report, provider, candidate))
+        or not _main_title_agrees(
+            report,
+            candidate,
+            printed=bool(lanes)
+            and not any(_metadata_isbn(report, lane.matched_family) for lane in lanes),
+            for_series=for_series,
+        )
+    ):
+        return False
+    held = {
+        (value.identity, value.work_identity): value for value in provider.candidates
+    }
+    for lane in lanes:
+        for member in lane.candidates:
+            other = held.get((member.edition_identity, member.work_identity))
+            if other is None or (
+                other is not candidate
+                and not (
+                    "unresolved" in {other.work_identity, candidate.work_identity}
+                    or other.work_identity == candidate.work_identity
+                )
+                or not _own_isbn_lane(report, lane, other)
+                or not _main_title_agrees(
+                    report, other, printed=False, for_series=False
+                )
+                or _authors_agree(report, other) is False
+            ):
+                return False
+    return _authors_agree(report, candidate) is not False
+
+
+def _names_another_book(report: MetadataReport, other: ProviderCandidate) -> bool:
+    """Whether another source's record of the same ISBN is of another book: it
+    names somebody else, or its edition's title is not this one's.
+
+    It need not prove the book. A stated series in front of the title ("Slough
+    House: Real Tigers") says nothing against it, nor does a work titled
+    otherwise, as in its first language, beside an edition of this title, nor a
+    series in brackets that only the book's own title gives. A title that holds
+    this one with other words ("Real Tigers Omnibus") still does."""
+    context = report_work_identity_context(report)
+    if context is None:
+        return True
+    titles = frozenset(_record_texts(other, frozenset({ClaimKind.TITLE})))
+    own = {
+        claim.value
+        for claim in other.claims
+        if claim.kind is ClaimKind.TITLE
+        and claim.scope is ClaimScope.EDITION
+        and claim.value in titles
+    } or titles
+    series = frozenset(map(name_key, _stated_series(report)))
+    main = f" {' '.join(read_title(context[0]).main)} "
+    agree = {
+        title: _main_title_agrees(
+            report, other, printed=False, for_series=False, only=title
+        )
+        or titled_series_first(title, context[0], series)
+        or titled_series_first(context[0], title, series)
+        for title in titles
+    }
+    if any(
+        title in own or main in f" {' '.join(_words(title_key(title)))} "
+        for title, same in agree.items()
+        if not same
+    ):
+        return True
+    named = any(
+        claim.kind is ClaimKind.CREATOR
+        and claim.value is not None
+        and not names_no_value(claim.value)
+        for claim in other.claims
+    )
+    return named and _authors_agree(report, other) is False
+
+
+def _metadata_isbn(report: MetadataReport, family: str | None) -> bool:
+    """Whether the file's metadata or header states an ISBN of this family,
+    beyond any page of the text that prints one."""
+    return any(
+        claim.kind is ClaimKind.ISBN
+        and claim.basis in _METADATA_BASES
+        and claim.canonical is not None
+        and isbn_family(claim.canonical) == family
+        for claim in report.local_claims
+    )
+
+
+def _without_translators(candidate: ProviderCandidate) -> ProviderCandidate:
+    kept = tuple(
+        claim
+        for claim in candidate.claims
+        if not (
+            claim.kind is ClaimKind.CONTRIBUTOR and claim.role in _TRANSLATION_ROLES
+        )
+    )
+    return candidate if kept == candidate.claims else replace(candidate, claims=kept)
+
+
+def _main_title_agrees(
+    report: MetadataReport,
+    candidate: ProviderCandidate,
+    *,
+    printed: bool,
+    for_series: bool,
+    only: str | None = None,
+) -> bool:
+    """Whether a record is an edition of a book with this one's main title,
+    by every title it states: a source may give its work and its edition one
+    each. With `only`, by that title of a record that is not to prove the book,
+    and without the series names in brackets the book's own title gives."""
+    context = report_work_identity_context(report)
+    titles = (
+        frozenset(_record_texts(candidate, frozenset({ClaimKind.TITLE})))
+        if only is None
+        else {only}
+    )
+    if (
+        context is None
+        or not titles
+        or _translation_or_adaptation(candidate, item_languages(report))
+        or provider_candidate_has_work_identity_veto(_without_translators(candidate))
+    ):
+        return False
+    book = read_title(context[0], book_titles(report)[1:])
+    if only is not None:
+        book = replace(
+            book,
+            labels=tuple(
+                label
+                for label in book.labels
+                if not label.bracket or volume_numbers_and_name(label.text)[0]
+            ),
+        )
+    subtitles = _record_texts(candidate, frozenset({ClaimKind.SUBTITLE}))
+    records = [read_title(title, subtitles) for title in titles]
+    memberships = (
+        *_series_memberships(candidate),
+        *((name, None) for name in _series_names(candidate)),
+    )
+    series_names = _stated_series(report)
+    return all(
+        main_titles_agree(
+            book,
+            record,
+            memberships=memberships,
+            series_names=series_names,
+            book_subtitle_needed=printed,
+            for_series=for_series,
+        )
+        for record in records
+    ) and not any(
+        _states_another_position(label.text, candidate)
+        for title in (book, *records)
+        for label in title.labels
+    )
+
+
+def _stated_series(report: MetadataReport) -> tuple[str, ...]:
+    """Every series name a source or the library gives this book."""
+    return tuple(
+        dict.fromkeys(
+            (
+                *(
+                    member.name
+                    for field in report.target.fields
+                    if field.destination is TargetDestination.SERIES
+                    and type(field.value) is tuple
+                    for member in field.value
+                    if type(member) is TargetSeries
+                ),
+                *(
+                    name
+                    for provider in field_evidence_providers(report)
+                    for candidate in provider.candidates
+                    for name in _record_texts(candidate, frozenset({ClaimKind.SERIES}))
+                ),
+            )
+        )
+    )
+
+
+def _authors_agree(report: MetadataReport, candidate: ProviderCandidate) -> bool | None:
+    """Whether a record names the book's authors: True for the same people,
+    None where it names none, only some of them, others beside them or one by
+    an initial, and False where it names somebody else."""
+    context = report_work_identity_context(report)
+    if context is None:
+        return False
+    stated = tuple(
+        claim
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.CREATOR
+        and claim.scope is ClaimScope.WORK
+        and claim.role in {"author", None}
+        and claim.state is not FieldState.ABSENT
+    )
+    if any(
+        claim.state is not FieldState.VALID
+        or claim.value is None
+        or names_no_value(claim.value)
+        for claim in stated
+    ):
+        return False
+    names = tuple(claim.value for claim in stated if claim.value is not None)
+    return _same_people(names, context[1])
+
+
+@lru_cache(maxsize=256)
+def _same_people(names: tuple[str, ...], authors: tuple[str, ...]) -> bool | None:
+    """`_authors_agree` on the names alone."""
+    if (
+        names == authors
+        or creator_sequence_methods(names, authors)
+        or creators_agree(authors, names)
+        or people_written_alike(authors, names, names_one_person)
+    ):
+        return True
+    fewer, more = sorted((names, authors), key=len)
+    if all(any(names_may_be_one_person(one, other) for other in more) for one in fewer):
+        return None
+    return False
+
+
 def _labels_leave_title(
     title: str, record_title: str, candidate: ProviderCandidate
 ) -> bool:
@@ -368,7 +704,7 @@ def _labels_leave_title(
     # Beside a record titled as a series, a title with more than one label
     # keeps its colon text, which is the book's own title: "Tide Cycle: The
     # Salt Road (Tide Cycle Book 2)".
-    series = _series_key(record_title)
+    series = series_key(record_title)
     words = f" {' '.join(_words(title_key(title)))} "
     keep_text = (
         series in _record_series_keys(candidate)
@@ -390,13 +726,7 @@ def _labels_leave_title(
 
 def _record_series_keys(candidate: ProviderCandidate) -> frozenset[str]:
     names = (name for name, _ in _series_memberships(candidate))
-    return frozenset(map(_series_key, (*names, *_series_names(candidate))))
-
-
-def _series_key(name: str) -> str:
-    """A series name's words, without a leading "The" or a closing "Series" or
-    "Trilogy", as series values are compared."""
-    return " ".join(_words(title_key(series_name_equivalence_key(name))))
+    return frozenset(map(series_key, (*names, *_series_names(candidate))))
 
 
 def _without_one_label(
@@ -471,7 +801,7 @@ def _names_records_series(label: str, candidate: ProviderCandidate) -> bool:
     )
     return (
         stripped is not None
-        and _series_key(stripped[0]) in _record_series_keys(candidate)
+        and series_key(stripped[0]) in _record_series_keys(candidate)
         and not _states_another_position(label, candidate)
     )
 
@@ -482,7 +812,7 @@ def _states_another_position(label: str, candidate: ProviderCandidate) -> bool:
     Cycle No. 3" or "Tide Cycle 2 & 3" beside position 2."""
     text, agrees = title_key(label), []
     for name, sequence in _series_memberships(candidate):
-        words = _series_key(name).split()
+        words = series_key(name).split()
         if (
             sequence is None
             or not words
@@ -883,6 +1213,7 @@ def proven_record_refusal(
     level: LevelEvidence | None = None,
     offered: tuple[TargetSeries, ...] = (),
     every: bool = False,
+    main_title: bool = True,
 ) -> str | None:
     """Why the value these records state may not fill an empty field, or None.
 
@@ -936,7 +1267,9 @@ def proven_record_refusal(
             return "series_position_in_collection"
         if len(offered) == 1 and _author_grouping(report, held, offered[0].name):
             return "series_author_grouping"
-    proven = proof_records(report, held, level=level, every=every)
+    proven = proof_records(
+        report, held, level=level, every=every, field=field, main_title=main_title
+    )
     if not proven or (every and proven != held):
         return "target_work_applicability_unproved"
     return None
@@ -948,6 +1281,8 @@ def proof_records(
     *,
     level: LevelEvidence | None = None,
     every: bool = False,
+    field: ProvenRecordField | None = None,
+    main_title: bool = True,
 ) -> tuple[Record, ...]:
     """The records a fill cites: each proven to be this book (#1311).
 
@@ -958,7 +1293,13 @@ def proof_records(
         (provider, candidate)
         for provider, candidate in dict.fromkeys(records)
         if record_proves_book(
-            report, provider, candidate, None if every else level, strict=every
+            report,
+            provider,
+            candidate,
+            None if every else level,
+            strict=every,
+            field=field,
+            main_title=main_title,
         )
     )
 
@@ -1194,6 +1535,7 @@ __all__ = [
     "failed_lookup_kind",
     "first_refusal",
     "item_languages",
+    "main_title_isbn_proof",
     "names_collection",
     "own_identifier_lookup",
     "proof_records",
