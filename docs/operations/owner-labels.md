@@ -123,8 +123,10 @@ next work from the reserve. The sheet times each work while it is shown, so
 press Pause when you stop. If your computer sleeps with the sheet open, a gap
 of more than 5 minutes counts as 1 second. Your answers save in the browser as
 you go. Save labels downloads them as `library-correctness-labels.json`, and
-Load labels file reads that file back, in another browser for instance. 50
-works take about 1 to 2.5 hours. The first round measures it.
+Load labels file reads that file back, in another browser for instance. Press
+Save labels before you close the sheet, because a browser sometimes opens a
+page from a file without the answers it saved. 50 works take about 1 to 2.5
+hours. The first round measures it.
 
 To score the labels, give the same copy or a later one:
 
@@ -201,6 +203,7 @@ when every one belongs, Wrong when any does not. A missing genre is not
 wrong. Not sure brings in the next work from the reserve. Your answers save in
 the browser as you go. Save labels downloads them as
 `genre-list-check-labels.json`, and Load labels file reads that file back.
+Press it before you close the sheet, as for the library sheet above.
 An answer is kept with the genres it was given for. When the sheet opens or
 loads a file, it drops each answer whose genres the list now writes otherwise
 and says how many works to judge again.

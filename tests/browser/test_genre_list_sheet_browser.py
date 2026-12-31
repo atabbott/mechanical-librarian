@@ -1,4 +1,4 @@
-"""The genre list check's sheet in Chromium, opened from its file (#1347).
+"""The genre list check's sheet in Chromium (#1347).
 
 The owner judges a sheet, the list changes, and the sheet is made again with
 the same seed, so it has the same code and the same place in the browser.
@@ -18,7 +18,7 @@ from pathlib import Path
 
 import scripts.genre_list_sample as sample
 import scripts.genre_list_score as scorer
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import BrowserContext, expect, sync_playwright
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.genre_lists import GenreListChangeRequest
@@ -54,6 +54,24 @@ def _code(page: str) -> str:
     match = re.search(r'const CODE="([0-9a-f]{64})"', page)
     assert match is not None
     return match.group(1)
+
+
+def _at_one_address(context: BrowserContext, folder: Path) -> str:
+    """Gives the sheets in a folder a web address, and returns it.
+
+    Chromium sometimes gives a page opened from a file an empty store, whose
+    answers no other page reads, and neither a wait nor a reload prevents it
+    (#3041). A test that needs kept answers opens its sheets here instead.
+    """
+    address = "http://sheets.test/"
+    context.route(
+        f"{address}*",
+        lambda route: route.fulfill(
+            path=folder / route.request.url.removeprefix(address),
+            content_type="text/html; charset=utf-8",
+        ),
+    )
+    return address
 
 
 def test_answers_for_genres_the_list_now_writes_otherwise_are_dropped() -> None:
@@ -94,8 +112,9 @@ def test_answers_for_genres_the_list_now_writes_otherwise_are_dropped() -> None:
             browser = playwright.chromium.launch(headless=True)
             try:
                 context = browser.new_context(accept_downloads=True)
+                sheets = _at_one_address(context, root)
                 page = context.new_page()
-                page.goto(first.as_uri())
+                page.goto(sheets + first.name)
                 for _ in range(3):
                     page.get_by_label("Right", exact=True).check()
                     page.get_by_role("button", name="Next work").click()
@@ -104,7 +123,7 @@ def test_answers_for_genres_the_list_now_writes_otherwise_are_dropped() -> None:
                     page.get_by_role("button", name="Save labels").click()
                 started.value.save_as(old_labels)
 
-                page.goto(second.as_uri())
+                page.goto(sheets + second.name)
                 expect(page.locator("#saved")).to_have_text(_DROPPED)
                 expect(page.locator("#progress")).to_have_text(
                     "1 of 3 judged, 0 not sure."
