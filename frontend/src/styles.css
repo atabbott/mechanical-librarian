@@ -1118,6 +1118,24 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
 .automatic-resolution-row p { margin:3px 0 0; font-size:smaller; overflow-wrap:anywhere; }
 .automatic-resolution-row p:empty { margin:0; }
 .automatic-resolution-row [role='alert'] { color:var(--danger); font-weight:650; }
+
+/* One contextual field, with its work and the still-selected question behind it. */
+.contextual-editor-heading { display:flex; align-items:center; gap:.5rem; }
+.contextual-editor-heading h2 { flex:1; min-width:0; margin:0; }
+.contextual-editor .contextual-close { min-height:44px; padding:.4rem .5rem; border-color:transparent; background:transparent; color:var(--soft); }
+.contextual-editor .contextual-work { font-family:Georgia,serif; overflow-wrap:anywhere; color:var(--soft); }
+.contextual-editor .owner-entry { padding:0; border:0; background:transparent; }
+.contextual-editor p:empty { margin:0; }
+.contextual-editor .owner-draft { margin:0; }
+.contextual-editor .contextual-actions { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr)); gap:.5rem; align-items:center; }
+.contextual-actions button { min-height:44px; padding:.5rem .6rem; }
+.contextual-actions button:not(.contextual-primary) { border-color:transparent; background:transparent; text-decoration:underline; text-underline-offset:.15em; }
+.contextual-actions .contextual-primary { color:var(--surface); background:var(--accent-strong); border-color:var(--accent-strong); font-weight:650; }
+.contextual-actions .contextual-review { grid-column:1 / -1; }
+@media (max-width:390px) {
+  .contextual-actions .contextual-primary { grid-column:1 / -1; }
+}
+
 .choice-pin[aria-disabled='true'] { cursor:progress; color:color-mix(in srgb,var(--soft) 70%,var(--surface)); }
 .choice-pin.is-on[aria-disabled='true'] { color:color-mix(in srgb,var(--accent-strong) 70%,var(--surface)); }
 /* As on a card, the pin sits opposite Evidence, so it never narrows the value. */
@@ -2989,19 +3007,3 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .settings-source-recovery p { margin:.35rem 0; font-size:.82rem; line-height:1.5; }
 .settings-source-recovery a { display:inline-flex; min-height:44px; align-items:center; margin-right:1rem; }
 .settings-record[id] { scroll-margin-top:7rem; }
-/* One contextual field, with its work and the still-selected question behind it. */
-.contextual-editor-heading { display:flex; align-items:center; gap:.5rem; }
-.contextual-editor-heading h2 { flex:1; min-width:0; margin:0; }
-.contextual-editor .contextual-close { min-height:44px; padding:.4rem .5rem; border-color:transparent; background:transparent; color:var(--soft); }
-.contextual-editor .contextual-work { font-family:Georgia,serif; overflow-wrap:anywhere; color:var(--soft); }
-.contextual-editor .owner-entry { padding:0; border:0; background:transparent; }
-.contextual-editor p:empty { margin:0; }
-.contextual-editor .owner-draft { margin:0; }
-.contextual-editor .contextual-actions { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr)); gap:.5rem; align-items:center; }
-.contextual-actions button { min-height:44px; padding:.5rem .6rem; }
-.contextual-actions button:not(.contextual-primary) { border-color:transparent; background:transparent; text-decoration:underline; text-underline-offset:.15em; }
-.contextual-actions .contextual-primary { color:var(--surface); background:var(--accent-strong); border-color:var(--accent-strong); font-weight:650; }
-.contextual-actions .contextual-review { grid-column:1 / -1; }
-@media (max-width:390px) {
-  .contextual-actions .contextual-primary { grid-column:1 / -1; }
-}
