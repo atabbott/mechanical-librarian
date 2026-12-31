@@ -66,6 +66,10 @@ brackets are GitHub issues.
 - Adding back a library is no longer refused when you removed it before turning
   Automatic on. Its books are decided in Automatic once it is added, also when
   you add it at the moment you turn Automatic on (#2953, #3048).
+- Library policy shows its active Automatic field count, separate write status
+  and prepared automatic changes, with current and new values to inspect.
+  Returning from Preview now reviews existing work and permissions before
+  turning Automatic on (#3057).
 - Two books prepared at the same time that share cover pictures no longer ask
   the reviewer about those pictures twice. The second waits for the first
   answer and uses it, or asks by itself where the first request failed (#3016).

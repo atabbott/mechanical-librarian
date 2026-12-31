@@ -1048,8 +1048,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 expect(section_picker).to_be_hidden()
                 assert policy_chapters.locator("button b").all_inner_texts() == ["1"]
                 # The sticky finish tray sits under the chapter column only and
-                # never covers a sidebar safety control, with the safety group
-                # expanded.
+                # never covers a chapter control. Safety is above the notebook.
                 if not page.locator(".cm-policy-mode").evaluate("node => node.open"):
                     page.locator(".cm-policy-mode summary").click()
                 page.get_by_role("button", name="Enter Preview mode").wait_for()
@@ -1071,7 +1070,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     }"""
                 # At the top of the page the rail starts below the heading. It
                 # still takes the window's height rather than stopping where the
-                # tray would be once stuck, which hid its last safety controls.
+                # tray would be once stuck.
                 page.evaluate("scrollTo(0, 0)")
                 rail_room = page.locator(".cm-policy-sidebar").evaluate(
                     """node => [node.clientHeight, node.scrollHeight,

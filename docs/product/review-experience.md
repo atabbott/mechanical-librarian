@@ -590,6 +590,10 @@ Policy rules are in the [automation policy](automation-policy.md). Each field
 leads with its setting: Automatic, Ask me, Ignore or Not supported. Limits
 appear beside each option and in activation review.
 
+The [active policy summary](automation-policy.md#modes-and-suspensions) separates
+automatic changes from your choices and write permission. See changes shows
+current/new values; returning from Preview requires review.
+
 Use the section picker on a phone. Discard changes asks for confirmation.
 Returning to a draft requires a fresh preview before activation. If the active
 policy changed elsewhere, its settings replace edits to the same fields.
