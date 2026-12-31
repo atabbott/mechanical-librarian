@@ -176,7 +176,8 @@ export function FieldFilmstrip({
         ) : null}
       </nav>
       <p className="field-receipt" role="status">
-        {receipt ? (
+        {/* The open field already says its choice was recorded. */}
+        {receipt && receipt.field !== selectedDestination ? (
           <span key={receipt.key}>{destinationLabel(receipt.field)} recorded.</span>
         ) : null}
       </p>
