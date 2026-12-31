@@ -68,6 +68,19 @@ def test_the_reads_answer_the_library_list_by_token(tmp_path: Path) -> None:
             "GET", f"/api/v1/library/genres/unknown?library={LIBRARY}"
         )
         assert page["names"] == summary["unknown"]["names"]
+        _, _, _, resumed = live.call(
+            "GET",
+            f"/api/v1/library/genres/unknown?library={LIBRARY}"
+            f"&name={name_token(SENTINEL)}",
+        )
+        assert resumed["names"] == [unknown]
+        assert resumed["cursor"] is None and resumed["total"] == 1
+        _, _, _, gone = live.call(
+            "GET",
+            f"/api/v1/library/genres/unknown?library={LIBRARY}"
+            f"&name={name_token('Gone shelf')}",
+        )
+        assert gone["names"] == [] and gone["total"] == 0
         _, _, _, found = live.call(
             "GET", f"/api/v1/library/genres/search?library={LIBRARY}&q=sentinelshelf"
         )
@@ -99,6 +112,16 @@ def test_the_reads_answer_the_library_list_by_token(tmp_path: Path) -> None:
         (f"/api/v1/library/genres?library={LIBRARY}&extra=1", 422, "invalid"),
         ("/api/v1/library/genres?library=unconfigured", 404, "library_unknown"),
         (f"/api/v1/library/genres/unknown?library={LIBRARY}&cursor=x", 422, "invalid"),
+        (
+            f"/api/v1/library/genres/unknown?library={LIBRARY}&name=raw-name",
+            422,
+            "invalid",
+        ),
+        (
+            f"/api/v1/library/genres/unknown?library=unconfigured&name={name_token(SENTINEL)}",
+            404,
+            "library_unknown",
+        ),
         (
             f"/api/v1/library/genres/search?library={LIBRARY}&q=" + "x" * 513,
             422,

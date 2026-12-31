@@ -3,7 +3,16 @@
 // book. The dialog is a native modal (L3); Close, Escape and None of these
 // record nothing. The link view it opens on a linked work is in `BookLink.tsx`.
 import { Isolates } from '../components/Isolates'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
@@ -54,7 +63,7 @@ import {
   useRequiredQuery as useQuery,
 } from '../queryWork'
 import { requestKey } from '../reviewDecisionController'
-import { useReviewContext } from '../router'
+import { detailQuery, libraryRoute, useReviewContext } from '../router'
 import { LinkPill, LinkView } from './BookLink'
 import { CardLines, Preview } from './FindThisBookCard'
 
@@ -62,6 +71,110 @@ export interface FindWork {
   title: string
   authors: readonly string[]
   mediaKind: MediaKind
+}
+
+type DialogRequest = Omit<Parameters<typeof FindThisBookDialog>[0], 'close'>
+interface CurrentEntry {
+  address: WorkAddress
+  refresh: () => Promise<OwnerLinkView | undefined>
+  close: (said?: string) => void
+}
+const FindDialogContext = createContext<{
+  show: (request: DialogRequest) => void
+  register: (current: CurrentEntry) => () => void
+} | null>(null)
+
+/** The search belongs to a work, not to the replaceable case rendering its entry. */
+export function FindThisBookSession({ children }: { children: ReactNode }) {
+  const { http, queryClient } = useReviewContext()
+  const search = libraryRoute.useSearch()
+  const entry = useRef<CurrentEntry | null>(null)
+  const [active, setActive] = useState<{
+    request: DialogRequest
+    work: string | undefined
+    preview: string | undefined
+  } | null>(null)
+  // Observe the route's own read; opening or resuming never sends a search.
+  const selected = useQuery({ ...detailQuery(http, search.preview ?? ''), enabled: false })
+  const target = selected.data?.target
+  const needsCheck = active !== null && active.preview !== search.preview
+  const resumed = useQuery({
+    queryKey: ['owner-link-resume', active?.request.address, search.preview],
+    queryFn: (context) =>
+      http.getOwnerLinkView(
+        active?.request.address ?? { connection: '', library: '', item: '' },
+        context.signal,
+        queryWorkClass(context),
+      ),
+    enabled: needsCheck && selected.data?.current === true,
+    retry: false,
+  })
+  if (active) {
+    const address = active.request.address
+    if (
+      (!search.preview && !search.work) ||
+      (search.work !== undefined && search.work !== active.work) ||
+      (search.preview &&
+        target &&
+        (target.connection !== address.connection ||
+          target.library !== address.library ||
+          target.item !== address.item))
+    )
+      setActive(null)
+  }
+  const currentEntry = () => {
+    const current = entry.current
+    const address = active?.request.address
+    return address &&
+      current?.address.connection === address.connection &&
+      current.address.library === address.library &&
+      current.address.item === address.item
+      ? current
+      : null
+  }
+  return (
+    <FindDialogContext.Provider
+      value={{
+        show: (request) => setActive({ request, work: search.work, preview: search.preview }),
+        register: (current) => {
+          entry.current = current
+          return () => {
+            if (entry.current === current) entry.current = null
+          }
+        },
+      }}
+    >
+      {children}
+      {active ? (
+        <FindThisBookDialog
+          {...active.request}
+          view={needsCheck && resumed.data ? resumed.data : active.request.view}
+          checking={needsCheck && (!resumed.data || resumed.isFetching)}
+          checkFailed={needsCheck && resumed.isError}
+          retryCheck={() => void resumed.refetch()}
+          refresh={async () => {
+            const view = await (currentEntry()?.refresh ?? active.request.refresh)()
+            if (view) {
+              setActive((current) =>
+                current === active
+                  ? { ...current, request: { ...current.request, view } }
+                  : current,
+              )
+              queryClient.setQueryData(
+                ['owner-link-resume', active.request.address, search.preview],
+                view,
+              )
+            }
+            return view
+          }}
+          close={(said) => {
+            currentEntry()?.close(said)
+            setActive(null)
+          }}
+        />
+      ) : null}
+    </FindDialogContext.Provider>
+  )
 }
 
 /**
@@ -104,12 +217,13 @@ export function FindThisBookEntry({
   wrap?: (entry: ReactNode) => ReactNode
 }) {
   const { http, queryClient } = useReviewContext()
+  const session = useContext(FindDialogContext)
+  const showDialog = session?.show
   // Only the three parts that address the link travel, whatever else the target names.
-  const address = target && {
-    connection: target.connection,
-    library: target.library,
-    item: target.item,
-  }
+  const address = useMemo(
+    () => target && { connection: target.connection, library: target.library, item: target.item },
+    [target],
+  )
   const [open, setOpen] = useState<'link' | 'form' | null>(null)
   const [said, setSaid] = useState('')
   // A failure to open, shown beside the entry until the owner moves on.
@@ -235,25 +349,51 @@ export function FindThisBookEntry({
         {failure}
       </>
     )
+  const refetch = view.refetch
+  const refresh = useCallback(async () => {
+    const [read] = await Promise.all([
+      refetch(),
+      invalidateForegroundQueries(queryClient, { queryKey: ['review-case'] }),
+    ])
+    if (read.data) setWritten({ row: rowKey, view: read.data })
+    return read.data
+  }, [refetch, queryClient, rowKey])
+  useLayoutEffect(() => {
+    if (!session || !address) return
+    const current = { address, close, refresh }
+    return session.register(current)
+  })
+  useEffect(() => {
+    if (!showDialog || !open || !data || !address) return
+    let cancelled = false
+    queueMicrotask(() => {
+      if (cancelled) return
+      showDialog({
+        address,
+        work,
+        view: data,
+        preparation: row?.preparation ?? null,
+        start: open,
+        refresh,
+      })
+      setOpen(null)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [showDialog, open, data, address, work, row, refresh])
   return (
     <>
       {wrap ? wrap(entryParts) : entryParts}
       {status}
-      {open && data && address ? (
+      {!showDialog && open && data && address ? (
         <FindThisBookDialog
           address={address}
           work={work}
           view={data}
           preparation={row?.preparation ?? null}
           start={open}
-          refresh={async () => {
-            // The open work's case says whether its options still stand (#2219).
-            const [read] = await Promise.all([
-              view.refetch(),
-              invalidateForegroundQueries(queryClient, { queryKey: ['review-case'] }),
-            ])
-            if (read.data) setWritten({ row: rowKey, view: read.data })
-          }}
+          refresh={refresh}
           close={close}
         />
       ) : null}
@@ -292,6 +432,9 @@ function FindThisBookDialog({
   start,
   refresh,
   close,
+  checking = false,
+  checkFailed = false,
+  retryCheck,
 }: {
   address: WorkAddress
   work: FindWork
@@ -299,8 +442,11 @@ function FindThisBookDialog({
   /** The Library row's Could not finish, which gives a link no preparation read its next step. */
   preparation: LibraryWorkView['preparation']
   start: 'link' | 'form'
-  refresh: () => Promise<void>
+  refresh: () => Promise<OwnerLinkView | undefined>
   close: (said?: string) => void
+  checking?: boolean
+  checkFailed?: boolean
+  retryCheck?: () => void
 }) {
   const { http } = useReviewContext()
   const givenUp = useBookMatchingRetry(http)
@@ -321,6 +467,20 @@ function FindThisBookDialog({
   const [searched, setSearched] = useState(false)
   const [busy, setBusy] = useState<'search' | 'choose' | 'withdraw' | null>(null)
   const [refusal, setRefusal] = useState<Refusal | null>(null)
+  const identifiers = JSON.stringify([view.prefill.isbn, view.prefill.asin])
+  const [seenIdentifiers, setSeenIdentifiers] = useState(view.prefill)
+  const latestIdentifiers = useRef(identifiers)
+  useLayoutEffect(() => {
+    latestIdentifiers.current = identifiers
+  }, [identifiers])
+  if (seenIdentifiers.isbn !== view.prefill.isbn || seenIdentifiers.asin !== view.prefill.asin) {
+    setSeenIdentifiers(view.prefill)
+    setStep({ at: 'form' })
+    setRefusal({
+      at: 'search',
+      text: `The ${seenIdentifiers.isbn !== view.prefill.isbn ? 'ISBN' : 'ASIN'} in your library changed during the search. Search again.`,
+    })
+  }
   const attempt = useRef<Attempt | null>(null)
   useEffect(() => {
     const element = dialog.current
@@ -364,6 +524,7 @@ function FindThisBookDialog({
     return attempt.current.key
   }
   const search = async () => {
+    if (checking || checkFailed) return
     const authors = draft.authors.map(ownerText).filter(Boolean)
     const local: Refusal | null =
       draft.lane === 'title_authors'
@@ -397,6 +558,7 @@ function FindThisBookDialog({
             : { asin: draft.asin.trim().toUpperCase() }),
         ...(draft.provider === 'audible_catalog' ? { marketplace: draft.marketplace } : {}),
       })
+      if (latestIdentifiers.current !== identifiers) return
       setSearched(true)
       setStep({ at: 'results', search: answer })
     } catch (error) {
@@ -406,6 +568,7 @@ function FindThisBookDialog({
     }
   }
   const choose = async (search: OwnerSearchView, card: OwnerSearchCard, scope: OwnerLinkScope) => {
+    if (checking || checkFailed) return
     setBusy('choose')
     setRefusal(null)
     try {
@@ -427,6 +590,7 @@ function FindThisBookDialog({
     }
   }
   const withdraw = async () => {
+    if (checking || checkFailed) return
     const link = view.link
     if (!link) return
     setBusy('withdraw')
@@ -480,8 +644,19 @@ function FindThisBookDialog({
         </Button>
       </header>
       <div className="find-book-body" ref={body}>
+        {checkFailed ? (
+          <p role="alert">
+            The book link could not be checked.{' '}
+            <button type="button" onClick={retryCheck}>
+              Try again
+            </button>
+          </p>
+        ) : checking ? (
+          <p role="status">Checking this work…</p>
+        ) : null}
         {step.at === 'link' && view.link ? (
           <LinkView
+            key={view.link.link_row_id}
             link={view.link}
             medium={medium}
             canChange={view.offered}
@@ -492,7 +667,7 @@ function FindThisBookDialog({
               setStep({ at: 'form' })
             }}
             onWithdraw={() => void withdraw()}
-            withdrawing={busy === 'withdraw'}
+            withdrawing={busy === 'withdraw' || checking || checkFailed}
             refusal={said('withdraw')}
           />
         ) : step.at === 'confirm' ? (
@@ -500,7 +675,7 @@ function FindThisBookDialog({
             search={step.search}
             card={step.card}
             medium={medium}
-            busy={busy === 'choose'}
+            busy={busy === 'choose' || checking || checkFailed}
             refusal={said('choose')}
             choose={(scope) => void choose(step.search, step.card, scope)}
             back={() => {
@@ -520,6 +695,7 @@ function FindThisBookDialog({
               source={source}
               searched={searched}
               busy={busy === 'search'}
+              blocked={checking || checkFailed}
               said={said}
               submit={() => void search()}
             />
@@ -549,6 +725,7 @@ function SearchForm({
   source,
   searched,
   busy,
+  blocked,
   said,
   submit,
 }: {
@@ -558,6 +735,7 @@ function SearchForm({
   source: OwnerLinkView['sources'][number] | undefined
   searched: boolean
   busy: boolean
+  blocked: boolean
   said: (at: Refusal['at']) => string | null
   submit: () => void
 }) {
@@ -579,7 +757,7 @@ function SearchForm({
       noValidate
       onSubmit={(event) => {
         event.preventDefault()
-        if (!busy) submit()
+        if (!busy && !blocked) submit()
       }}
     >
       <div className="find-book-pickers">
@@ -724,7 +902,7 @@ function SearchForm({
         </p>
       )}
       <div className="find-book-actions">
-        <Button variant="primary" type="submit" aria-disabled={busy || undefined}>
+        <Button variant="primary" type="submit" aria-disabled={busy || blocked || undefined}>
           {busy ? `Searching ${sourceName(draft.provider)}…` : 'Search'}
         </Button>
       </div>

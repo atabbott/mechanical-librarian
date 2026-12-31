@@ -39,6 +39,12 @@ values, and you can change them. Until a first search has been answered, a line
 above Search says what is sent, for example "Search sends the ISBN to Open
 Library."
 
+An open search keeps your typed query and results while preparation replaces
+this work's review. An ISBN or ASIN that changes during replacement clears
+the results and asks you to search again, keeping what you typed. Linking still checks the current work and link; an expired
+search or changed identity asks you to search again. Refreshing the browser
+itself does not restore a search.
+
 Each search sends what you typed to that one source, in the request it already
 uses for preparation, with the same key or contact email:
 

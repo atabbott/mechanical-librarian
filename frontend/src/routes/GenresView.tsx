@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
 import { useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyboardEvent, ReactNode, RefObject } from 'react'
 
@@ -17,7 +17,6 @@ import {
   focusSoon,
   fold,
   genreNames,
-  isGenreName,
   liveGenres,
   names,
   number,
@@ -29,10 +28,16 @@ import {
 } from '../genreList'
 import type { OpenName } from '../genreList'
 import { isolated } from '../labels'
-import { queryWorkClass, useRetainedQuery } from '../queryWork'
+import { queryWorkClass, useRetainedQuery, useRequiredQuery } from '../queryWork'
 import { libraryRoute, usePreparation, useReviewContext } from '../router'
 import { ChangeFailure } from './GenresChangeFailure'
 import { NameDetail } from './GenresNameDetail'
+
+declare module '@tanstack/history' {
+  interface HistoryState {
+    genreFilter?: { library: string; q: string }
+  }
+}
 
 // Library's Genres view (#1347, ADR-0118): one library's genre list, with the
 // names its works hold or its sources send that the list does not know first,
@@ -681,10 +686,51 @@ function GenresPage() {
   const [moreFailed, setMoreFailed] = useState(false)
   const retryRef = useRef<HTMLButtonElement>(null)
 
-  const [q, setQ] = useState('')
+  // Keep typed names in this tab's history entry, never in the URL.
+  const filter = useRouterState({ select: (state) => state.location.state.genreFilter })
+  const q = filter?.library === library ? filter.q : ''
+  const setQ = (q: string) => {
+    void navigate({
+      search: (current) => current,
+      state: (current) => ({ ...current, genreFilter: { library, q } }),
+      replace: true,
+      resetScroll: false,
+    })
+  }
   const searchInput = useRef<HTMLInputElement>(null)
   const found = useTypedSearch(library, q)
   const needle = q.trim()
+
+  // Resolve a bookmarked unknown directly; never walk every intervening page.
+  const missingToken =
+    open?.kind === 'name' &&
+    list &&
+    !list.names.some((name) => name.token === open.token) &&
+    !unknown.some((name) => name.token === open.token)
+      ? open.token
+      : undefined
+  const resumed = useRequiredQuery({
+    queryKey: ['genres', 'unknown-name', library, list?.revision, missingToken],
+    queryFn: (context) =>
+      http.getGenreUnknown(
+        { library, name: missingToken ?? '' },
+        context.signal,
+        queryWorkClass(context),
+      ),
+    enabled: Boolean(library && missingToken && !switchingLibrary),
+    retry: false,
+  })
+
+  const refreshList = read.refetch
+  useEffect(() => {
+    if (
+      resumed.data &&
+      list &&
+      resumed.data.library === library &&
+      resumed.data.revision !== list.revision
+    )
+      void refreshList()
+  }, [resumed.data, list, library, refreshList])
 
   // Opening a row moves focus to the detail's heading; leaving it, by All
   // genres or Back, returns focus to its row, or to the list's heading.
@@ -716,12 +762,10 @@ function GenresPage() {
         ...(list && list.libraries.length > 1 && library ? { library } : {}),
         ...(next ? { open: openValue(next) } : {}),
       },
+      state: (current) => ({ ...current, genreFilter: { library, q } }),
       replace,
       resetScroll: false,
     })
-  // The name last opened from a search, which stays open once the search
-  // no longer lists it.
-  const [opener, setOpener] = useState<{ at: string; token: string; name: string }>()
 
   if (noLibraryConnected || list?.library === null)
     return (
@@ -766,22 +810,21 @@ function GenresPage() {
 
   const knownName = (token: string): OpenName | undefined => {
     const listed = list.names.find((name) => name.token === token)
-    const pending = unknown.find((name) => name.token === token)
+    const pending =
+      unknown.find((name) => name.token === token) ??
+      (resumed.data?.library === library && resumed.data.revision === list.revision
+        ? resumed.data.names.find((name) => name.token === token)
+        : undefined)
     if (listed)
       return { ...listed, ...(pending ? { held: pending.held, offered: pending.offered } : {}) }
     if (pending) return { ...pending, meaning: { kind: 'unknown' }, starter: null, mine: false }
-    const searched = found.read.data?.names.find((name) => name.token === token)
+    if (missingToken === token) return undefined
+    const searched = found.answer?.names.find((name) => name.token === token)
     if (searched) return { ...searched, starter: null }
-    // The list names every name it knows, so one it does not name is unknown.
-    return opener?.at === library && opener.token === token && !isGenreName(list, opener.name)
-      ? { token, name: opener.name, meaning: { kind: 'unknown' }, starter: null, mine: false }
-      : undefined
+    return undefined
   }
   const choose = (next: Open) => {
     if (switchingLibrary) return
-    const name = next.kind === 'name' ? knownName(next.token)?.name : undefined
-    if (next.kind === 'name' && name !== undefined)
-      setOpener({ at: library, token: next.token, name })
     void go(next, !isPhone())
   }
   const openName = open?.kind === 'name' ? knownName(open.token) : undefined
@@ -892,7 +935,9 @@ function GenresPage() {
   return (
     <div className="library-page variant-m-workspace names-page genres-page">
       {heading}
-      <div className={`library-workspace names-compare${detail ? ' has-selection' : ''}`}>
+      <div
+        className={`library-workspace names-compare${detail || missingToken ? ' has-selection' : ''}`}
+      >
         <section
           className="library-works names-side"
           aria-labelledby={`${id}-title`}
@@ -1109,6 +1154,26 @@ function GenresPage() {
                 />
               )}
             </section>
+          ) : missingToken ? (
+            <div className="names-detail genres-detail">
+              <button type="button" className="names-back" onClick={() => void go(undefined)}>
+                {copy.back}
+              </button>
+              {resumed.isError ? (
+                <div role="alert">
+                  <p>{copy.failed}</p>
+                  <button type="button" onClick={() => void resumed.refetch()}>
+                    {copy.retry}
+                  </button>
+                </div>
+              ) : (
+                <p role="status">
+                  {resumed.isPending
+                    ? copy.loading
+                    : 'This name is no longer in this library’s unknown names.'}
+                </p>
+              )}
+            </div>
           ) : phone ? null : (
             <p className="names-choose">{copy.choose}</p>
           )}

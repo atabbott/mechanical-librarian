@@ -2057,11 +2057,12 @@ class ReviewApplication:
         library: str,
         cursor: str | None,
         *,
+        name: str | None = None,
         check_active: Callable[[], None] | None = None,
     ) -> dict[str, object]:
         genres = self._require_genre_lists()
         return self._browse_serialized(
-            lambda: genres.unknown(self._library_labels(), library, cursor),
+            lambda: genres.unknown(self._library_labels(), library, cursor, name),
             check_active,
         )
 
