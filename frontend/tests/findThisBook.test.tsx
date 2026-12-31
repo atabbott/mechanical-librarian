@@ -706,7 +706,7 @@ describe('the dialog', () => {
     ).toBeVisible()
     expect(
       within(dialog).getByText(
-        'This book uses the record’s title, series, genres, description, tags, and cover.',
+        'This book uses the record’s title, authors, series, genres, description, tags, and cover.',
       ),
     ).toBeVisible()
     expect(within(dialog).queryByText(/^This edition also uses/u)).toBeNull()
@@ -1183,7 +1183,7 @@ describe('what each scope uses', () => {
       'This book uses the record’s title, series, and description.',
     ])
     expect(scopeLines(card(), 'hardcover', 'ebook')).toEqual([
-      'This book uses the record’s title, series, genres, description, tags, and cover.',
+      'This book uses the record’s title, authors, series, genres, description, tags, and cover.',
       'This edition also uses its language.',
     ])
   })
