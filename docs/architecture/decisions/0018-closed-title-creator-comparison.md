@@ -420,7 +420,7 @@ No other step of the relation changes.
 
 ## When a word marks a variant (#3004)
 
-- Status: proposed
+- Status: accepted (2026-12-31, by the owner)
 
 "Variant, translation, adaptation, and abridgement markers" above are the words
 `abridged`, `abridgement`, `abridgment`, `adapted`, `adaptation`, `translated`,

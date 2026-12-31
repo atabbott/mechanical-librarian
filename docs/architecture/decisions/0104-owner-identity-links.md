@@ -393,7 +393,7 @@ change. The versions are `fixed-conservative-v69`,
 
 ## Amendment: a record of another book decides nothing (#2936)
 
-- Status: proposed
+- Status: accepted (2026-12-31, by the owner)
 
 While a link stands, a record names another book when its title or authors
 contradict the linked record's. Another volume of the same series is another
