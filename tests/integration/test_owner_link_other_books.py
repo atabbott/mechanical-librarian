@@ -385,3 +385,20 @@ def test_another_books_recording_decides_nothing_for_a_linked_audiobook(
         for destination, result in results.items()
         if result.outcome.value == "propose_change"
     }
+
+
+@pytest.mark.parametrize(
+    ("linked", "found"),
+    [
+        (f"[Harbour Saga 02] {LINKED_TITLE}", f"[Harbour Saga 02] {LINKED_TITLE}"),
+        (f"{LINKED_TITLE} (Harbour Saga, #2)", f"(Book 3) {LINKED_TITLE}"),
+    ],
+)
+def test_a_title_that_opens_with_its_label_is_still_proposed(
+    tmp_path: Path, linked: str, found: str
+) -> None:
+    """Taking the label off such a title leaves no title to compare."""
+    report = ebook_finding(
+        tmp_path, (found, (LINKED_AUTHOR,)), linked_authors=None, linked_title=linked
+    )
+    assert evaluate_report(report).results

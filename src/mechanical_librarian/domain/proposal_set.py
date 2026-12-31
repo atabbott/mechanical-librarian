@@ -7698,11 +7698,22 @@ def _titles_read_alike(left: str, right: str, series: tuple[str, ...]) -> bool:
 def _titles_number_two_volumes(left: str, right: str) -> bool:
     """Whether two titles are one name beside different numbers in one series:
     "The Glass Harbour (Harbour Saga, #2)" and "The Glass Harbour: Book 3"."""
+
+    def labels(title: str) -> dict[tuple[str, str], None]:
+        read = {}
+        for label, rest in volume_labels(title):
+            try:
+                read[title_article_key(rest), label] = None
+            except ReportValueError:
+                # "[Harbour Saga 02] The Glass Harbour" leaves no title.
+                continue
+        return read
+
+    others = labels(right)
     return any(
-        title_article_key(one) == title_article_key(other)
-        and labels_number_two_volumes(label, other_label)
-        for label, one in volume_labels(left)
-        for other_label, other in volume_labels(right)
+        one == other and labels_number_two_volumes(label, other_label)
+        for one, label in labels(left)
+        for other, other_label in others
     )
 
 
