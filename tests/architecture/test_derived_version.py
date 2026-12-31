@@ -320,7 +320,8 @@ PINNED: dict[int, tuple[str, int]] = {
     91: ("1abfe0ace9e12a14fbbea06055ed4ef1f8c115879d3afa46f409374712df5be3", 3059),
     # A manual revision: an ebook's own ISBN record proves it by its main title
     # and authors, whatever text stands around the title (#3075).
-    92: ("1abfe0ace9e12a14fbbea06055ed4ef1f8c115879d3afa46f409374712df5be3", 3075),
+    # Policy v73 settles titles that differ only in added text (#3076).
+    92: ("0e9e87c54648fd3a6354a0361869265d63e67c48a64524a70298452d885dae59", 3075),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

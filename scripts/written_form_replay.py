@@ -372,8 +372,8 @@ def before_2250(*, titles: bool = True, cover: bool = True) -> Iterator[None]:
     the written-form title and author elections, which return what they
     were given; ``cover`` makes the cover title check compare as before
     #2250, with ``values_match``. A title with nothing else to choose, which
-    #2999 keeps, asks again too. Everything is restored before the pass
-    returns, even on failure.
+    #2999 keeps, asks again too, as does one that #3076 decides. Everything
+    is restored before the pass returns, even on failure.
     """
     with (
         _patched(
@@ -385,6 +385,11 @@ def before_2250(*, titles: bool = True, cover: bool = True) -> Iterator[None]:
             proposal_set,
             "_written_form_title_election",
             _unchanged_title if titles else proposal_set._written_form_title_election,
+        ),
+        _patched(
+            proposal_set,
+            "_added_text_title_election",
+            _unchanged_title if titles else proposal_set._added_text_title_election,
         ),
         _patched(
             proposal_set,

@@ -104,6 +104,29 @@ _KIND_OF_BOOK: Final = re.compile(
     r"|romance|memoir|adventure|fantasy)",
     re.IGNORECASE,
 )
+# The words of such text that name no series and no story: "A Gripping
+# Historical Thriller". Any other word may ("A Tide Cycle Novel").
+_KIND_OF_BOOK_NAMED: Final = re.compile(
+    r"(?:an?|the) (?P<name>(?:[\w'\u2019\-]+ )*)"
+    r"(?:novel|novella|thriller|mystery|romance|memoir|adventure|fantasy)",
+    re.IGNORECASE,
+)
+_SALES_WORDS: Final = frozenset(
+    "absolutely acclaimed addictive award best bestselling biographical chilling"
+    " compelling contemporary cosy cozy crime critically dark debut detective epic"
+    " fantasy fast gothic gripping heartwarming historical international literary"
+    " magical military murder mystery new nail biting number one paced page"
+    " paranormal powerful prize psychological romance romantic selling sensational"
+    " spy stunning sunday supernatural suspense thrilling times totally turning"
+    " unputdownable urban winning york young adult".split()
+)
+# Beside the editions `edition_named` knows: another printing, another language's
+# word for an edition, and a stage version.
+_ANOTHER_FORM: Final = re.compile(
+    r"\b(?:large(?:r)? (?:print|type)|annotated|edici[o\u00f3]n|edi[c\u00e7][a\u00e3]o"
+    r"|edizione|[e\u00e9]dition|ausgabe|editie|bilingual|the (?:stage )?play)\b",
+    re.IGNORECASE,
+)
 # An ISBN, a year or a file's own tag, which name no book and no series.
 _BARE_TAG: Final = re.compile(
     r"(?:e?isbn(?:-?1[03])?[: ]*)?[0-9][0-9 \-]{8,16}[0-9x]|(?:1[5-9]|20)[0-9]{2}"
@@ -132,6 +155,19 @@ _SECOND_BOOK: Final = re.compile(
 )
 _SECOND_SERIES_BOOK: Final = re.compile(
     rf"(?:the )?{_ORDINAL} (?P<series>(?:[\w'\u2019\-]+ ){{1,4}}){_KIND_OF_VOLUME}",
+    re.IGNORECASE,
+)
+# Sales text that also places the book: "Book 2 in the Bestselling Tide Cycle
+# Series". "The #1 Bestseller" and "Now a Netflix Series" place nothing.
+_RANK_OR_SCREEN: Final = re.compile(
+    r"\b(?:tv|television|netflix|hulu|max|bbc|video|original|drama|limited|hit)"
+    r"\W+series\b|(?:#|\b(?:no\b\.?|number))\s*(?:1|one)\b(?=.*\bbest)",
+    re.IGNORECASE,
+)
+_PLACED_IN_A_SERIES: Final = re.compile(
+    rf"\b{_VOLUME_WORD}\s*#?\s*{_ONE_NUMBER}\b|\bpart\s+{_ONE_NUMBER}\b"
+    r"|#[0-9]|\b(?:series|sagas?|cycle|chronicles?|sequence|novels|mysteries|last|final|finale"
+    rf"|conclusion|{_ORDINAL})\b",
     re.IGNORECASE,
 )
 # Words that make a longer subtitle a later book's: "The Lost Year Returns",
@@ -169,6 +205,8 @@ class TitleReading:
     article: str | None
     labels: tuple[Label, ...]
     whole: str
+    # Whether an ISBN or a source's tag was taken off its end.
+    tagged: bool
 
 
 @lru_cache(maxsize=1024)
@@ -233,13 +271,13 @@ def read_title(title: str, subtitles: tuple[str, ...] = ()) -> TitleReading:
     subtitle held in its own field.
     """
     whole = without_spelling_marks(title)
-    text, labels = whole, []
+    text, labels, tagged = whole, [], False
     for match in direct_work_title_election_matches(text, ()):
         if match.family in {
             WorkTitleTransformationFamily.EXPLICIT_IDENTIFIER,
             WorkTitleTransformationFamily.BRACKET_SOURCE_TAG,
         }:
-            text = match.clean_title
+            text, tagged = match.clean_title, True
             break
     prefix = election_series_prefix(text)
     if prefix is not None:
@@ -260,7 +298,7 @@ def read_title(title: str, subtitles: tuple[str, ...] = ()) -> TitleReading:
     words = _key(head).split()
     article = words[0] if words[1:] and words[0] in _ARTICLES else None
     return TitleReading(
-        tuple(words[1:] if article else words), article, tuple(labels), whole
+        tuple(words[1:] if article else words), article, tuple(labels), whole, tagged
     )
 
 
@@ -338,6 +376,83 @@ def main_titles_agree(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class AddedText:
+    """What one title says beside another title of the same book (#3076)."""
+
+    # Each series named, with the volume numbers given beside it.
+    series: tuple[tuple[str, frozenset[str]], ...]
+    # Text that names nothing else: neither a series, a kind of book, sales
+    # text nor an ISBN. It may be a subtitle, and the title less it another
+    # book's.
+    own_words: tuple[str, ...]
+
+
+def added_text(
+    longer: str, shorter: str, series_names: tuple[str, ...]
+) -> AddedText | None:
+    """What `longer` adds to `shorter`, or None where that is not all that
+    parts them: another name or article, a word `shorter` has and `longer`
+    lacks, an ISBN, an edition, or text that names another book
+    (`main_titles_agree`).
+    """
+    more, less = read_title(longer), read_title(shorter)
+    added = _only_on(more, less)
+    if (
+        more.article != less.article
+        or _only_on(less, more)
+        or (less.tagged and not more.tagged)
+        or any(
+            edition_named(label.text) or _ANOTHER_FORM.search(label.text)
+            for label in added
+        )
+        or not main_titles_agree(
+            more,
+            less,
+            memberships=(),
+            series_names=series_names,
+            book_subtitle_needed=False,
+            for_series=False,
+        )
+    ):
+        return None
+    known = frozenset(map(name_key, series_names))
+    series: list[tuple[str, frozenset[str]]] = []
+    own_words: list[str] = []
+    for label in added:
+        if _says_no_name(label.text.strip()):
+            named, story = _named_in_passing(label.text, known)
+            series.extend((name, frozenset()) for name in named)
+            own_words.extend([label.text] if story else ())
+            continue
+        names = _names_a_series(label, known)
+        if names and (names <= known or _numbered_series(label.text) is not None):
+            numbers = volume_numbers_and_name(label.text)[0]
+            series.extend((name, numbers) for name in names)
+        else:
+            own_words.append(label.text)
+    return AddedText(tuple(series), tuple(own_words))
+
+
+def _named_in_passing(text: str, known: frozenset[str]) -> tuple[frozenset[str], bool]:
+    """The known series that sales text or a kind of book names ("A Tide Cycle
+    Novel"), and whether it holds other words that may be a series or a story
+    ("The Last Adventure")."""
+    words = f" {_key(text)} "
+    named = frozenset(name for name in known if name and f" {name} " in words)
+    kind = _KIND_OF_BOOK_NAMED.fullmatch(text.strip())
+    if kind is None:
+        sold = _RANK_OR_SCREEN.sub("", text) if marketing_copy(text) else ""
+        return named, (
+            _PLACED_IN_A_SERIES.search(sold) is not None
+            or _numbered_series(sold.strip()) is not None
+        )
+    rest = f" {_key(kind['name'])} "
+    for name in named:
+        rest = rest.replace(f" {name} ", " ")
+    return named, not _SALES_WORDS.issuperset(rest.split())
+
+
 def _only_on(one: TitleReading, other: TitleReading) -> tuple[Label, ...]:
     """The labels the other title does not also give."""
     given = {label.key for label in other.labels}
@@ -411,13 +526,21 @@ def _names_a_series(label: Label, known: frozenset[str]) -> frozenset[str]:
     text = label.text.strip()
     if _says_no_name(text):
         return frozenset()
-    found = _SERIES_THEN_NUMBER.fullmatch(text) or _NUMBER_THEN_SERIES.fullmatch(text)
+    found = _numbered_series(text)
     if found is not None:
-        key = name_key(found["series"])
-        if key and (found["marker"] or label.bracket or key in known):
+        key, marked = found
+        if key and (marked or label.bracket or key in known):
             return frozenset({key})
     key = name_key(text)
     return frozenset({key}) if label.bracket or key in known else frozenset()
+
+
+def _numbered_series(text: str) -> tuple[str, bool] | None:
+    """The series a label numbers, and whether a word or "#" says so."""
+    found = _SERIES_THEN_NUMBER.fullmatch(text) or _NUMBER_THEN_SERIES.fullmatch(text)
+    if found is None:
+        return None
+    return name_key(found["series"]), found["marker"] is not None
 
 
 @lru_cache(maxsize=256)
@@ -455,9 +578,11 @@ def _brackets(labels: tuple[Label, ...], known: frozenset[str]) -> tuple[str, ..
 
 
 __all__ = [
+    "AddedText",
     "Label",
     "Memberships",
     "TitleReading",
+    "added_text",
     "main_titles_agree",
     "name_key",
     "read_title",
