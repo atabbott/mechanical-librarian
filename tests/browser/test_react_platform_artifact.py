@@ -2228,6 +2228,16 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         expect(page.locator("#choice-evidence-current")).to_be_visible()
         # A guarded field with no recorded change has no library card (#1519).
         expect(page.locator(".field-apply-context")).to_have_count(0)
+        questions = page.get_by_role("navigation", name="Question navigation")
+        expect(questions).to_be_visible()
+        expect(
+            questions.get_by_role("button", name="Next question", exact=True)
+        ).to_be_visible()
+        # Revealing an omitted field focuses it; selecting it leaves the queue's
+        # question controls behind while keeping the full work available.
+        revealed_genres.click()
+        expect(revealed_genres).to_have_attribute("aria-current", "true")
+        expect(questions).to_have_count(0)
         assert page.get_by_role("button", name="Previous").count() == 0
         assert page.get_by_role("button", name="Next").count() == 0
         # One toolbar in both states, the Library title's Works, Covers,
