@@ -1,0 +1,188 @@
+// The active decision mode and prepared work are independent of the notebook draft.
+import { useState, type ComponentProps } from 'react'
+import { Link } from '@tanstack/react-router'
+
+import { BuildMismatchError, type PolicyStateView } from '../api/http'
+import { RowGroup } from '../components/RowGroups'
+import { StaleBuildRead } from '../components/StaleBuildRead'
+import { destinationLabel } from '../labels'
+import { useLibraryName } from '../libraryNames'
+import { fields, fieldDefaults } from '../policyFields'
+import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
+import { useReviewContext } from '../router'
+import { writesOffSentence } from '../writeConsent'
+import { PolicySafety } from './PolicySafety'
+
+export const PolicyAutomatic = ({
+  state,
+  ...safety
+}: Omit<ComponentProps<typeof PolicySafety>, 'writeStatus' | 'reviewScopeKnown' | 'reviewScope'> & {
+  state: PolicyStateView
+}) => {
+  const { http } = useReviewContext()
+  const [showChanges, setShowChanges] = useState(false)
+  const consent = useQuery({
+    queryKey: ['activity', 'policy-summary'],
+    queryFn: (context) => http.getActivityConsent(context.signal, queryWorkClass(context)),
+    retry: false,
+  })
+  const prepared = useQuery({
+    queryKey: ['activity', 'policy-prepared', state.policy_id],
+    queryFn: (context) =>
+      http.getActivityPermissionReadiness(context.signal, queryWorkClass(context)),
+    enabled: false,
+    refetchOnWindowFocus: false,
+    retry: false,
+  })
+  // Failed refreshes must not keep presenting an earlier permission or count as current.
+  const current = consent.isError ? undefined : consent.data
+  const libraryName = useLibraryName(
+    http,
+    Boolean(current?.configured_libraries.length) || showChanges,
+  ).name
+  const writeStatus = current
+    ? writesOffSentence(
+        current,
+        current.capabilities
+          .filter((item) => item.destinations.some((entry) => entry.consented))
+          .map((item) => item.library),
+        libraryName,
+        current.paused,
+      )
+    : consent.isPending
+      ? 'Loading write status…'
+      : 'Write status is unavailable.'
+  const automaticFields = fields.filter(
+    (field) =>
+      (state.profile.destinations[field.key] ?? fieldDefaults[field.key]?.destination) ===
+      'automatic',
+  ).length
+  const counted = current?.configured_libraries.every((library) => library.prepared != null)
+  const libraries = counted
+    ? current?.configured_libraries.map((library) => ({
+        library: library.library,
+        automatic: (library.prepared?.automatic ?? 0) - (library.prepared?.stale_manifest ?? 0),
+        human: library.prepared?.human ?? 0,
+      }))
+    : undefined
+  const automatic = libraries?.reduce((sum, library) => sum + library.automatic, 0)
+  const human = libraries?.reduce((sum, library) => sum + library.human, 0)
+  const plan = prepared.isError ? undefined : prepared.data?.plan
+  const groups = plan?.groups.filter((group) => group.kind === 'automatic')
+  const count = groups?.reduce((sum, group) => sum + group.count, 0)
+  const stale =
+    consent.error instanceof BuildMismatchError || prepared.error instanceof BuildMismatchError
+  return (
+    <section className="cm-policy-automatic" aria-label="Active Automatic policy">
+      <PolicySafety
+        {...safety}
+        key={safety.posture.posture}
+        writeStatus={writeStatus}
+        reviewScopeKnown={current !== undefined && !consent.isFetching}
+        reviewScope={() => void consent.refetch()}
+      />
+      <p>
+        {automaticFields} of {fields.length} field rules use Automatic in the active policy.
+      </p>
+      <p>{writeStatus}</p>
+      {stale ? (
+        <StaleBuildRead lead="Current prepared changes and write status could not be loaded." />
+      ) : (
+        <>
+          <p>
+            {automatic === undefined
+              ? consent.isPending
+                ? 'Loading prepared changes…'
+                : 'Prepared automatic changes are unavailable.'
+              : automatic === 0
+                ? 'No automatic changes are prepared.'
+                : `${automatic.toLocaleString('en-US')} automatic ${automatic === 1 ? 'change' : 'changes'} prepared.`}
+          </p>
+          {human ? (
+            <p>
+              {human.toLocaleString('en-US')} prepared {human === 1 ? 'change was' : 'changes were'}{' '}
+              chosen by you.
+            </p>
+          ) : null}
+          {consent.isError ? (
+            <button type="button" onClick={() => void consent.refetch()}>
+              Retry write status and counts
+            </button>
+          ) : null}
+          <button
+            type="button"
+            aria-expanded={showChanges}
+            aria-controls="policy-prepared-changes"
+            onClick={() => {
+              if (!showChanges) void prepared.refetch()
+              setShowChanges(!showChanges)
+            }}
+          >
+            {showChanges ? 'Hide changes' : 'See changes'}
+          </button>
+          {showChanges ? (
+            <section id="policy-prepared-changes" aria-label="Prepared automatic changes">
+              {prepared.isFetching ? (
+                <p>Loading prepared automatic changes…</p>
+              ) : prepared.isError || !plan ? (
+                <>
+                  <p>
+                    {prepared.isError
+                      ? 'Prepared changes could not be loaded.'
+                      : 'The active policy changed. Check prepared changes again.'}
+                  </p>
+                  <button type="button" onClick={() => void prepared.refetch()}>
+                    Retry prepared changes
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p>
+                    {count === 0
+                      ? 'No automatic changes are prepared.'
+                      : `${(count ?? 0).toLocaleString('en-US')} automatic changes prepared at this check.`}{' '}
+                    These use the active policy. Reviewing them grants no permission.
+                  </p>
+                  {groups?.map((group) => (
+                    <section key={`${group.library}:${group.destination}`}>
+                      <h3>
+                        {libraryName(group.library)} · {destinationLabel(group.destination)}
+                      </h3>
+                      <RowGroup
+                        label="Chosen automatically"
+                        count={`${group.count.toLocaleString('en-US')} changes`}
+                        open
+                        rows={group.rows.map((row) => ({
+                          work: row.work,
+                          aside: row.authors,
+                          values: [
+                            { label: 'Current', value: row.current },
+                            { label: 'New', value: row.new },
+                          ],
+                          why: row.reason,
+                        }))}
+                      />
+                      {group.count > group.rows.length ? (
+                        <p>
+                          {(group.count - group.rows.length).toLocaleString('en-US')} more changes
+                          are not shown here. Activity has the full write-plan download.
+                        </p>
+                      ) : null}
+                    </section>
+                  ))}
+                </>
+              )}
+            </section>
+          ) : null}
+        </>
+      )}
+      <Link
+        to="/activity"
+        search={{ eventType: 'all', rangeDays: 30, page: 1, pageSize: 25 }}
+        hash="activity-consent"
+      >
+        Review write permissions in Activity
+      </Link>
+    </section>
+  )
+}

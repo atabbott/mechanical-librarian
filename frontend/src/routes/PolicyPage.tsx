@@ -38,7 +38,7 @@ import { FinishTray } from '../components/FinishTray'
 import { SegmentedControl } from '../components/SegmentedControl'
 import { destinationLabel, listPhrase } from '../labels'
 import { useLibraryName } from '../libraryNames'
-import { PolicySafety } from './PolicySafety'
+import { PolicyAutomatic } from './PolicyAutomatic'
 import { policyRoute, useReviewContext } from '../router'
 import type { PolicyCritical } from '../router'
 import {
@@ -745,6 +745,14 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
           <h1>Library policy</h1>
         </div>
       </header>
+      <PolicyAutomatic
+        state={data.state}
+        posture={posture}
+        safety={safety}
+        pending={command.isPending}
+        summaryRef={safetySummaryRef}
+        run={runAuxiliary}
+      />
       <div className="cm-policy-editor">
         <aside className="cm-policy-sidebar">
           <header>
@@ -792,13 +800,6 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
             })}
           </nav>
           {changedFields.length ? <p className="cm-policy-chapter-legend">Changed fields</p> : null}
-          <PolicySafety
-            posture={posture}
-            safety={safety}
-            pending={command.isPending}
-            summaryRef={safetySummaryRef}
-            run={runAuxiliary}
-          />
         </aside>
         <section className="cm-policy-content" id={`policy-${activeChapter}`} tabIndex={-1}>
           <header>

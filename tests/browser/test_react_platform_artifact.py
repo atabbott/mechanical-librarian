@@ -2777,7 +2777,18 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         page.locator(".cm-finish-tray").get_by_text(
             "Draft matches the active policy", exact=True
         ).wait_for()
+        expect(page.get_by_role("region", name="Active Automatic policy")).to_be_visible()
+        expect(
+            page.get_by_text("1 of 14 field rules use Automatic in the active policy.")
+        ).to_be_visible()
+        expect(
+            page.get_by_role("link", name="Review write permissions in Activity")
+        ).to_have_attribute("href", re.compile(r"/activity.*#activity-consent$"))
         page.locator(".cm-policy-mode summary").click()
+        page.get_by_role("button", name="Review return to Automatic").click()
+        return_review = page.get_by_role("region", name="Review return to Automatic")
+        expect(return_review.get_by_text("Resume automatic decisions?")).to_be_visible()
+        return_review.get_by_role("button", name="Cancel", exact=True).click()
         page.get_by_text(
             "Preview records what Automatic would do. Nothing is decided or written.",
             exact=True,

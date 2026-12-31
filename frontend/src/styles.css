@@ -2936,3 +2936,10 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .cm-activity-status.is-compact .cm-activity-status-copy { display:flex; flex-wrap:wrap; align-items:center; gap:.25rem .85rem; }
 .cm-activity-status.is-compact .cm-activity-status-copy :is(h2,p,a,button) { margin:0; }
 .cm-activity-status.is-compact:empty { display:none; }
+
+.cm-policy-automatic { margin-block-end:1.25rem; padding:1rem; border:1px solid var(--line); border-radius:.75rem; background:var(--surface); }
+.cm-policy-automatic > p { margin:.5rem 0; }
+.cm-policy-automatic .cm-policy-mode { margin:0; padding:0; border:0; }
+.cm-policy-automatic > a { display:inline-flex; align-items:center; min-height:44px; margin-inline-start:.75rem; }
+.cm-policy-automatic #policy-prepared-changes { margin-block:1rem; }
+.cm-policy-return { display:grid; gap:.5rem; padding:.75rem; border:1px solid var(--line); }
