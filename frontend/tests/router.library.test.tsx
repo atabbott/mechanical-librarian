@@ -12120,11 +12120,17 @@ describe('Library route', () => {
   })
 
   it.each([
-    { more: false, offered: 'earlier' },
-    { more: true, offered: 'later' },
+    { queue: 'its last page', offered: 'earlier' },
+    { queue: 'more pages', offered: 'later' },
+    { queue: 'a later page', offered: 'earlier' },
+    { queue: 'a later page whose start fails once', offered: 'earlier' },
+    { queue: 'a later page, nothing before it', offered: null },
   ])(
-    'offers an earlier work that still asks once the queue ends (more pages: $more)',
-    async ({ more, offered }) => {
+    'offers another work that still asks when the queue is on $queue',
+    async ({ queue, offered }) => {
+      const more = queue === 'more pages'
+      const paged = queue.startsWith('a later page')
+      let fails = queue.endsWith('fails once')
       const user = userEvent.setup()
       const titleField = detail.fields[0]
       if (!titleField) throw new Error('attention queue fixture requires a title field')
@@ -12157,15 +12163,21 @@ describe('Library route', () => {
       let decided = false
       const http: ReviewHttp = {
         ...createHttp(),
-        getAttention: vi.fn(async (search: { cursor?: string }) =>
-          search.cursor === 'later'
-            ? { total: 3, items: [later] }
-            : {
-                total: (decided ? 1 : 2) + (more ? 1 : 0),
-                items: [earlier, ...(decided ? [] : [asking('case-1', 'A Book')])],
-                ...(more ? { nextCursor: 'later' } : {}),
-              },
-        ),
+        getAttention: vi.fn(async (search: { cursor?: string }) => {
+          const own = decided ? [] : [asking('case-1', 'A Book')]
+          const total = (decided ? 0 : 1) + (offered === null ? 0 : more ? 2 : 1)
+          if (search.cursor === 'later') return { total, items: [later] }
+          if (search.cursor === 'own') return { total, items: own }
+          if (paged && fails) {
+            fails = false
+            throw new Error('the start of the queue was not read')
+          }
+          return {
+            total,
+            items: [...(offered === null ? [] : [earlier]), ...(paged ? [] : own)],
+            ...(more ? { nextCursor: 'later' } : {}),
+          }
+        }),
         getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async (id: string) =>
           id === 'case-1' ? (decided ? settled : current) : { ...current, id },
         ),
@@ -12190,20 +12202,30 @@ describe('Library route', () => {
         }),
       }
       const { router } = renderRoute(
-        '/library?lens=needs_attention&attention=open&preview=case-1&field=title',
+        `/library?lens=needs_attention&attention=open&preview=case-1&field=title${paged ? '&attentionCursor=own' : ''}`,
         http,
       )
-      await screen.findByRole('button', { name: /, Earlier queue work$/u })
+      await screen.findByRole('button', { name: paged ? /, A Book$/u : /, Earlier queue work$/u })
+      // The start is read only once this work is complete.
+      if (paged) expect(http.getAttention).toHaveBeenCalledOnce()
       await user.click(
         await screen.findByRole('radio', { name: 'Choose current value: Old title' }),
       )
       expect(await screen.findByText('Review complete')).toBeVisible()
+      if (offered === null) {
+        expect(await screen.findByText('No other work needs you.')).toBeVisible()
+        expect(screen.queryByRole('button', { name: 'Review next work' })).toBeNull()
+        return
+      }
+      if (queue.endsWith('fails once'))
+        await user.click(await screen.findByRole('button', { name: 'Try again' }))
       const next = await screen.findByRole('button', { name: 'Review next work' })
       expect(screen.queryByText('No other work needs you.')).toBeNull()
       await user.click(next)
       await waitFor(() =>
         expect(router.state.location.search).toMatchObject({ preview: `case-${offered}` }),
       )
+      expect(router.state.location.search.attentionCursor).toBe(more ? 'later' : undefined)
     },
   )
 
