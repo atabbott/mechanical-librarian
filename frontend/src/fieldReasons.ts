@@ -14,7 +14,12 @@ import { formatDate } from './dates'
 import type { DateZone } from './dates'
 import { audioFileFormat, sameSelectedValue } from './fieldDecision'
 import type { ReviewField } from './fieldDecision'
-import { choiceRequestReasons, materialReasonLabel, opaqueSource } from './labels'
+import {
+  choiceRequestReasons,
+  destinationPhrase,
+  materialReasonLabel,
+  opaqueSource,
+} from './labels'
 import { actionable } from './reviewDecisionController'
 
 export const bounded = (value: string, fallback: string) =>
@@ -259,6 +264,29 @@ export const askedAgainExplanation = (
     earlier: `You ${answer} on ${formatDate(earlier.occurred_at, now, zone)}.`,
     now: causes[reason],
   }
+}
+// These booleans describe the rendered controls, not just a server action name.
+export const askedAgainNextAction = (
+  destination: ReviewField['destination'],
+  keep: boolean,
+  alternative: boolean,
+  entry: boolean,
+) => {
+  const special: Partial<Record<ReviewField['destination'], string>> = {
+    authors: 'author list',
+    narrators: 'narrator list',
+    genres: 'genre list',
+    tags: 'tag list',
+    series: 'series list',
+    explicit: 'explicit-content setting',
+  }
+  const noun = special[destination] ?? destinationPhrase(destination)
+  if (keep && alternative) return `Keep the current ${noun} or choose another one.`
+  if (alternative) return `Choose an available ${noun} below.`
+  if (keep && entry) return `Keep the current ${noun} or enter your own value.`
+  if (keep) return `Keep the current ${noun} using the choice below.`
+  if (entry) return `Enter your own ${noun} below.`
+  return 'There are no choices to record right now.'
 }
 // The earlier cover choice's picture beside its asked-again sentence (#2154,
 // Q2 B): its URL and alt text, or undefined where the server serves none.

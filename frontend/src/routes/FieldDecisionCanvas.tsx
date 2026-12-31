@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { Ref } from 'react'
 
 import { displayValue } from '../api/http'
@@ -30,6 +30,7 @@ import {
   noticeText,
   askedAgainPicture,
   askedAgainExplanation,
+  askedAgainNextAction,
   questionReason,
   selectedAutomaticLanguageForm,
   selectedAutomaticYear,
@@ -94,6 +95,39 @@ export function ReloadCase({
     <button type="button" disabled={reloading} onClick={() => void settle()}>
       {reloading ? 'Reloading this work…' : 'Reload this work'}
     </button>
+  )
+}
+
+// Keyed by the returning question, so navigation and a changed offer close it.
+function AskedAgainDisclosure({
+  explanation,
+  next,
+}: {
+  explanation: ReturnType<typeof askedAgainExplanation>
+  next: string
+}) {
+  const [open, setOpen] = useState(false)
+  const id = useId()
+  return (
+    <>
+      <button
+        type="button"
+        className="asked-again-toggle"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen(!open)}
+      >
+        Why again?
+      </button>
+      <dl id={id} className="asked-again-explanation" hidden={!open}>
+        <dt>Earlier</dt>
+        <dd>{explanation.earlier}</dd>
+        <dt>Now</dt>
+        <dd>{explanation.now}</dd>
+        <dt>What now</dt>
+        <dd>{next}</dd>
+      </dl>
+    </>
   )
 }
 
@@ -525,31 +559,32 @@ export function FieldDecisionCanvas({
                 : destinationLabel(selected.destination)}
             </h3>
             {selectedActionable && returningExplanation ? (
-              <details
-                className="asked-again-explanation"
+              <AskedAgainDisclosure
                 key={JSON.stringify([
                   selectedReviewCaseId,
                   selected.destination,
                   selected.offerDigest,
                   selected.askedAgain,
                 ])}
-              >
-                <summary>Why again?</summary>
-                <dl>
-                  <dt>Earlier</dt>
-                  <dd>{returningExplanation.earlier}</dd>
-                  <dt>Now</dt>
-                  <dd>{returningExplanation.now}</dd>
-                  <dt>What now</dt>
-                  <dd>
-                    {selected.decisionActions.length > 0
-                      ? 'Review the current value and available choices below before deciding again.'
-                      : selectedOwnerEntry
-                        ? 'Review this field below. You can enter your own value.'
-                        : 'Review this field below. There are no choices to record right now.'}
-                  </dd>
-                </dl>
-              </details>
+                explanation={returningExplanation}
+                next={
+                  selected.destination === 'cover'
+                    ? 'Check the cover pictures below. Only available choices can be selected.'
+                    : askedAgainNextAction(
+                        selected.destination,
+                        Boolean(
+                          choicesShown &&
+                          keepKind === 'keep' &&
+                          currentChoice &&
+                          !currentChoice.disabled &&
+                          selected.decisionActions.includes('keep_current'),
+                        ),
+                        choicesShown &&
+                          newChoices.some((choice) => !choice.disabled && !choice.selected),
+                        selectedOwnerEntry,
+                      )
+                }
+              />
             ) : null}
           </div>
           {selectedActionable ? (
@@ -567,7 +602,15 @@ export function FieldDecisionCanvas({
                   onError={() => setFailedPicture(askedAgainPictureShown.url)}
                 />
               ) : null}
-              {questionReason(selected, mediaKind)}
+              <span
+                className={
+                  returningExplanation && selected.destination !== 'cover'
+                    ? 'asked-again-short-reason'
+                    : undefined
+                }
+              >
+                {questionReason(selected, mediaKind)}
+              </span>
               {wayBackSentence ? ` ${wayBackSentence}` : ''}
             </p>
           ) : selectedRevisitable ? (

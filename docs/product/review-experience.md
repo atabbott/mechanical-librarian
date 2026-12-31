@@ -261,9 +261,7 @@ and Automatic counts. The queue follows the search, reading
 queue says so, naming any search beside Clear search, which keeps Attention
 open. Load more attention moves focus to the first new row. A field asked
 again says why, with your earlier answer and its day. So does a cover, beside
-its picture. “Why again?” separates the earlier answer and day, the recorded
-cause and what to do now. It names an unavailable cause honestly and stays
-with the selected field; changing fields or evidence closes it.
+its picture.
 
 ## Deciding a field
 
@@ -302,6 +300,11 @@ they could not be read. The Writing to your library box appears only when a
 change for the field is recorded. A notice never restates a shown
 reason, and a decision carries no reminder that writes are protected. A
 disclosure never chooses a value.
+
+For a returning question, “Why again?” separates the earlier answer and day,
+the recorded cause and the available next action. An open text explanation
+replaces the short reason; a cover keeps its picture and reason. It names an
+unavailable cause honestly and closes when the field or its evidence changes.
 
 At a wider [Book matching](../reference/configuration.md#book-matching) value,
 a field needing you may offer "same title and author" values.

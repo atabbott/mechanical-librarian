@@ -280,13 +280,21 @@ def test_an_answer_asked_again_says_why_under_the_question_and_in_attention(
             )
             expect(reason).to_have_count(1)
             expect(reason).to_have_text(_ASKED_AGAIN)
-            disclosure = page.locator("details.asked-again-explanation")
-            summary = disclosure.locator("summary")
+            disclosure = page.locator("dl.asked-again-explanation")
+            summary = page.get_by_role("button", name="Why again?", exact=True)
             expect(summary).to_have_text("Why again?")
-            expect(disclosure).not_to_have_attribute("open")
+            expect(summary).to_have_attribute("aria-expanded", "false")
+            page.wait_for_function(
+                "() => document.getAnimations().every(animation => "
+                "animation.playState !== 'running' || "
+                "animation.effect?.getTiming().iterations === Infinity)"
+            )
             summary.focus()
+            button_position = summary.bounding_box()
             summary.press("Enter")
-            expect(disclosure).to_have_attribute("open", "")
+            assert summary.bounding_box() == button_position
+            expect(summary).to_have_attribute("aria-expanded", "true")
+            expect(reason.locator(".asked-again-short-reason")).to_be_hidden()
             expect(disclosure.locator("dt")).to_have_text(
                 ["Earlier", "Now", "What now"]
             )
@@ -297,13 +305,13 @@ def test_an_answer_asked_again_says_why_under_the_question_and_in_attention(
                 "The choices offered for this field changed."
             )
             expect(disclosure.locator("dd").nth(2)).to_have_text(
-                "Review the current value and available choices below "
-                "before deciding again."
+                "Keep the current title or choose another one."
             )
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
             summary.press("Space")
-            expect(disclosure).not_to_have_attribute("open")
+            expect(summary).to_have_attribute("aria-expanded", "false")
             expect(summary).to_be_focused()
+            expect(reason.locator(".asked-again-short-reason")).to_be_visible()
 
             page.goto(f"{origin}/library?lens=all&attention=open")
             rail = page.get_by_label("Attention queue", exact=True)
