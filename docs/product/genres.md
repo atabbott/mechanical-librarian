@@ -15,6 +15,11 @@ that meant it, each former name included. Removing a genre makes the names
 that meant only it unknown. Undo returns a name or genre to the shipped list,
 and a name the shipped list does not hold to unknown.
 
+Reload and Back keep the selected name and library, including an unknown name
+beyond the first page. The filter stays in this tab's history, without putting
+its text in the address. If the name is gone, the view says so; it never opens a
+different name in its place.
+
 Open a name to see the first four works that hold it. Show more to read the
 next four, or show fewer to return to the first four. These links open the
 works in Library. Expanding the list does not change which works Apply reaches.

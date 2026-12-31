@@ -73,8 +73,13 @@ export function FieldPinFoot({
     if (!settled) return
     const frame = requestAnimationFrame(() => {
       if (document.activeElement && document.activeElement !== document.body) return
-      section.current
-        ?.querySelector<HTMLElement>('.pin-note, .pin-why, [role="status"]')
+      const lines = section.current?.querySelectorAll<HTMLElement>(
+        '.pin-note, .pin-why, [role="status"]',
+      )
+      // An answer that moves on to another work leaves the foot nothing to
+      // say, and that work's header takes focus.
+      Array.from(lines ?? [])
+        .find((line) => line.textContent !== '')
         ?.focus({ preventScroll: true })
     })
     return () => cancelAnimationFrame(frame)

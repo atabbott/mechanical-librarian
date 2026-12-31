@@ -18567,7 +18567,7 @@ describe('library provider throttling notice (#1282)', () => {
     expect(within(region).getByRole('status')).toHaveFocus()
     await user.keyboard('{Escape}')
     expect(screen.getByRole('button', { name: 'Preparation idle' })).toHaveFocus()
-    expect(within(region).getByRole('status')).toHaveTextContent(
+    expect(within(region).getByRole('status', { hidden: true })).toHaveTextContent(
       'Every waiting lookup is retrying now.',
     )
   })

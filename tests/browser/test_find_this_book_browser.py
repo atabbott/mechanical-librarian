@@ -2148,3 +2148,34 @@ def test_the_work_actions_line_up_under_the_counts(
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), name
         finally:
             page.close()
+
+
+@_WIDTHS
+@pytest.mark.parametrize("step", ["form", "results"])
+def test_find_this_book_stays_open_when_the_same_work_gets_a_new_case(
+    browser: Browser, width: int, step: str
+) -> None:
+    served = _Served()
+    page = _open_waiting(browser, served, width)
+    try:
+        page.get_by_role("button", name="Find this book", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Find this book", exact=True)
+        title = dialog.get_by_role("textbox", name="Title", exact=True)
+        title.fill("A corrected title")
+        if step == "results":
+            dialog.get_by_role("button", name="Search", exact=True).click()
+            expect(dialog.get_by_text("Dune Messiah", exact=True)).to_be_visible()
+        served.successor = _PREPARED_CASE
+        _announce(page, "library", _PREPARED_CASE)
+        page.wait_for_url(re.compile(_PREPARED_CASE))
+        expect(dialog).to_be_visible()
+        if step == "form":
+            expect(title).to_have_value("A corrected title")
+        else:
+            expect(dialog.get_by_text("Dune Messiah", exact=True)).to_be_visible()
+        dialog.get_by_role("button", name="Close", exact=True).click()
+        expect(
+            page.get_by_role("button", name="Find this book", exact=True)
+        ).to_be_focused()
+    finally:
+        page.context.close()

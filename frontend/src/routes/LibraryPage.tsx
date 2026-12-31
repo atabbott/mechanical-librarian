@@ -22,7 +22,6 @@ import {
   useSyncExternalStore,
 } from 'react'
 import type { QueryExecuteOptions, QueryKey } from '@tanstack/react-query'
-
 import { BuildMismatchError } from '../api/http'
 import type {
   DecisionCommand,
@@ -57,8 +56,7 @@ import { useLinkPendingArrival } from '../linkPendingArrival'
 import { useOpenedWork } from '../openedWork'
 import { emptyUnproposed, primaryField, railOffers } from '../reviewChoiceCounts'
 import { advancePresentationSettled } from '../reviewAdvancePresentation'
-
-import { completionRecorded, type ReviewField } from '../fieldDecision'
+import { completionRecorded, fieldCommand, type ReviewField } from '../fieldDecision'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { CaseCheckingLine } from '../components/CaseCheckingLine'
 import { ReviewCompletion } from './ReviewCompletion'
@@ -83,7 +81,7 @@ import { LibraryWorks, type ListPosition } from './LibraryWorks'
 import { useAutomaticHandling } from '../automaticHandling'
 import { RESTART_SENTENCE, workCount } from '../libraryWork'
 import { useAttentionQueue, useUpcomingWork } from '../attentionQueue'
-import { useCaseSuccessor } from '../caseSuccessor'
+import { useCaseMoves, useCaseSuccessor } from '../caseSuccessor'
 import { useLibrarySearchNavigation } from '../librarySearchNavigation'
 import { ContextualFields } from './ContextualFields'
 import { FieldFilmstrip } from './FieldFilmstrip'
@@ -111,7 +109,6 @@ const useMediaMatch = (query: string) =>
   )
 const narrowWidth = () =>
   typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 760px)').matches
-
 export default function LibraryPage({
   data,
   retained,
@@ -337,6 +334,7 @@ export default function LibraryPage({
     // met is shown with its retry, not read again because the page mounted.
     retryOnMount: false,
   })
+  const { caseMoves, recordMove } = useCaseMoves()
   // While no preparation has read the work's book link, its new options are
   // brought in place. Its Library row gives the header its cover, and Find this
   // book or its link, from the header's first frame (#1477, #2219).
@@ -357,6 +355,7 @@ export default function LibraryPage({
     updates,
     queryClient,
     navigate,
+    recordMove,
   })
   const queue = useAttentionQueue(
     http,
@@ -412,7 +411,7 @@ export default function LibraryPage({
   const {
     activeLineageReconciliation,
     reconciledSuccessorIdentity,
-    setReconciledSuccessorIdentity,
+    followSuccessor,
     movingFrom,
     setMovingFrom,
     successorPending,
@@ -430,10 +429,11 @@ export default function LibraryPage({
     ownerField,
     noticeMovedOwner,
     followed: linkPending !== null,
+    recordMove,
   })
   useDraftSuccessors(http, (predecessor, successor) => {
     if (router.latestLocation.pathname !== '/library' || search.preview !== predecessor) return
-    setReconciledSuccessorIdentity(successor)
+    followSuccessor(predecessor, successor)
     void navigate({
       replace: true,
       search: (current) =>
@@ -458,8 +458,13 @@ export default function LibraryPage({
       : undefined)
   const visibleFields = detail.data?.fields.filter(primaryField) ?? []
   const currentActionableDestinations = visibleFields.map((field) => field.destination)
-  const frozenDestinations =
-    frozenFieldOrders[selectedReviewCaseId] ?? currentActionableDestinations
+  // A field answered from the No change panel joins the held order at its end.
+  const frozenDestinations = [
+    ...new Set([
+      ...(frozenFieldOrders[selectedReviewCaseId] ?? []),
+      ...currentActionableDestinations,
+    ]),
+  ]
   const railFields = frozenDestinations
     .map((destination) => visibleFields.find((field) => field.destination === destination))
     .filter((field): field is ReviewField => field !== undefined)
@@ -551,13 +556,36 @@ export default function LibraryPage({
   const queueNavigation = useAttentionNavigation({
     search,
     queue,
+    caseMoves,
     select: selectFromQueue,
     selectedLibrary: detail.data?.target.library,
     selectedDestination: selected?.destination,
     selectedNeedsAttention: selected?.needsAttention === true,
   })
+  // Which way the owner last stepped between a list and its work, so compact
+  // widths can show it. Arriving at either is not a step.
+  const [step, setStep] = useState<'work' | 'list'>()
+  // Names the last confirmed answer on this work until another replaces it or
+  // the owner leaves the work.
+  const [receipt, setReceipt] = useState<{
+    caseId: string
+    key: string
+    field: ReviewField['destination']
+  } | null>(null)
+  if (receipt && receipt.caseId !== selectedReviewCaseId) setReceipt(null)
   const controller = useReviewDecisionController({
     onAnswered: queueNavigation.answered,
+    onConfirmed: (caseId, command) => {
+      queueNavigation.confirmed(caseId, command)
+      // A pin leaves the answer it follows named, a withdrawal takes it back,
+      // and another work's late answer says nothing here.
+      if (caseId !== currentSearch.current.preview) return
+      if (['pin', 'unpin'].includes(command.outcome)) return
+      const field = detail.data?.fields.find((item) => item.destination === command.destination)
+      if (command.outcome === 'withdraw')
+        setReceipt((shown) => (shown?.field === field?.destination ? null : shown))
+      else if (field) setReceipt({ caseId, key: command.idempotencyKey, field: field.destination })
+    },
     reviewCaseId: selectedReviewCaseId,
     linkNotice,
     linkPending: linkPending !== null,
@@ -645,7 +673,7 @@ export default function LibraryPage({
         const successor = await http.getCaseSuccessor(predecessor).catch(() => null)
         if (successor !== null) {
           drafts?.forgetFieldDrafts(predecessor)
-          setReconciledSuccessorIdentity(successor)
+          followSuccessor(predecessor, successor)
           setOwnerNotice({
             caseId: successor,
             destination: command.destination,
@@ -692,7 +720,7 @@ export default function LibraryPage({
     settle: () => controller.settle(),
     navigate,
     selectedReviewCaseId,
-    setReconciledSuccessorIdentity,
+    followSuccessor,
     identityShown: Boolean(displayedIdentity),
     detailFailed: detail.isError,
   })
@@ -908,6 +936,7 @@ export default function LibraryPage({
   const select = async (work: LibraryWorkView, field?: string) => {
     // A retained row may not be on the page the URL now names.
     if (retained) return
+    setStep('work')
     revealWorkspace.current = compactWidth()
     if (work.reviewCaseId) {
       void selectCase(work.reviewCaseId, field)
@@ -955,6 +984,7 @@ export default function LibraryPage({
     changeAttention(false)
   }
   const changeAttention = (open: boolean) => {
+    setStep(!open && hasSelection ? 'work' : 'list')
     // At 760px and below, closing the queue over an open work reveals that work.
     if (!open) {
       revealWorkspace.current = Boolean(search.preview ?? search.work) && narrowWidth()
@@ -983,7 +1013,7 @@ export default function LibraryPage({
     authoredDescription?: DecisionCommand['authoredDescription'],
   ) => {
     const idempotencyKey = requestKey()
-    queueNavigation.beginAnswer()
+    queueNavigation.beginAnswer(idempotencyKey, field.destination)
     setOwnerCommand(null)
     setOwnerNotice(null)
     setFrozenFieldOrders((current) =>
@@ -991,37 +1021,13 @@ export default function LibraryPage({
         ? { ...current, [selectedReviewCaseId]: currentActionableDestinations }
         : current,
     )
-    controller.submit({
-      destination: field.destination,
-      outcome,
-      proposalId: field.proposalId,
-      selectedValue,
-      targetFingerprint: field.targetFingerprint,
-      offerDigest: field.offerDigest,
-      idempotencyKey,
-      ...(field.coverConsideration
-        ? {
-            considerationId: field.coverConsideration.id,
-            coverConfirmation: {
-              expected_selection_id: field.currentCoverSelectionId ?? null,
-              confirm_unverified_match:
-                outcome === 'accept' &&
-                field.coverConsideration.candidates.some(
-                  (candidate) =>
-                    candidate.artifactId === selectedValue?.value &&
-                    candidate.matchState === 'match_not_confirmed',
-                ),
-            },
-          }
-        : {}),
-      ...(authoredDescription ? { authoredDescription } : {}),
-      ...(outcome === 'pin'
-        ? { expectedDecisionId: field.humanDecision?.decision_id ?? null }
-        : {}),
-    })
+    controller.submit(
+      fieldCommand(field, outcome, selectedValue, idempotencyKey, authoredDescription),
+    )
     return idempotencyKey
   }
   const clearSelection = () => {
+    setStep('list')
     revealWorkspace.current = false
     setComplete(null)
     setCompletionInspection(null)
@@ -1044,6 +1050,8 @@ export default function LibraryPage({
   ) {
     if (attention.isPlaceholderData) return
     attentionFocus.cancelOpeningReveal()
+    // Moving between questions stays in the work; only the queue steps to it.
+    if (!queueDetailOpen) setStep('work')
     revealWorkspace.current = compactWidth()
     revealQueueChoice.current = true
     advanceFocus.current =
@@ -1131,6 +1139,7 @@ export default function LibraryPage({
         onOpen={(id, field, cursor) => void selectFromQueue(id, field, cursor)}
       />
       <div
+        data-step-to={step}
         className={`library-workspace${hasSelection ? ' has-selection' : ''}${search.attention === 'open' ? ' attention-open' : ''}${queueDetailOpen ? ' attention-detail' : ''}`}
       >
         {hasSelection && (search.attention !== 'open' || queueDetailOpen) ? (
@@ -1345,6 +1354,7 @@ export default function LibraryPage({
                 <QuestionNavigation navigation={queueNavigation} recording={controller.recording} />
               ) : null}
               <FieldFilmstrip
+                receipt={receipt?.caseId === selectedReviewCaseId ? receipt : null}
                 title={displayedIdentity.title}
                 fields={renderedRailFields}
                 omittedCount={omittedFields.length}
@@ -1461,16 +1471,16 @@ export default function LibraryPage({
                   />
                 </section>
               ) : null}
-              {contextualFields.length ? (
-                <ContextualFields
-                  key={openedAs}
-                  fields={contextualFields}
-                  pinsHidden={linkPending !== null}
-                  controller={controller}
-                  choose={choose}
-                  notice={ownerNotice?.caseId === selectedReviewCaseId ? ownerNotice : null}
-                />
-              ) : null}
+              <ContextualFields
+                key={openedAs}
+                fields={contextualFields}
+                detail={detail.data}
+                entryProgress={controller.phase}
+                pinsHidden={linkPending !== null}
+                controller={controller}
+                choose={choose}
+                notice={ownerNotice?.caseId === selectedReviewCaseId ? ownerNotice : null}
+              />
               <WorkSources
                 comparison={!linkPending && selectedMode.choiceMode}
                 outcomes={selectedRow?.preparationOutcomes ?? []}

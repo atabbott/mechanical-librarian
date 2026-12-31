@@ -9,7 +9,8 @@ import {
 } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 
-type DraftKey = 'policy' | 'settings' | 'settings-recovery' | `field:${string}`
+type DraftKey =
+  'policy' | 'settings' | 'settings-recovery' | `field:${string}` | `contextual:${string}`
 type DraftKeys = ReadonlySet<DraftKey>
 
 // Owned by the signed-in shell. No draft goes to storage, the URL or another

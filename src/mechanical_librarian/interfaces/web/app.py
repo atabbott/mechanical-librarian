@@ -8000,17 +8000,18 @@ def _register_genre_routes(
         request: Request,
         library: str = Query(min_length=1, max_length=512),
         cursor: str | None = Query(default=None, max_length=128),
+        name: str | None = Query(default=None, pattern=r"^[0-9a-f]{64}$"),
         ml_session: str | None = Security(session_cookie),
     ) -> _GenreUnknownResponse | Response:
-        """A further page of unknown names, bound to the list's revision."""
-        _closed_query(request, ("library", "cursor"))
+        """A page of unknown names, or one exact name by its opaque token."""
+        _closed_query(request, ("library", "cursor", "name"))
 
         def read(check_active: Callable[[], None]) -> _GenreUnknownResponse:
             _require_session(application, ml_session)
             return _GenreUnknownResponse.model_validate(
                 _genre_call(
                     lambda: application.genre_unknown(
-                        library, cursor, check_active=check_active
+                        library, cursor, name=name, check_active=check_active
                     )
                 )
             )

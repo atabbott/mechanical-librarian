@@ -78,7 +78,7 @@ import {
   useProviderRetry,
 } from './providerThrottling'
 
-const LibraryPage = recoverableLazy(() => import('./routes/LibraryPage'))
+const LibraryPage = recoverableLazy(() => import('./routes/LibraryWorkspace'))
 const CoversView = recoverableLazy(() => import('./routes/CoversView'))
 const DuplicatesView = recoverableLazy(() => import('./routes/DuplicatesView'))
 const NamesView = recoverableLazy(() => import('./routes/NamesView'))

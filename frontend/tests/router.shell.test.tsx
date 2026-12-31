@@ -780,7 +780,9 @@ describe('Application shell', () => {
     await waitFor(() =>
       expect(screen.queryByRole('heading', { name: 'Background activity' })).toBeNull(),
     )
-    expect(trigger).not.toHaveFocus()
+    // The preceding trigger is the native reverse-Tab target; the closing
+    // panel retains pixels but cannot retain keyboard focus (#1517).
+    expect(trigger).toHaveFocus()
   })
 
   it.each([

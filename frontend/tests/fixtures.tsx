@@ -760,7 +760,7 @@ export const wholeText = (text: string) => (_: string, element: Element | null) 
  */
 export const loadRouteModules = async () => {
   await Promise.all([
-    import('../src/routes/LibraryPage'),
+    import('../src/routes/LibraryWorkspace'),
     import('../src/routes/CoversView'),
     import('../src/routes/DuplicatesView'),
     import('../src/routes/NamesView'),
