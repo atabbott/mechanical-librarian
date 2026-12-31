@@ -4816,6 +4816,10 @@ it('shows active rules and automatic prepared work separately from human choices
   expect(http.getActivityPermissionReadiness).not.toHaveBeenCalled()
   await user.click(screen.getByRole('button', { name: 'See changes' }))
   const plan = await screen.findByRole('region', { name: 'Prepared automatic changes' })
+  expect(
+    within(plan).getByRole('heading', { level: 2, name: 'Prepared automatic changes' }),
+  ).toBeInTheDocument()
+  expect(within(plan).getByRole('heading', { level: 3, name: 'books · Title' })).toBeVisible()
   expect(await within(plan).findByText('River Songs: A History')).toBeVisible()
   expect(within(plan).getByText('Current')).toBeVisible()
   expect(within(plan).getByText('New')).toBeVisible()

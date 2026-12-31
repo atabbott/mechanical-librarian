@@ -154,7 +154,10 @@ export const PolicyAutomatic = ({
             {showChanges ? 'Hide changes' : 'See changes'}
           </button>
           {showChanges ? (
-            <section id="policy-prepared-changes" aria-label="Prepared automatic changes">
+            <section id="policy-prepared-changes" aria-labelledby="policy-prepared-heading">
+              <h2 id="policy-prepared-heading" className="sr-only">
+                Prepared automatic changes
+              </h2>
               {prepared.isFetching ? (
                 <p>Loading prepared automatic changes…</p>
               ) : prepared.isError || !plan ? (
