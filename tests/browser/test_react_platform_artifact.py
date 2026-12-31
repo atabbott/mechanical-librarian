@@ -3183,49 +3183,11 @@ _FOCUS_ON_BODY = (
     "() => document.activeElement === null || document.activeElement === document.body"
 )
 
-# Each remedy link reads as part of its own entry -- on its sentence's line or
-# the line after it, never nearer the next entry -- and every entry is spaced
-# from the next by the same measured text gap, link or none (#1282 R3 F5).
+# The compact status and account recovery links retain distinct, non-overlapping
+# touch targets when text wraps (#3058).
 _THROTTLE_ENTRY_LAYOUT = """() => {
-  const textBox = (node) => {
-    let top = Infinity, bottom = -Infinity;
-    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-      if (!text.data.trim()) continue;
-      const range = document.createRange();
-      range.selectNodeContents(text);
-      for (const rect of range.getClientRects())
-        if (rect.width > 0) {
-          top = Math.min(top, rect.top);
-          bottom = Math.max(bottom, rect.bottom);
-        }
-    }
-    return { top, bottom };
-  };
-  const rows = [...document.querySelectorAll('.provider-throttle-notice li')].map(item => {
-    const link = item.querySelector('a');
-    return {
-      name: item.querySelector('strong').textContent.trim(),
-      sentence: textBox(item.querySelector(':scope > span')),
-      link: link && textBox(link),
-      all: textBox(item),
-      line: parseFloat(getComputedStyle(item.querySelector(':scope > span')).lineHeight),
-      // A wrapped link is a target on every line it occupies.
-      target: link && Math.min(...[...link.getClientRects()].map(rect => rect.height)),
-    };
-  });
+  const links = [...document.querySelectorAll('.settings-source-status, .settings-source-recovery a')];
   const found = [];
-  rows.forEach((row, index) => {
-    if (!row.link) return;
-    const own = Math.max(0, row.link.top - row.sentence.bottom);
-    const next = rows[index + 1];
-    const toNext = next ? next.all.top - row.link.bottom : Infinity;
-    if (own > row.line / 2 || own >= toNext)
-      found.push(`${row.name} its link is ${Math.round(own)}px below it and ` +
-        `${Math.round(toNext)}px above the next entry`);
-  });
-  // No two entries' padded link targets share a point (#1367 R13).
-  const links = [...document.querySelectorAll('.provider-throttle-notice li a')];
   links.forEach((link, index) => {
     for (const other of links.slice(index + 1))
       for (const a of link.getClientRects())
@@ -3233,18 +3195,14 @@ _THROTTLE_ENTRY_LAYOUT = """() => {
           const across = Math.min(a.right, b.right) - Math.max(a.left, b.left);
           const down = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
           if (across > 0 && down > 0)
-            found.push(`"${link.textContent}" overlaps "${other.textContent}" by ` +
-              `${Math.round(across)}x${Math.round(down)}px`);
+            found.push('Source recovery targets overlap');
         }
   });
-  const gaps = rows.slice(1).map((row, index) => row.all.top - rows[index].all.bottom);
-  if (gaps.length && Math.max(...gaps) - Math.min(...gaps) > rows[0].line * 0.15)
-    found.push(`entries are spaced unevenly: ${gaps.map(Math.round)}`);
-  return {
-    found,
-    targets: rows.filter(row => row.link).map(row => [row.name, row.target]),
-  };
+  return { found, targets: links.map(link => [
+    link.textContent, Math.min(...[...link.getClientRects()].map(rect => rect.height))
+  ]) };
 }"""
+
 
 # A retry time and its meridiem never wrap apart. With `sweep`, each entry is
 # narrowed step by step so every line break position is tried (#1282 R3 F8).
@@ -3265,9 +3223,9 @@ _TIME_TOGETHER = """(sweep) => {
           found.add(`"${match[0]}" wraps apart in ${span.querySelector('strong').textContent}`);
       }
   };
-  for (const span of document.querySelectorAll('.provider-throttle-notice li > span')) {
+  for (const span of document.querySelectorAll('.settings-source-recovery p:has(strong)')) {
     if (!sweep) { check(span); continue; }
-    const item = span.closest('li');
+    const item = span;
     // Narrower than the time itself, any break is the only way to fit it.
     const floor = Math.max(0, ...[...span.textContent.matchAll(
       /\\d{1,2}[:.]\\d{2}(?:\\s*[AaPp]\\.?\\s?[Mm]\\.?)?/g)].map(match => {
@@ -3307,7 +3265,7 @@ _REMEDY_RING = """() => {
   };
   const found = [];
   const contrasts = [];
-  for (const link of document.querySelectorAll('.provider-throttle-notice li a')) {
+  for (const link of document.querySelectorAll('.settings-source-status, .settings-source-recovery a')) {
     link.focus({ focusVisible: true });
     const ring = [link, ...link.querySelectorAll('*')].find(node => {
       const style = getComputedStyle(node);
@@ -3319,7 +3277,7 @@ _REMEDY_RING = """() => {
     }
     const style = getComputedStyle(ring);
     const reach = parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth);
-    const item = link.closest('li');
+    const item = link.parentElement;
     const words = [];
     const walker = document.createTreeWalker(item, NodeFilter.SHOW_TEXT);
     for (let text = walker.nextNode(); text; text = walker.nextNode())
@@ -3342,7 +3300,7 @@ _REMEDY_RING = """() => {
       }
     }
     contrasts.push([link.textContent, contrast(style.outlineColor,
-      getComputedStyle(link.closest('.provider-throttle-notice')).backgroundColor)]);
+      getComputedStyle(link.closest('.provider-throttle-notice, .settings-source-recovery')).backgroundColor)]);
   }
   document.activeElement?.blur();
   return { found, contrasts };
@@ -3364,7 +3322,7 @@ _RETRY_OUTCOME = """() => {
     ink: getComputedStyle(document.body).color,
     line: parseFloat(style.lineHeight),
     distance: box.top - button.parentElement.getBoundingClientRect().bottom,
-    aboveList: box.top < notice.querySelector('ul').getBoundingClientRect().top,
+    aboveList: box.top < notice.querySelector('.settings-source-status').getBoundingClientRect().top,
   };
 }"""
 
@@ -3499,29 +3457,14 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
         page.set_viewport_size({"width": 1440, "height": 900})
         page.goto("https://react-platform.invalid/settings?group=providers")
         notice = page.get_by_role("region", name="Source lookups waiting to retry")
-        entries = notice.get_by_role("listitem")
-        expect(entries).to_have_count(3)
-        expect(entries.nth(0)).to_contain_text(
-            "Google Books · Synthetic ebooks: Limiting requests. "
-            "214 lookups waiting. Next automatic retry "
+        expect(notice.get_by_role("listitem")).to_have_count(0)
+        source_status = notice.get_by_role(
+            "link", name="Metadata sources 3 need you · 1 retrying"
         )
-        # The burst resets on the next day, so the time names the day.
-        expect(entries.nth(0).locator(":scope > span")).to_have_text(
-            re.compile(r"Next automatic retry [^.]+, [^.]+\.$")
-        )
-        expect(entries.nth(1)).to_contain_text(
-            "Hardcover · Synthetic ebooks: Refused the API key. "
-            "1 lookup waiting. Retried once the source answers another lookup. "
-            "Otherwise fix the source, then retry."
-        )
-        expect(entries.nth(2)).to_contain_text(
-            "Open Library · Synthetic audiobooks with a long library name: Did "
-            "not answer. 10,000 lookups waiting. No automatic retry remains."
-        )
-        expect(
-            entries.nth(1).get_by_role("link", name="Check the source’s API key")
-        ).to_have_attribute("href", "/settings?group=providers")
-        expect(entries.nth(2).get_by_role("link")).to_have_count(0)
+        expect(source_status).to_be_visible()
+        expect(page.get_by_text(re.compile("214 lookups waiting"))).to_be_visible()
+        expect(page.get_by_text(re.compile("1 lookup waiting"))).to_be_visible()
+        expect(page.get_by_text(re.compile("10,000 lookups waiting"))).to_be_visible()
         status = notice.get_by_role("status")
         alert = notice.get_by_role("alert")
         expect(status).to_have_text("")
@@ -3577,7 +3520,7 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
 
         # The remedy opens Settings at Metadata sources, which carries the same
         # notice and no generation number.
-        entries.nth(0).get_by_role("link", name="Add a Google Books API key").click()
+        source_status.click()
         page.wait_for_url("**/settings?group=providers")
         expect(notice).to_be_visible()
         expect(notice.get_by_role("button", name="Retry now")).to_be_visible()
@@ -3628,7 +3571,7 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
             )
             for route in ("/settings?group=providers",):
                 page.goto(f"https://react-platform.invalid{route}")
-                expect(entries).to_have_count(3)
+                expect(source_status).to_be_visible()
                 expect(page.locator("html")).to_have_attribute("data-theme", scheme)
                 for width in (1440, 1100, 884, 761, 760, 390, 320):
                     page.set_viewport_size({"width": width, "height": 900})
@@ -3639,8 +3582,8 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
                     failures = [
                         failure
                         for selector in (
-                            ".provider-throttle-notice li",
-                            ".provider-throttle-notice li > span",
+                            ".settings-source-recovery",
+                            ".settings-source-recovery p:has(strong)",
                             ".provider-throttle-notice a",
                             ".provider-throttle-retry button",
                             ".provider-throttle-retry small",
@@ -3678,24 +3621,22 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
                             full_page=True,
                         )
 
-        # With 200% root text the links wrap; each line's ring still crosses
-        # no neighbouring word, in either theme, and nothing scrolls sideways.
+        # At 200% root text the compact link retains its target and focus ring,
+        # and inline recovery stays within the phone viewport.
         widened = False
         for dark in (False, True):
             page.emulate_media(color_scheme="dark" if dark else "light")
             page.goto("https://react-platform.invalid/settings?group=providers")
-            expect(entries).to_have_count(3)
+            expect(source_status).to_be_visible()
             set_root_text(page, "200%")
             for width in (390, 320):
                 page.set_viewport_size({"width": width, "height": 900})
                 where = f"{'dark' if dark else 'light'} 200% text at {width}px"
                 settled = page.evaluate(_REMEDY_LINKS_SETTLED)
                 assert settled is not None, f"{where}: the remedy links never settled"
-                wrapped = page.locator(".provider-throttle-notice li a").evaluate_all(
-                    "links => links.filter(link => link.getClientRects().length > 1)"
-                    ".length"
-                )
-                assert wrapped > 0, f"{where}: no remedy link wraps"
+                expect(source_status).to_be_visible()
+                source_box = source_status.bounding_box()
+                assert source_box is not None and source_box["height"] >= 44
                 ring = page.evaluate(_REMEDY_RING)
                 assert ring["found"] == [], f"{where}: {ring['found']}"
                 low = [item for item in ring["contrasts"] if item[1] < 3]
@@ -3713,7 +3654,7 @@ _REMEDY_LINKS_SETTLED = """async () => {
   const frame = () => new Promise(done => requestAnimationFrame(done));
   const boxes = () => JSON.stringify([
     document.documentElement.scrollWidth,
-    ...[...document.querySelectorAll('.provider-throttle-notice li a')].map(link =>
+    ...[...document.querySelectorAll('.settings-source-status, .settings-source-recovery a')].map(link =>
       [...link.getClientRects()].map(box => [box.left, box.top, box.width, box.height])),
   ]);
   let previous = boxes();

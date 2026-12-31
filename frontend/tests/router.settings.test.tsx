@@ -4028,7 +4028,7 @@ describe('settings provider throttling (#1282)', () => {
     )
   })
 
-  it('keeps no copy of a routine wait, and the notice for a missing key (#1494)', async () => {
+  it('distinguishes routine retries from owner waits in a compact status (#3058)', async () => {
     const http = createHttp()
     http.getSettings = vi.fn(async () => view())
     const routine = throttled()
@@ -4046,13 +4046,191 @@ describe('settings provider throttling (#1282)', () => {
     renderRoute('/settings?group=connection', http)
     await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })
     await waitFor(() => expect(http.getPreparation).toHaveBeenCalled())
-    expect(screen.queryByRole('region', { name: 'Source lookups waiting to retry' })).toBeNull()
+    expect(screen.getByText('0 need you · 1 retrying')).toBeVisible()
     cleanup()
     http.getPreparation = vi.fn(async () => routine)
     renderRoute('/settings?group=connection', http)
     const notice = await screen.findByRole('region', { name: 'Source lookups waiting to retry' })
-    expect(within(notice).getByRole('link', { name: 'Add a Google Books API key' })).toBeVisible()
+    expect(
+      within(notice).getByRole('link', { name: 'Metadata sources 1 need you · 0 retrying' }),
+    ).toBeVisible()
   })
+
+  it.each([
+    [1, false],
+    [1, true],
+    [2, false],
+    [0, false],
+  ] as const)(
+    'attributes recovery only to one saved account (%s candidates, dirty %s)',
+    async (count, dirty) => {
+      const user = userEvent.setup()
+      const http = createHttp()
+      const saved = view()
+      const library = saved.document.libraries[0]
+      if (!library) throw new Error('fixture needs a library')
+      const current: SettingsView = {
+        ...saved,
+        document: {
+          ...saved.document,
+          providers: Array.from({ length: count }, (_, index) => ({
+            adapter: 'google_books' as const,
+            cover_enabled: false as const,
+            enabled: true,
+            name: `google-${String(index)}`,
+          })),
+          libraries: [
+            {
+              ...library,
+              provider_connections: Array.from(
+                { length: count },
+                (_, index) => `google-${String(index)}`,
+              ),
+            },
+          ],
+        },
+      }
+      const original = throttled()
+      if (!original.provider_throttling) throw new Error('fixture needs throttling')
+      const preparation = {
+        ...original,
+        provider_throttling: {
+          ...original.provider_throttling,
+          entries: original.provider_throttling.entries.map((entry) => ({
+            ...entry,
+            library: library.name,
+          })),
+        },
+      }
+      http.getSettings = vi.fn(async () => current)
+      http.getPreparation = vi.fn(async () => preparation)
+      renderRoute('/settings?group=connection', http)
+      const address = await screen.findByRole('textbox', { name: 'Browser address' })
+      if (dirty) await user.type(address, 'https://changed.invalid')
+      const link = await screen.findByRole('link', {
+        name: 'Metadata sources 1 need you · 0 retrying',
+      })
+      expect(link.getAttribute('href')).toBe(
+        count === 1
+          ? '/settings?group=providers#settings-source-google-0'
+          : '/settings?group=providers',
+      )
+      await user.click(link)
+      expect(await screen.findByText(/Request quota used up/u)).toBeVisible()
+      if (count === 1) {
+        await waitFor(() =>
+          expect(window.document.getElementById('settings-source-google-0')).toHaveFocus(),
+        )
+        expect(screen.getByLabelText('google-0 recovery')).toHaveTextContent(
+          library.display_name ?? library.name,
+        )
+        expect(
+          screen.getByText(
+            'Saving a key does not retry waiting lookups. After fixing the source, use Retry now.',
+          ),
+        ).toBeVisible()
+      } else {
+        expect(
+          screen.getByText(count === 2 ? /More than one account/u : /cannot be matched/u),
+        ).toBeVisible()
+        expect(screen.queryByLabelText('google-0 recovery')).toBeNull()
+      }
+      if (dirty) {
+        await user.click(
+          within(screen.getByRole('navigation', { name: 'Settings sections' })).getByRole(
+            'button',
+            { name: /Audiobookshelf/u },
+          ),
+        )
+        expect(screen.getByRole('textbox', { name: 'Browser address' })).toHaveValue(
+          'https://changed.invalid',
+        )
+      }
+      expect(http.writeSettings).not.toHaveBeenCalled()
+      expect(http.retryProviderRecovery).not.toHaveBeenCalled()
+    },
+  )
+
+  it('updates inline retry and owner status at the due threshold', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T12:00:00Z'))
+    try {
+      const http = createHttp()
+      http.getSettings = vi.fn(async () => view())
+      const original = throttled()
+      if (!original.provider_throttling) throw new Error('fixture needs throttling')
+      const library = document.libraries[0]
+      const throttling = original.provider_throttling
+      if (!library) throw new Error('fixture needs library')
+      http.getPreparation = vi.fn(async () => ({
+        ...original,
+        provider_throttling: {
+          ...throttling,
+          entries: [
+            {
+              library: library.name,
+              adapter: 'hardcover' as const,
+              state: 'waiting' as const,
+              reasons: ['rate_limited' as const],
+              deferred: 3,
+              remedy: null,
+              untried: false,
+              notice_at: Date.parse('2026-01-01T12:00:01Z') / 1000,
+              next_retry_at: Date.parse('2026-01-01T12:00:01Z') / 1000,
+            },
+          ],
+        },
+      }))
+      renderRoute('/settings?group=providers', http)
+      await vi.waitFor(
+        () =>
+          expect(screen.getByLabelText('hardcover recovery')).toHaveTextContent('Automatic retry'),
+        { interval: 0 },
+      )
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(999)
+      })
+      expect(screen.getByLabelText('hardcover recovery')).not.toHaveTextContent('Retry due now.')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      expect(screen.getByLabelText('hardcover recovery')).toHaveTextContent('Needs you')
+      expect(screen.getByLabelText('hardcover recovery')).toHaveTextContent('Retry due now.')
+    } finally {
+      cleanup()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([false, true])(
+    'distinguishes an empty source snapshot from a failed read (%s)',
+    async (failed) => {
+      const http = createHttp()
+      http.getSettings = vi.fn(async () => view())
+      http.getPreparation = vi.fn(async () => {
+        if (failed) throw new Error('synthetic read failure')
+        return {
+          ...idlePreparation,
+          provider_throttling: {
+            generation: 1,
+            retry: 'available' as const,
+            entries: [],
+            answered: [],
+          },
+        }
+      })
+      renderRoute('/settings?group=providers', http)
+      await screen.findByText('Get a Hardcover key')
+      await waitFor(() => expect(http.getPreparation).toHaveBeenCalled())
+      if (failed)
+        expect(await screen.findByText('Source recovery status is unavailable.')).toBeVisible()
+      else
+        await waitFor(() =>
+          expect(screen.queryByText('Source recovery status is unavailable.')).toBeNull(),
+        )
+      expect(screen.queryByRole('button', { name: 'Retry now' })).toBeNull()
+    },
+  )
 
   it('replaces the generation number with Retry now and leaves the other number rows', async () => {
     const http = createHttp()
@@ -4992,16 +5170,12 @@ describe('the libraries a metadata source is used for (#1495)', () => {
     },
     provider_capabilities: [inventaire, google, audible, openLibrary],
   })
-  const scanLine = 'Saving scans each newly ticked library. A large library takes hours or days.'
+  const scanLine =
+    'Saving scans each newly covered library once. A large library takes hours or days.'
   const pausedLine =
-    'Each newly ticked library is scanned when you resume preparation. A large library takes hours or days.'
-  const costLine = 'Each ebook that gains a cover costs one question to the cover reviewer.'
-  // What a source's own list says of its cost, read as its description.
-  const saysCost = (source: string) => {
-    const list = screen.getByRole('group', { name: `Libraries for ${source}` })
-    const notes = window.document.getElementById(list.getAttribute('aria-describedby') ?? '')
-    return notes?.textContent.includes(costLine) === true
-  }
+    'Each newly covered library is scanned once when you resume preparation. A large library takes hours or days.'
+  const costLine =
+    'Each ebook that gains a cover uses one question to the cover reviewer. The total is unknown.'
   const coverReviewer = labsAt(3, {
     keys_configured: { anthropic: true, openai: false, openrouter: false },
     mappings: {
@@ -5052,6 +5226,9 @@ describe('the libraries a metadata source is used for (#1495)', () => {
     expect(await screen.findByText('Settings saved and in use.')).toBeVisible()
     expect(sourceLibraries('Inventaire')).toEqual({ [ebooksTitle]: true })
     expect(screen.queryByText(scanLine)).toBeNull()
+    await user.click(screen.getByRole('checkbox', { name: ebooksTitle }))
+    expect(screen.queryByLabelText('Source assignment changes')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled()
   })
 
   it('edits one value from both sections', async () => {
@@ -5171,33 +5348,28 @@ describe('the libraries a metadata source is used for (#1495)', () => {
     expect(screen.queryByText(/newly ticked library/u)).toBeNull()
   })
 
-  it('says what covers cost only for an ebook cover source while the cover reviewer is on', async () => {
+  it('summarizes libraries once across sources and both editors, with conditional reviewer use', async () => {
     const user = userEvent.setup()
     const http = openSources((value) => {
       value.getReviewerLabAccess = vi.fn(async () => coverReviewer)
     })
     await screen.findByRole('button', { name: 'Add Inventaire' })
-    // Nothing is read about the reviewer until a library gains a source.
     expect(http.getReviewerLabAccess).not.toHaveBeenCalled()
-    for (const name of ['Inventaire', 'Google Books', 'Audible'])
-      await user.click(screen.getByRole('button', { name: `Add ${name}` }))
-    await waitFor(() => expect(saysCost('Inventaire')).toBe(true))
-    expect(saysCost('Google Books')).toBe(false)
-    expect(saysCost('Audible')).toBe(false)
-
+    await user.click(screen.getByRole('button', { name: 'Add Inventaire' }))
+    await user.click(screen.getByRole('button', { name: 'Add Google Books' }))
+    expect(await screen.findByText(costLine)).toBeVisible()
+    expect(screen.getAllByText(scanLine)).toHaveLength(1)
+    const summary = screen.getByLabelText('Source assignment changes')
+    expect(within(summary).getByText(ebooksTitle)).toBeVisible()
     await user.click(segment('Inventaire cover evidence', 'Off'))
-    expect(saysCost('Inventaire')).toBe(false)
-
-    // Open Library serves both libraries, and only the ebook one asks about covers.
-    await user.click(screen.getByRole('button', { name: 'Add Open Library' }))
-    await waitFor(() => expect(saysCost('Open Library')).toBe(true))
-    await user.click(
-      within(screen.getByRole('group', { name: 'Libraries for Open Library' })).getByRole(
-        'checkbox',
-        { name: 'Ebooks & Audiobooks: Collected Editions' },
-      ),
-    )
-    expect(saysCost('Open Library')).toBe(false)
+    expect(screen.queryByText(costLine)).toBeNull()
+    await openSection(user, /Libraries/u)
+    expect(screen.getByText(scanLine)).toBeVisible()
+    expect(
+      within(screen.getByLabelText('Source assignment changes')).getByText(ebooksTitle),
+    ).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Discard all' }))
+    expect(screen.queryByLabelText('Source assignment changes')).toBeNull()
   })
 
   it('names no cost while no cover reviewer is on', async () => {

@@ -360,3 +360,17 @@ export const mastheadState = (data: PreparationView | undefined, now: number) =>
     fill: ringFill(data),
   }
 }
+
+// Recovery identifies an adapter and library, never a credential account.
+// Only a single saved assignment can identify the corresponding record.
+export const sourceCandidates = (
+  entry: Pick<ProviderThrottleEntry, 'library' | 'adapter'>,
+  document: SettingsView['document'],
+) => {
+  const library = document.libraries.find((item) => item.name === entry.library)
+  return document.providers.filter(
+    (source) =>
+      source.adapter === entry.adapter && library?.provider_connections.includes(source.name),
+  )
+}
+export const sourceRecordId = (name: string) => `settings-source-${encodeURIComponent(name)}`

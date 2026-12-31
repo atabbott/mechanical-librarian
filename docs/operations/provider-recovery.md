@@ -115,8 +115,9 @@ only when an item is prepared.
 After fixing a dormant cause (a key, a permission, a setting), press
 **Retry now** in the popover of the status icon in the workspace header, which
 lists every source and library with lookups waiting. Library opens that popover
-from a short source cue; Settings keeps the command in its notice. They appear
-only when a source needs you: nothing will retry
+from a short source cue. Settings shows a compact count of waits needing you
+and routine retries, with account-attributable details in Metadata sources.
+Its Retry now command appears only when a source needs you: nothing will retry
 it unless you act, its key is missing or refused, or its lookups have waited
 24 hours without recovering. Either place offers it only while some lookups
 wait, since with none it has nothing to retry. Time spent waiting for a daily quota does not

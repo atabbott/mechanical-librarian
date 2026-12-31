@@ -1,4 +1,3 @@
-import type { ReviewHttp } from '../api/http'
 import { controlId } from '../fieldControls'
 import { useCoverReviewerReady } from '../reviewerAccess'
 import { usePreparation, useReviewContext } from '../router'
@@ -9,38 +8,78 @@ import { FieldRow } from './FieldRow'
 type Source = Document['providers'][number]
 type Library = Document['libraries'][number]
 
-// What Save starts for the libraries just ticked. Each line waits until the
-// page has read what it depends on.
+// A library gained through several sources is scanned once. Both editors use
+// this summary of the same draft, rather than repeating consequences per source.
+export const SourceGainSummary = ({ draft, saved }: { draft: Document; saved: Document }) => {
+  const gained = draft.libraries.filter((library) =>
+    library.provider_connections.some(
+      (name) =>
+        !saved.libraries
+          .find((item) => item.name === library.name)
+          ?.provider_connections.includes(name),
+    ),
+  )
+  return gained.length ? <GainedNotes draft={draft} saved={saved} gained={gained} /> : null
+}
+
 const GainedNotes = ({
-  source,
+  draft,
+  saved,
   gained,
-  http,
 }: {
-  source: Source
+  draft: Document
+  saved: Document
   gained: readonly Library[]
-  http: ReviewHttp
 }) => {
+  const { http } = useReviewContext()
   const paused = usePreparation().data?.paused
   const reviewerReady = useCoverReviewerReady(http)
   const asksReviewer =
     reviewerReady &&
-    gained.some((library) => library.media_kind !== 'audiobook') &&
-    servesKind(source.adapter, 'ebook') &&
-    hasCoverSwitch(source) &&
-    source.cover_enabled
+    gained.some(
+      (library) =>
+        library.media_kind !== 'audiobook' &&
+        draft.providers.some(
+          (source) =>
+            library.provider_connections.includes(source.name) &&
+            !saved.libraries
+              .find((item) => item.name === library.name)
+              ?.provider_connections.includes(source.name) &&
+            servesKind(source.adapter, 'ebook') &&
+            hasCoverSwitch(source) &&
+            source.cover_enabled,
+        ),
+    )
   return (
-    <>
-      {paused === undefined ? null : (
+    <div role="group" className="settings-source-notes" aria-label="Source assignment changes">
+      {gained.length <= 3 ? (
+        <p>{gained.map((library) => library.display_name ?? library.name).join(', ')}</p>
+      ) : (
+        <details>
+          <summary>{gained.length} newly covered libraries</summary>
+          <ul>
+            {gained.map((library) => (
+              <li key={library.name}>{library.display_name ?? library.name}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {paused === undefined ? (
+        <p>Preparation status is unavailable. Scan timing will be known when it answers.</p>
+      ) : (
         <p>
           {paused
-            ? 'Each newly ticked library is scanned when you resume preparation. A large library takes hours or days.'
-            : 'Saving scans each newly ticked library. A large library takes hours or days.'}
+            ? 'Each newly covered library is scanned once when you resume preparation. A large library takes hours or days.'
+            : 'Saving scans each newly covered library once. A large library takes hours or days.'}
         </p>
       )}
       {asksReviewer ? (
-        <p>Each ebook that gains a cover costs one question to the cover reviewer.</p>
+        <p>
+          Each ebook that gains a cover uses one question to the cover reviewer. The total is
+          unknown.
+        </p>
       ) : null}
-    </>
+    </div>
   )
 }
 
@@ -61,7 +100,6 @@ export const SourceLibraries = ({
   saved: readonly Library[]
   onToggle: (library: string, ticked: boolean) => void
 }) => {
-  const { http } = useReviewContext()
   const fieldId = `provider.${source.name}.libraries`
   const notesId = controlId(`${fieldId}.notes`)
   const uses = (library: Library | undefined) =>
@@ -91,7 +129,6 @@ export const SourceLibraries = ({
           </fieldset>
           <div className="settings-source-notes" id={notesId}>
             {listed.some(uses) ? null : <p>Tick a library to use this source.</p>}
-            {gained.length ? <GainedNotes source={source} gained={gained} http={http} /> : null}
           </div>
         </>
       ) : (

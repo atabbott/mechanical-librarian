@@ -9487,7 +9487,7 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                     source_libraries.get_by_role("checkbox", checked=True)
                 ).to_have_count(128)
                 saving_scans = page.get_by_text(
-                    "Saving scans each newly ticked library. A large library "
+                    "Saving scans each newly covered library once. A large library "
                     "takes hours or days.",
                     exact=True,
                 )

@@ -39,7 +39,17 @@ characters shows none of them. Turning a source off keeps its key and
 removes its covers and library assignments. Adding or enabling a source
 turns on covers and selects every library it serves. Change those selections
 under the source or under Libraries. Saving scans each library that gained a
-source, or waits for preparation to resume if paused.
+source once, or waits for preparation to resume if paused. The save tray lists
+those libraries once across all added sources, from either editor. Removing an
+assignment does not add a scan to that summary. Known cover-review use appears
+there without estimating a total.
+
+The compact source status separates waits needing you from automatic retries.
+Metadata sources puts each wait's library, reason and next step beside its
+saved account when the assignment identifies one account. An ambiguous or
+unknown account stays separate. Recovery links select a record only when it
+is identifiable. Saving a key does not retry waiting lookups; Retry now acts
+on waiting lookups in every library without saving the draft.
 
 Each library lists its languages by name, the first marked Preferred, with
 buttons to move, remove or add one, up to eight.
