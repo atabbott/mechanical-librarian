@@ -9543,11 +9543,18 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                     source_libraries.get_by_role("checkbox", checked=True)
                 ).to_have_count(128)
                 saving_scans = page.get_by_text(
-                    "Saving scans each newly ticked library. A large library "
-                    "takes hours or days.",
+                    "Saving scans 128 newly covered libraries once. Large libraries "
+                    "take hours or days.",
                     exact=True,
                 )
                 expect(saving_scans).to_be_visible()
+                page.get_by_role("button", name="Review changes").click()
+                expect(
+                    page.get_by_role(
+                        "list", name="Newly covered libraries"
+                    ).get_by_role("listitem")
+                ).to_have_count(128)
+                page.get_by_role("button", name="Hide changes").click()
                 segment("Use Inventaire", "Off").click()
                 expect(segment("Use Inventaire", "Off")).to_have_attribute(
                     "aria-pressed", "true"
@@ -9629,17 +9636,17 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
 
                 # #967: the audiobook sources that state a cover asset of
                 # their own carry an owner-visible switch; the two that restate
-                # Audible's carry none, and the heading names the provider
-                # while the instance name stays beside it. #2014, #1495: a
+                # Audible's carry none. Sole-account headings name only the
+                # provider. #2014, #1495: a
                 # cover source starts on with its cover evidence on, and the
                 # owner can still turn it off.
                 page.get_by_role("button", name="Add Audible").click()
                 page.get_by_role("button", name="Add Audnexus").click()
                 expect(
-                    page.get_by_role("heading", name="Audible audible_catalog")
+                    page.get_by_role("heading", name="Audible", exact=True)
                 ).to_be_visible()
                 expect(
-                    page.get_by_role("heading", name="Audnexus audnexus")
+                    page.get_by_role("heading", name="Audnexus", exact=True)
                 ).to_be_visible()
                 expect(
                     page.get_by_role("group", name="Audnexus cover evidence")
@@ -9935,16 +9942,18 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 assert page.get_by_role("button", name="Save settings").count() == 0
                 choose_section("Metadata sources")
                 expect(
-                    page.get_by_role("heading", name="Audible audible_catalog")
+                    page.get_by_role("heading", name="Audible", exact=True)
                 ).to_be_visible()
                 # Each cover source shows its saved value read-only.
                 for heading in (
-                    "Audible audible_catalog",
-                    "Inventaire inventaire",
+                    "Audible",
+                    "Inventaire",
                 ):
                     expect(
                         page.locator(".settings-record")
-                        .filter(has=page.get_by_role("heading", name=heading))
+                        .filter(
+                            has=page.get_by_role("heading", name=heading, exact=True)
+                        )
                         .locator(".settings-field-row")
                         .filter(has_text="Cover evidence")
                     ).to_contain_text("On")

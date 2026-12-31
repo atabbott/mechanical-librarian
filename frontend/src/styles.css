@@ -140,17 +140,6 @@ h2 { margin-bottom:.35rem; }
 /* Library-level provider throttling (#1282): the connection-notice language, wrapping at every width; empty, it and its live regions take no space. */
 .provider-throttle-notice { width:min(100%,98rem); margin:0 auto 1rem; padding:.8rem 1rem; border:1px solid var(--notice); border-radius:.75rem; color:var(--ink); background:var(--notice-soft); white-space:normal; overflow-wrap:anywhere; }
 .provider-throttle-notice.is-empty { margin:0 auto; padding:0; border:0; background:none; }
-/* Entries sit far enough apart that two padded link targets never overlap (#1367). */
-.provider-throttle-notice ul { display:grid; gap:2rem; margin:0; padding:0; list-style:none; }
-/* Leading leaves room for a remedy link's 3px focus ring between lines. */
-.provider-throttle-notice li { min-width:0; color:var(--soft); font-size:.82rem; line-height:calc(1.3em + 4px); }
-.provider-throttle-notice li strong { color:var(--ink); }
-/* Inline after its own sentence, wrapping with it; the padding is each line's touch target, not layout.
-   16px clears 44px with headroom for each platform's font metrics (#1367). */
-.provider-throttle-notice li a { padding-block:16px; color:var(--accent-strong); font-weight:650; }
-/* The padded target's ring would cross the lines around it; ring each line's text instead. */
-.provider-throttle-notice li a:focus-visible { outline:none; }
-.provider-throttle-notice li a:focus-visible > span { outline:3px solid var(--focus); outline-offset:0; }
 .provider-throttle-retry { margin-top:.7rem; }
 .provider-throttle-notice.is-empty .provider-throttle-retry { margin:0; }
 .provider-throttle-retry:first-child, .provider-throttle-retry > .provider-throttle-outcome:first-child { margin-top:0; }
@@ -888,6 +877,7 @@ html[data-masthead='static'] .cm-policy-sidebar { position:relative; top:auto; m
 .settings-tray .cm-finish-summary { grid-template-columns:minmax(0,1fr) auto; align-items:center; column-gap:.75rem; }
 .settings-tray .cm-finish-summary > span,.settings-tray .cm-finish-summary > p { grid-column:1; }
 .settings-tray .cm-finish-summary > span { white-space:normal; }
+.settings-tray .cm-finish-summary > .settings-source-notes { grid-column:1 / -1; }
 .settings-review-toggle { grid-column:2; grid-row:1 / span 2; min-height:44px; padding:.45rem .7rem; border-color:var(--line-strong); color:var(--accent-strong); background:var(--surface); white-space:nowrap; }
 .settings-tray-status { margin:0; color:var(--soft); font-size:.75rem; line-height:1.4; outline:none; }
 .settings-tray-status.is-problem { color:var(--danger); font-weight:650; }
@@ -921,6 +911,10 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
   .settings-change-review li { grid-template-columns:minmax(0,1fr); }
   .settings-heading { align-items:start; flex-direction:column; }
   .settings-tray .cm-finish-summary { grid-template-columns:minmax(0,1fr); }
+  /* Source consequences leave both actions on one row at normal phone text.
+     The rem-based minimum still wraps them when text is enlarged. */
+  .settings-tray:has(.settings-source-notes) .cm-finish-actions { grid-template-columns:repeat(auto-fit,minmax(min(100%,7rem),1fr)); }
+  .settings-tray:has(.settings-source-notes) .cm-finish-actions button { min-height:44px; }
   .settings-review-toggle { grid-column:1; grid-row:auto; justify-self:start; max-width:100%; white-space:normal; }
 }
 /* A field's label and control sit side by side only while the sheet has room
@@ -2936,3 +2930,13 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .cm-activity-status.is-compact .cm-activity-status-copy { display:flex; flex-wrap:wrap; align-items:center; gap:.25rem .85rem; }
 .cm-activity-status.is-compact .cm-activity-status-copy :is(h2,p,a,button) { margin:0; }
 .cm-activity-status.is-compact:empty { display:none; }
+
+/* Settings keeps source status compact; recovery belongs to its source record. */
+.settings-source-status-bar { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem 1rem; background:var(--surface); border-color:var(--line); }
+.settings-source-status { display:flex; flex:1 1 20rem; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.5rem; min-height:44px; color:var(--ink); }
+.settings-source-status span { color:var(--soft); font-size:.82rem; }
+.settings-source-status-bar .provider-throttle-retry { margin:0; flex:1 1 20rem; }
+.settings-source-recovery { padding:.75rem 1rem; margin:.75rem 0; background:var(--notice-soft); border-left:3px solid var(--notice); overflow-wrap:anywhere; }
+.settings-source-recovery p { margin:.35rem 0; font-size:.82rem; line-height:1.5; }
+.settings-source-recovery a { display:inline-flex; min-height:44px; align-items:center; margin-right:1rem; }
+.settings-record[id] { scroll-margin-top:7rem; }

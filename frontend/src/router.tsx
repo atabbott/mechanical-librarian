@@ -23,6 +23,7 @@ import {
   useState,
 } from 'react'
 
+import type { SettingsView } from './api/http'
 import type { ComponentPropsWithRef } from 'react'
 import type { createMemoryHistory } from '@tanstack/react-router'
 import {
@@ -66,14 +67,12 @@ import { handoffNeedsLibraryNames } from './writeConsent'
 import { type ShowLibraryListing, useLibraryVisit } from './libraryVisit'
 import { DirectEntryFallback, RouteFailure, RoutePending } from './components/RouteStates'
 import {
-  entryKey,
   fileManagedRetry,
   needsYou,
   nextNoticeAt,
-  providerLabels,
-  remedyLabel,
+  sourceCandidates,
+  sourceRecordId,
   retryRecovered,
-  throttleLine,
   timerDelay,
   useProviderRetry,
 } from './providerThrottling'
@@ -769,17 +768,19 @@ export const PreparationNotice = ({ routeIdentity }: { routeIdentity: string }) 
  * the server composes the projection, so an outcome is announced into a region
  * that already exists. Empty, none of them takes any space.
  */
-export const ProviderThrottleNotice = () => {
+export const ProviderThrottleNotice = ({ settings }: { settings: SettingsView['document'] }) => {
   const { data, queryClient, http } = usePreparation()
   const container = useRef<HTMLElement>(null)
   const controlFocused = useRef(false)
   const throttling = data?.provider_throttling ?? null
   const [clock, setClock] = useState(0)
   const now = new Date()
-  // Only the entries that need the owner; routine waits live in the masthead.
+  // Separate owner waits from routine retries; details live beside the source.
   const entries = (throttling?.entries ?? []).filter((entry) => needsYou(entry, now.getTime()))
+  const targetEntry = entries.length === 1 ? entries[0] : undefined
+  const candidates = targetEntry ? sourceCandidates(targetEntry, settings) : []
+  const targetSource = candidates.length === 1 ? candidates[0] : undefined
   const retryable = (throttling?.entries ?? []).some((entry) => entry.deferred > 0)
-  const names = useLibraryName(http, entries.length > 0)
   const retry = useProviderRetry(http, queryClient, throttling, 'notice')
   const pressedHere = retry.press?.origin === 'notice'
   const status = pressedHere ? retry.status : ''
@@ -822,8 +823,8 @@ export const ProviderThrottleNotice = () => {
   return (
     <section
       ref={container}
-      className={`provider-throttle-notice${entries.length || status || refusal ? '' : ' is-empty'}`}
-      aria-label={entries.length ? 'Source lookups waiting to retry' : undefined}
+      className={`provider-throttle-notice settings-source-status-bar${throttling?.entries.length || status || refusal ? '' : ' is-empty'}`}
+      aria-label={throttling?.entries.length ? 'Source lookups waiting to retry' : undefined}
       onFocus={() => {
         controlFocused.current = true
       }}
@@ -832,28 +833,19 @@ export const ProviderThrottleNotice = () => {
         if (event.relatedTarget !== null || document.hasFocus()) controlFocused.current = false
       }}
     >
-      {entries.length ? (
-        <ul>
-          {entries.map((entry) => (
-            <li key={entryKey(entry)}>
-              <span>
-                <strong>
-                  {providerLabels[entry.adapter]} · {names.name(entry.library)}:
-                </strong>{' '}
-                {throttleLine(entry, now)}
-              </span>
-              {entry.remedy ? (
-                <>
-                  {' '}
-                  <Link to="/settings" search={{ group: 'providers' }}>
-                    {/* The ring hugs this text, not the padded target. */}
-                    <span>{remedyLabel(entry.remedy)}</span>
-                  </Link>
-                </>
-              ) : null}
-            </li>
-          ))}
-        </ul>
+      {throttling && throttling.entries.length > 0 ? (
+        <Link
+          className="settings-source-status"
+          to="/settings"
+          search={{ group: 'providers' }}
+          hash={targetSource ? sourceRecordId(targetSource.name) : ''}
+        >
+          <strong>Metadata sources</strong>{' '}
+          <span>
+            {entries.length} {entries.length === 1 ? 'needs' : 'need'} you ·{' '}
+            {throttling.entries.length - entries.length} retrying
+          </span>
+        </Link>
       ) : null}
       {/* Mounted whenever the projection exists, so before any outcome. */}
       {throttling ? (

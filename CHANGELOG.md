@@ -59,6 +59,10 @@ brackets are GitHub issues.
   saved something of its own during the check. If the check is interrupted it
   asks again by itself, and it checks again when a library gets its first
   prepared change (#2990, #2995).
+- Settings separates source waits needing you from automatic retries and puts
+  recovery beside the identifiable source account. Its save summary lists each
+  newly covered library once, with scan timing and known cover-review use
+  (#3058).
 - Adding back a library is no longer refused when you removed it before turning
   Automatic on. Its books are decided in Automatic once it is added, also when
   you add it at the moment you turn Automatic on (#2953, #3048).
