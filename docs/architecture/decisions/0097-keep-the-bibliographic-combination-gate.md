@@ -361,3 +361,13 @@ here, and ADR-0092's body is unchanged.
   regenerates the tables of [the ledger](../../product/admission-rule-ledger.md)
   and of [the A3 analysis](../../product/bibliographic-combination-gate.md)
   byte for byte.
+
+## Amendment: proven records that give different series (#3014)
+
+- Status: accepted (2026-12-30, by the owner)
+
+An empty series asks when two records proven to be this book give different
+series, whichever of them the title allows. It does not matter that one of the
+two could not be taken because the title holds its name. The owner sees both.
+A series is no disagreement when it is part of the one taken, when its own
+record could not fill the field, or when the title gives it another number.

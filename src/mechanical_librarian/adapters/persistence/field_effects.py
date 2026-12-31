@@ -97,6 +97,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _RETRIED_STALE_SQL,
     _RETRY_ROOM_SQL,
     _RETRY_ROUNDS_SQL,
+    _RETURNED_CHANGE_SQL,
     _STOPPED_WRITE_CURRENT_SQL,
     _active_generation_automatic_sql,
 )
@@ -1624,7 +1625,16 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 if persisted_identity != attempted_identity:
                     raise FieldEffectError("idempotency_conflict")
                 if (
-                    persisted.state in {"superseded", "abandoned"}
+                    (
+                        persisted.state in {"superseded", "abandoned"}
+                        # Its work left the case and is back on it (#2944).
+                        or self._connection.execute(
+                            "SELECT 1 FROM field_effects WHERE plan_id=? AND "
+                            + _RETURNED_CHANGE_SQL,
+                            (operation.plan.plan_id,),
+                        ).fetchone()
+                        is not None
+                    )
                     and operation.plan.authority.origin == "automatic_policy"
                     and self._connection.execute(
                         "SELECT current FROM field_effect_authorities WHERE decision_id=?",
@@ -1666,7 +1676,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                     document = canonical_effect_json(operation.to_data())
                     self._connection.execute(
                         "UPDATE field_effects SET state='planned',attempt=0,updated_at=?,document=? "
-                        "WHERE plan_id=? AND state IN ('superseded','abandoned')",
+                        "WHERE plan_id=? AND state IN ('superseded','abandoned','stale')",
                         (operation.updated_at, document, operation.plan.plan_id),
                     )
                     self._record_field_effect_event(

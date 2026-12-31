@@ -325,6 +325,8 @@ def test_a_file_name_leaves_only_on_the_signed_in_page(
     announced: list[object] = []
     mounted.census.attach_updates(announced.append)
     support = SupportBundle((("operations", repository.operational_snapshot),))
+    # The server's own check would meet the fault too, when its thread is late.
+    monkeypatch.setattr(mounted.census, "start", lambda: None)
     with _signed_in(
         tmp_path,
         repository,
@@ -354,7 +356,8 @@ def test_a_file_name_leaves_only_on_the_signed_in_page(
         if '"mount_census"' in line
     ]
     # The first walk, the one with the fault, and the store that is refused.
-    assert [set(event) for event in events] == [{"event", "outcome", "code"}] * 3
+    assert len(events) == 3, events
+    assert all(set(event) == {"event", "outcome", "code"} for event in events)
     assert events[-1]["code"] == "store"
 
 

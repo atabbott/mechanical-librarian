@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 
-import { fields, policyRepresentationGuidance } from '../src/policyFields'
+import { fieldDefaults, fields, policyRepresentationGuidance } from '../src/policyFields'
 
 it('offers every option the guidance explains, each by its own name', () => {
   const explained = Object.keys(policyRepresentationGuidance).sort()
@@ -13,4 +13,11 @@ it('offers every option the guidance explains, each by its own name', () => {
       .flatMap((field) => Object.keys(field.optionLabels).map((option) => `${field.key}:${option}`))
       .sort(),
   ).toEqual(explained)
+})
+
+it.each([
+  ['explicit', 'unsupported', 'unsupported'],
+  ['tags', 'ask', 'off'],
+])('resolves an omitted %s setting', (key, destination, option) => {
+  expect(fieldDefaults[key]).toEqual({ destination, option })
 })

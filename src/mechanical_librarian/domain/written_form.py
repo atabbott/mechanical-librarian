@@ -178,6 +178,48 @@ def names_one_person(left: str, right: str) -> bool:
     )
 
 
+_NAME_TITLES: Final = frozenset(
+    "dr prof professor sir dame mr mrs ms jr sr phd md".split()
+)
+
+
+def names_may_be_one_person(left: str, right: str) -> bool:
+    """Whether two names could be one person's, where the books agree already.
+
+    Wider than `names_one_person`: a form of address or "Jr." is ignored, and
+    an initial stands for any name it begins ("L. Marsh", "Lena Marsh"). The
+    family names must be equal, and "Jr." is never "Sr.". It proves nothing on
+    its own; it only keeps a record from being called another book's (#2936).
+    """
+    if names_one_person(left, right):
+        return True
+    if {"jr", "sr"} <= {
+        part.strip(".,") for name in (left, right) for part in name_key(name).split()
+    }:
+        return False
+    short, long = sorted(
+        (
+            [
+                word
+                for part in name_key(_joined_initials_parted(value)).split()
+                if (word := part.strip(".,")) and word not in _NAME_TITLES
+            ]
+            for value in (left, right)
+        ),
+        key=len,
+    )
+    return (
+        len(short) > 1
+        and len(long) - len(short) <= 2
+        and _NAME_JOINS.isdisjoint((*short, *long))
+        and short[-1] == long[-1]
+        and all(
+            one == other or min(len(one), len(other)) == 1 and one[0] == other[0]
+            for one, other in zip(short[:-1], long, strict=False)
+        )
+    )
+
+
 def people_written_alike(
     left: tuple[str, ...],
     right: tuple[str, ...],

@@ -45,6 +45,9 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.proposal_set import admitted_source_records
 from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.genre_reports import sourced_genre_report
+from tests.support.level_answers import SYNOPSIS, _refused, _synopsis
+from tests.support.level_answers import _report as _refused_report
+from tests.support.refused_identities import PROVIDER
 from tests.support.rereading_library import Reader, reader
 
 LIBRARY_TITLE = "Example Series 03 - Example Title"
@@ -282,6 +285,33 @@ def test_a_book_matching_save_during_a_kept_read_checks_the_book(
     # The check keeps the reading's own mark: the book is still asked again
     # within the week.
     assert _mark(work) == work.now + RESEARCH_INTERVAL_SECONDS
+
+
+@pytest.mark.parametrize("scheduled", [True, False], ids=["scheduled", "ordinary"])
+def test_a_book_matching_save_during_a_kept_read_proposes_a_book_with_no_case(
+    tmp_path: Path, scheduled: bool
+) -> None:
+    """The same for a finished book with no case, whose stored report the wider
+    level fills an empty description from (#2927)."""
+    report = _refused_report(_refused(_synopsis()), actionable=False)
+    work = reader(tmp_path, report, description_fill="automatic")
+    connection = work.store.repository._connection
+
+    def state() -> tuple[str, str | None]:
+        return connection.execute(
+            "SELECT outcome,no_case_level FROM review_preparation_work"
+        ).fetchone()
+
+    assert state() == ("no_case", "identifier")
+
+    work.during = lambda repository: repository.align_book_matching(
+        "title_and_creator", work.now
+    )
+    work.read(_unavailable(report, PROVIDER), scheduled=scheduled)
+
+    assert state()[0] == "case"
+    assert work.load().report_id == report.report_id
+    assert work.offered("description") == [SYNOPSIS]
 
 
 # The comparison itself, lane by lane: two ISBNs, so each source asks two

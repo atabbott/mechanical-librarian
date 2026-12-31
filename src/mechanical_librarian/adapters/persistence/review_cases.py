@@ -1321,7 +1321,10 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
                 + " THEN 'automatic_safety_suspended' ELSE NULL END) AS cause,"
                 "CASE WHEN "
                 + _ASKED_BESIDE_PROPOSAL_SQL
-                + " THEN 1 ELSE 0 END AS policy_attention,"
+                # Like a policy question, a manual choice from the current
+                # Book matching offer need not appear in the live proposal.
+                + " OR result.manual_bibliographic_attention=1 "
+                "THEN 1 ELSE 0 END AS policy_attention,"
                 "CASE WHEN "
                 + _pin_record_sql("rc.review_case_id", "result.destination", False)
                 + " THEN 1 ELSE 0 END AS pin_changed,"

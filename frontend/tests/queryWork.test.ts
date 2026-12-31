@@ -878,3 +878,38 @@ it('starts polling when a mounted view is given an interval, and polls the key i
   await pass(5_000)
   expect(read.mock.calls).toEqual([[['activity', 'one']], [['activity', 'two']]])
 })
+
+it('leaves a static result alone when a background update arrives', async () => {
+  const { client, options, reads, pass } = timed()
+  onTestFinished(
+    new QueryObserver(client, { ...options, staleTime: 'static' }).subscribe(() => undefined),
+  )
+  void invalidateBackgroundQueries(client, { queryKey: options.queryKey })
+  await pass(0)
+  expect(reads).toHaveLength(0)
+  expect(client.getQueryState(options.queryKey)?.isInvalidated).toBe(true)
+})
+
+it('reports a failed background read when the caller requests the error', async () => {
+  const { client, options, reads } = timed()
+  onTestFinished(new QueryObserver(client, options).subscribe(() => undefined))
+  const pending = invalidateBackgroundQueries(
+    client,
+    { queryKey: options.queryKey },
+    { throwOnError: true },
+  )
+  const error = new Error('unavailable')
+  reads[0]?.reject(error)
+  await expect(pending).rejects.toBe(error)
+})
+
+it('keeps a background read alive until the last owner leaves', async () => {
+  const { client, options, reads, pass } = timed()
+  const leave = mountBackgroundWork(client)
+  onTestFinished(new QueryObserver(client, options).subscribe(() => undefined))
+  void invalidateBackgroundQueries(client, { queryKey: options.queryKey })
+  leave()
+  reads[0]?.resolve('fresh')
+  await pass(0)
+  expect(client.getQueryData(options.queryKey)).toBe('fresh')
+})

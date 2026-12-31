@@ -199,6 +199,16 @@ describe('the card marked as chosen', () => {
     expect(marked(kept, progress)).toEqual(cards)
   })
 
+  it('does not mark a matching proposal pressed on a different field', () => {
+    const subtitle = field({ destination: 'subtitle' })
+    expect(choiceSelected(subtitle, pressing('recording'), 'accept', NEW)).toBe(false)
+  })
+
+  it('keeps the library value while a carried hold suspends the automatic choice', () => {
+    const held = field({ manualHold: true, automaticDecision: automatic(NEW) })
+    expect(decisionValue(held)).toBe('Old title')
+  })
+
   it('is the owner’s recorded value while an adviser’s earlier text no longer stands', () => {
     const chosen = description({
       humanDecision: decided('accept', NEW),
@@ -509,6 +519,12 @@ describe('the card that keeps the value the case read', () => {
 
 describe('what a recorded answer is called and its value', () => {
   const pin = { state: 'in_force' } as NonNullable<Field['pin']>
+  it('leaves the pin out of a chosen label when the pin is hidden', () => {
+    const chosen = field({ humanDecision: decided('accept', NEW), pin })
+    expect(recordedAnswer(chosen, false).label).toBe('Chosen value')
+    expect(recordedAnswer(chosen, true).label).toBe('Chosen value · Pinned')
+  })
+
   it.each<[string, Partial<Field>, ReturnType<typeof recordedAnswer>]>([
     [
       'chosen',

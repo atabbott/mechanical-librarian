@@ -65,14 +65,19 @@ from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBind
 from mechanical_librarian.adapters.persistence.genre_answers import genre_hold
 from mechanical_librarian.adapters.persistence.genre_lists import (
     current_genre_list,
+    current_library_resolution,
     genre_list_current,
 )
 from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
 from mechanical_librarian.adapters.persistence.level_live_set import (
     level_fills_changed,
     live_proposal_now,
+    target_level,
 )
-from mechanical_librarian.adapters.persistence.level_sql import _reconciled_level_sql
+from mechanical_librarian.adapters.persistence.level_sql import (
+    _TARGET_LEVEL_SQL,
+    _reconciled_level_sql,
+)
 from mechanical_librarian.adapters.persistence.preparation_presentation import (
     follow_requeued_works,
     mark_preparation_recovery,
@@ -119,6 +124,10 @@ from mechanical_librarian.application.review_pipeline import (
 from mechanical_librarian.domain.audio_inspection import MAX_AUDIO_TRACKS
 from mechanical_librarian.domain.audiobook_corroboration import recording_unmatched
 from mechanical_librarian.domain.automatic_decision import SAFETY_CATEGORY_LANES
+from mechanical_librarian.domain.level_proposal_set import (
+    level_fillable_fields,
+    level_filled_options,
+)
 from mechanical_librarian.domain.metadata_policy import (
     ResolvedMetadataPolicy,
     human_review_destinations,
@@ -149,6 +158,7 @@ from mechanical_librarian.domain.review_case import (
     is_actionable,
 )
 from mechanical_librarian.domain.rich_metadata_preview import sourceless_genre_tidy
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 if TYPE_CHECKING:
     from mechanical_librarian.adapters.persistence.activity_documents import (
@@ -427,6 +437,132 @@ _MATCHING_UNCHECKED_SQL = (
 )
 
 
+# A library added back while preparation is paused is enrolled at Resume, which
+# checks its works then: checking them now would reopen its old scan before it
+# is enrolled (#2569).
+_NOT_WAITING_FOR_RESUME_SQL = (
+    "AND NOT EXISTS(SELECT 1 FROM review_preparation_presentation AS deferred "
+    "WHERE deferred.row_kind='deferred_enrollment' "
+    "AND deferred.connection_name=w.connection_name "
+    "AND deferred.library_name=w.library_name) "
+)
+# Each finished work with no case that last ended under another level than the
+# configured one, whose report is still current for its item and its file, and
+# what decides whether a level could fill it: its target, and whether it is an
+# audiobook (#2927).
+_FINISHED_AT_ANOTHER_LEVEL_SQL = (
+    "SELECT w.work_id,w.report_id,w.connection_name,w.library_name,w.item_id,"
+    "json_extract(mr.document,'$.target.fields'),"
+    "json_type(mr.document,'$.audio')<>'null' "
+    "FROM review_preparation_work w JOIN current_review_packages c "
+    "ON c.connection_name=w.connection_name AND c.library_name=w.library_name "
+    "AND c.item_id=w.item_id AND c.report_id=w.report_id "
+    "AND c.proposal_set_id=w.proposal_set_id AND c.review_case_id IS NULL "
+    "JOIN current_metadata_reports f ON f.connection_name=w.connection_name "
+    "AND f.library_name=w.library_name AND f.item_id=w.item_id "
+    "AND f.file_identity=w.file_identity AND f.report_id=w.report_id "
+    "JOIN metadata_reports mr ON mr.report_id=w.report_id "
+    "WHERE w.state='complete' AND w.outcome='no_case' "
+    "AND w.no_case_level IS NOT "
+    + _TARGET_LEVEL_SQL
+    + " "
+    + _NOT_WAITING_FOR_RESUME_SQL
+)
+
+
+def forget_checked_levels(
+    connection: sqlite3.Connection, policies: Iterable[ResolvedMetadataPolicy]
+) -> None:
+    """Have finished works with no case checked at any level again, where the
+    policy about to be activated fills other fields than the active one, or
+    fills them otherwise (#2927).
+
+    `no_case_level` then says nothing, and the next save, scan or start checks
+    the works. A library without a policy here is not configured now, so its
+    works are checked when it is added back. Runs in the caller's transaction.
+    """
+    unchanged = [
+        policy.library
+        for policy in policies
+        if (active := current_library_resolution(connection, policy.library))
+        is not None
+        and level_filled_options(active) == level_filled_options(policy)
+    ]
+    connection.execute(
+        "UPDATE review_preparation_work SET no_case_level=NULL "
+        "WHERE no_case_level IS NOT NULL "
+        "AND library_name NOT IN (SELECT value FROM json_each(?))",
+        (json.dumps(unchanged),),
+    )
+
+
+def _propose_unfilled_again(
+    connection: sqlite3.Connection,
+    updated_at: int,
+    *,
+    libraries: Collection[tuple[str, str]] | None = None,
+    work_id: str | None = None,
+) -> bool:
+    """Propose finished works with no case again after the level changed, when
+    it could fill one of their empty fields, and return whether any was queued
+    (#2927).
+
+    Runs in the caller's transaction and evaluates no work there: the current
+    target and the library's policy say what a level could fill, and the
+    proposal stage reads the stored report. A work none of whose fields a
+    level could fill is marked as checked, so the next save leaves it alone. A
+    work whose report predates a verified write is left for its next read,
+    because that report no longer says what the book holds, and at the
+    ``identifier`` level nothing is filled beyond the proposal it has.
+    """
+    level = target_level(connection)
+    if level is WorkIdentityLevel.IDENTIFIER:
+        return False
+    listed = None if libraries is None else frozenset(libraries)
+    policies: dict[str, ResolvedMetadataPolicy | None] = {}
+    queued: list[str] = []
+    for work, report_id, name, library, item, fields, audiobook in connection.execute(
+        _FINISHED_AT_ANOTHER_LEVEL_SQL
+        + ("" if work_id is None else "AND w.work_id=? ")
+        + "ORDER BY w.work_id",
+        () if work_id is None else (work_id,),
+    ).fetchall():
+        if listed is not None and (name, library) not in listed:
+            continue
+        if library not in policies:
+            policies[library] = current_library_resolution(connection, library)
+        policy = policies[library]
+        if policy is None or not level_fillable_fields(
+            policy,
+            {
+                field["destination"]: (field["state"], field["value"])
+                for field in json.loads(fields)
+            },
+            bool(audiobook),
+        ):
+            connection.execute(
+                "UPDATE review_preparation_work SET no_case_level=? WHERE work_id=?",
+                (level.value, work),
+            )
+        elif not connection.execute(
+            _PREDATES_VERIFIED_WRITE_SQL, (report_id, name, library, item)
+        ).fetchone()[0]:
+            queued.append(work)
+    for work in queued:
+        connection.execute(
+            "UPDATE review_preparation_work SET stage='proposal',state='queued',"
+            "attempt=0,recovery_attempt=0,retry_not_before=0,proposal_set_id=NULL,"
+            "failure_code=NULL,failure_root=NULL,outcome=NULL,updated_at=? "
+            "WHERE work_id=?",
+            (updated_at, work),
+        )
+    _join_latest_scan(connection, tuple(queued))
+    for work in queued:
+        _reopen_latest_scan(connection, work, updated_at)
+    follow_requeued_works(connection, queued, updated_at)
+    return bool(queued)
+
+
 def request_matching_check(
     connection: sqlite3.Connection,
     work_identity_level: str,
@@ -463,6 +599,9 @@ def request_matching_check(
     library's addition, if it is added back before then, conflicts with it
     (#2657). A library added back is checked when it is enrolled: when the
     save that adds it takes effect, or at Resume while preparation is paused.
+
+    A finished work with no case has nothing to project. One the level could
+    fill an empty field of is proposed again (`_propose_unfilled_again`).
     """
     connection.execute(
         "UPDATE review_preparation_owner_control SET work_identity_level=? WHERE singleton=1",
@@ -475,13 +614,7 @@ def request_matching_check(
         "w.connection_name,w.library_name "
         + _MATCHING_UNCHECKED_SQL
         + "AND w.state IN ('complete','failed','stale') "
-        # A library added back while preparation is paused is enrolled at
-        # Resume, which checks its works then: checking them now would reopen
-        # its old scan before it is enrolled (#2569).
-        + "AND NOT EXISTS(SELECT 1 FROM review_preparation_presentation AS deferred "
-        "WHERE deferred.row_kind='deferred_enrollment' "
-        "AND deferred.connection_name=w.connection_name "
-        "AND deferred.library_name=w.library_name) "
+        + _NOT_WAITING_FOR_RESUME_SQL
         + ("" if review_case_id is None else "AND c.review_case_id=? ")
         + "ORDER BY w.work_id",
         (work_identity_level, work_identity_level)
@@ -536,6 +669,8 @@ def request_matching_check(
     )
     if rows and not projections:
         refresh_preparation_presentation(connection, updated_at)
+    if review_case_id is None:
+        _propose_unfilled_again(connection, updated_at, libraries=libraries)
 
 
 # Whether the current cover comparison `consideration` has a reviewer answer
@@ -2374,6 +2509,13 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 self._connection, action.scan_id, selected, completed_at
             )
             refresh_preparation_presentation(self._connection, completed_at)
+            # A save skips the works of a library that is not configured; its
+            # next scan finds what the level has changed since (#2927).
+            _propose_unfilled_again(
+                self._connection,
+                completed_at,
+                libraries=((action.connection, action.library),),
+            )
             transaction.commit(after_commit=self.commit_review_pipeline_claim)
             return
         except BaseException as error:
@@ -3074,6 +3216,11 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     if target[0] == "complete"
                     else "NULL"
                 )
+                + (
+                    ",no_case_level=" + _TARGET_LEVEL_SQL
+                    if target[0] == "complete" and action.stage == "admission"
+                    else ""
+                )
                 + ",updated_at=?"
                 + (",failure_count=0" if target[0] == "complete" else "")
                 + assignment
@@ -3728,6 +3875,16 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         # the save checks a finished work (#2991).
         if review_case_id is not None and self._check_kept_case_matching(
             action.action_id, review_case_id, completed_at
+        ):
+            return "queued"
+        # And a book with no case, when the level it was proposed under is not
+        # the one saved since (#2927).
+        if (
+            review_case_id is None
+            and outcome != "evidence_only"
+            and _propose_unfilled_again(
+                self._connection, completed_at, work_id=action.action_id
+            )
         ):
             return "queued"
         return "complete"
