@@ -192,12 +192,14 @@ _BOOK_RANGE: Final = (
     rf"\b(?:books|volumes)\s+(?:one|{_COUNT}|[ivx]{{1,4}})"
     rf"\s*(?:[-\u2013\u2014&,]|(?:and|to|through)\b)\s*(?:{_COUNT}|[ivx]{{1,4}})\b"
 )
-_ONE_VOLUME_WORDS: Final = r"\bomnibus\b|\b(?:in|into)\s+(?:one|a\s+single)\s+volume\b"
+_ONE_VOLUME_WORDS: Final = (
+    r"\bomnibus\b|\b(?:in|into)\s+(?:(?:this\s+)?one|a\s+single)\s+volume\b"
+)
 _SEVERAL_BOOKS_TITLE: Final = re.compile(
     rf"{_ONE_VOLUME_WORDS}|{_BOOK_RANGE}|\bbox(?:ed)?[ -]?sets?\b"
     r"|\b(?:first|second|last|final)\s+half\s+of\b"
     rf"|\b(?:{_COUNT})(?:\s+(?:complete\s+)?(?:books|novels|novellas)\s+in\s+"
-    r"|-in-)(?:one|1)\b(?!\s+(?!volume|book)\w)",
+    r"|-in-)(?:one|1)\b(?!\s+(?!volume|book|edition|collection|bundle)\w)",
     re.IGNORECASE,
 )
 # In a description the words count only beside the books they join, in one

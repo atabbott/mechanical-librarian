@@ -291,6 +291,7 @@ def _record(
         pytest.param({"subtitle": "Two Novels in One Volume"}, id="one-volume"),
         pytest.param({"subtitle": "Two Complete Novels in One"}, id="in-one"),
         pytest.param({"subtitle": "A Slough 2-in-1"}, id="2-in-1"),
+        pytest.param({"subtitle": "3-in-1 Edition"}, id="3-in-1-edition"),
         pytest.param({"subtitle": "The Slough Boxed Set"}, id="boxed-set"),
         pytest.param({"subtitle": "A Slough House Omnibus"}, id="omnibus"),
         pytest.param(
@@ -303,6 +304,10 @@ def _record(
         pytest.param(
             {"description": "This single volume holds Books 1-2 of the tales."},
             id="description-single-volume",
+        ),
+        pytest.param(
+            {"description": "All three novels are gathered in this one volume."},
+            id="description-this-one-volume",
         ),
         pytest.param(
             {"description": "This one-volume edition collects all three novels."},
