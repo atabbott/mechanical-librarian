@@ -3967,12 +3967,12 @@ describe('Policy keyboard focus (#1288)', () => {
     ],
   }
 
-  // The page focuses its chapter one frame after it mounts, so each test lets
+  // The page focuses its heading one frame after it mounts, so each test lets
   // the page settle first (#1552).
   const renderIdentity = async (http = createHttp()) => {
     renderRoute('/policy?section=identity', http)
     const title = await screen.findByRole('region', { name: 'Title and subtitle' })
-    await waitFor(() => expect(document.getElementById('policy-identity')).toHaveFocus())
+    await waitFor(() => expect(document.getElementById('policy-heading')).toHaveFocus())
     return title
   }
 
@@ -4969,4 +4969,18 @@ it('does not confirm Automatic while its permission review is unavailable (#3057
   expect(http.policyCommand).not.toHaveBeenCalled()
   await user.click(within(review).getByRole('button', { name: 'Cancel' }))
   expect(screen.getByRole('button', { name: 'Review return to Automatic' })).toHaveFocus()
+})
+
+it('starts Policy at its heading and keeps chapter navigation explicit (#3057)', async () => {
+  const user = userEvent.setup()
+  renderRoute('/policy')
+  const heading = await screen.findByRole('heading', { name: 'Library policy' })
+  await waitFor(() => expect(heading).toHaveFocus())
+  expect(window.scrollTo).toHaveBeenCalledWith({ top: 0 })
+  await user.click(
+    within(screen.getByRole('navigation', { name: 'Policy chapters' })).getByRole('button', {
+      name: 'Publication',
+    }),
+  )
+  await waitFor(() => expect(document.getElementById('policy-publication')).toHaveFocus())
 })

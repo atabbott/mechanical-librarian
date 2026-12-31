@@ -679,6 +679,7 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
       finishMessageRef.current?.focus({ preventScroll: true })
   }, [noticeShown])
 
+  const enteredPolicy = useRef(false)
   useEffect(() => {
     const held = document.activeElement
     const frame = requestAnimationFrame(() => {
@@ -692,9 +693,15 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
               } as Record<string, string>
             )[window.location.hash]
           : undefined
-      const descriptionLink = linked !== undefined
-      const target = document.getElementById(linked ?? `policy-${activeChapter}`)
-      if (focusChapter(target, held) && descriptionLink) target?.scrollIntoView({ block: 'start' })
+      const entry = !enteredPolicy.current && activeChapter === 'identity' && !linked
+      enteredPolicy.current = true
+      const target = document.getElementById(
+        entry ? 'policy-heading' : (linked ?? `policy-${activeChapter}`),
+      )
+      if (focusChapter(target, held)) {
+        if (entry) window.scrollTo({ top: 0 })
+        else target?.scrollIntoView({ block: 'start' })
+      }
     })
     return () => cancelAnimationFrame(frame)
   }, [activeChapter])
@@ -742,7 +749,9 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
     <div className="cm-policy-route" data-route-focus tabIndex={-1}>
       <header className="cm-page-heading">
         <div>
-          <h1>Library policy</h1>
+          <h1 id="policy-heading" tabIndex={-1}>
+            Library policy
+          </h1>
         </div>
       </header>
       <PolicyAutomatic

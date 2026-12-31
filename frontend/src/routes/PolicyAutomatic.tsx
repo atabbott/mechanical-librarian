@@ -74,36 +74,45 @@ export const PolicyAutomatic = ({
     consent.error instanceof BuildMismatchError || prepared.error instanceof BuildMismatchError
   return (
     <section className="cm-policy-automatic" aria-label="Active Automatic policy">
-      <PolicySafety
-        {...safety}
-        key={safety.posture.posture}
-        writeStatus={writeStatus}
-        reviewScopeKnown={current !== undefined && !consent.isFetching}
-        reviewScope={() => void consent.refetch()}
-      />
-      <p>
-        {automaticFields} of {fields.length} field rules use Automatic in the active policy.
-      </p>
-      <p>{writeStatus}</p>
-      {stale ? (
-        <StaleBuildRead lead="Current prepared changes and write status could not be loaded." />
-      ) : (
-        <>
+      <div className="cm-policy-summary">
+        <div>
+          <PolicySafety
+            {...safety}
+            key={safety.posture.posture}
+            writeStatus={writeStatus}
+            reviewScopeKnown={current !== undefined && !consent.isFetching}
+            reviewScope={() => void consent.refetch()}
+          />
           <p>
-            {automatic === undefined
-              ? consent.isPending
-                ? 'Loading prepared changes…'
-                : 'Prepared automatic changes are unavailable.'
-              : automatic === 0
-                ? 'No automatic changes are prepared.'
-                : `${automatic.toLocaleString('en-US')} automatic ${automatic === 1 ? 'change' : 'changes'} prepared.`}
+            {automaticFields} of {fields.length} field rules{' '}
+            {automaticFields === 1 ? 'uses' : 'use'} Automatic in the active policy.
           </p>
-          {human ? (
+        </div>
+        <p className="cm-policy-write-status">{writeStatus}</p>
+        <div className="cm-policy-prepared-counts">
+          <p>
+            {stale
+              ? 'Prepared automatic changes are unavailable.'
+              : automatic === undefined
+                ? consent.isPending
+                  ? 'Loading prepared changes…'
+                  : 'Prepared automatic changes are unavailable.'
+                : automatic === 0
+                  ? 'No automatic changes are prepared.'
+                  : `${automatic.toLocaleString('en-US')} automatic ${automatic === 1 ? 'change' : 'changes'} prepared.`}
+          </p>
+          {!stale && human ? (
             <p>
               {human.toLocaleString('en-US')} prepared {human === 1 ? 'change was' : 'changes were'}{' '}
               chosen by you.
             </p>
           ) : null}
+        </div>
+      </div>
+      {stale ? (
+        <StaleBuildRead lead="Current prepared changes and write status could not be loaded." />
+      ) : (
+        <>
           {consent.isError ? (
             <button type="button" onClick={() => void consent.refetch()}>
               Retry write status and counts
@@ -140,17 +149,20 @@ export const PolicyAutomatic = ({
                   <p>
                     {count === 0
                       ? 'No automatic changes are prepared.'
-                      : `${(count ?? 0).toLocaleString('en-US')} automatic changes prepared at this check.`}{' '}
+                      : `${(count ?? 0).toLocaleString('en-US')} automatic ${count === 1 ? 'change' : 'changes'} prepared at this check.`}{' '}
                     These use the active policy. Reviewing them grants no permission.
                   </p>
                   {groups?.map((group) => (
-                    <section key={`${group.library}:${group.destination}`}>
+                    <section
+                      className="policy-preview-library cm-policy-prepared"
+                      key={`${group.library}:${group.destination}`}
+                    >
                       <h3>
                         {libraryName(group.library)} · {destinationLabel(group.destination)}
                       </h3>
                       <RowGroup
                         label="Chosen automatically"
-                        count={`${group.count.toLocaleString('en-US')} changes`}
+                        count={`${group.count.toLocaleString('en-US')} ${group.count === 1 ? 'change' : 'changes'}`}
                         open
                         rows={group.rows.map((row) => ({
                           work: row.work,
@@ -164,8 +176,9 @@ export const PolicyAutomatic = ({
                       />
                       {group.count > group.rows.length ? (
                         <p>
-                          {(group.count - group.rows.length).toLocaleString('en-US')} more changes
-                          are not shown here. Activity has the full write-plan download.
+                          {(group.count - group.rows.length).toLocaleString('en-US')} more{' '}
+                          {group.count - group.rows.length === 1 ? 'change is' : 'changes are'} not
+                          shown here. Activity has the full write-plan download.
                         </p>
                       ) : null}
                     </section>

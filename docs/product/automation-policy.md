@@ -132,6 +132,13 @@ Policy page says so.
 Policy runs in one of three modes: Human review, Preview or Automatic.
 Automatic decisions are recorded and written only in Automatic. Preview records
 what policy would do without deciding or writing, so you can start there.
+Library policy opens with the active mode, its Automatic field count and
+independent write status. Prepared automatic changes are separate from your
+choices. See changes checks the current plan on request and shows bounded
+examples with current and new values; Activity holds the full plan and write
+permission review. The summary follows the active policy while you edit a draft.
+Returning from Preview first reviews existing work and current write permission;
+unavailable permission status must be checked again before confirmation.
 Turning on Automatic reprocesses the works already prepared, decides each from
 what Preview showed, then writes those decisions under your write permission.
 An automatic decision recorded before you left Automatic decides nothing
