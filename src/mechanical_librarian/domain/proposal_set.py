@@ -7619,8 +7619,12 @@ def names_another_book_than_the_link(
     # only a title that no search for the linked one would ask is another's.
     names_authors = link.anchor is not None and bool(authors)
     return all(
-        leaves_only_the_series(title, other, series)
-        or leaves_only_the_series(other, title, series)
+        # A volume number is another book whatever series the evidence names.
+        any(
+            leaves_only_the_series(title, other, names)
+            or leaves_only_the_series(other, title, names)
+            for names in (series, ())
+        )
         or not names_authors
         and not _asked_titles(title) & _asked_titles(other)
         and (strict or not _titles_read_alike(title, other, series))

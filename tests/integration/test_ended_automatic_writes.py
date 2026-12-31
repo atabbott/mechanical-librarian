@@ -22,12 +22,20 @@ from mechanical_librarian.application.continuous_field_effects import (
 )
 from mechanical_librarian.application.field_effects import GuardedFieldApplication
 from mechanical_librarian.domain.field_effect import (
+    FIELD_EFFECT_HISTORY_LIMIT,
+    FIELD_EFFECT_ROUND_EVENTS,
     FieldEffectOperation,
     FieldEffectPlan,
 )
 from mechanical_librarian.domain.metadata_report import TargetDestination
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
-from tests.support.book_matching_rechecks import _save
+from tests.support.book_matching_rechecks import (
+    _PAYLOAD,
+    _cover_stage,
+    _Level,
+    _save,
+)
+from tests.support.cover_producers import _source
 from tests.support.level_answers import SYNOPSIS, _refused, _report, _synopsis
 from tests.support.prepared_library import (
     PRODUCER,
@@ -73,6 +81,19 @@ class _Write:
         self.scheduler.wake()
         self.scheduler.schedule()
         return self.library.root.get_field_effect(self.plan.plan_id)
+
+    def end_and_return(self, at: int) -> None:
+        """What a changed value and its return leave behind, without a scan:
+        the change ended, and an episode of its case opened after that."""
+        self.library.root.transition_field_effect(
+            self.plan.plan_id, "planned", "stale", at, "target_changed"
+        )
+        self.library.root._connection.execute(
+            "INSERT OR REPLACE INTO review_case_episodes("
+            "review_case_id,decision_floor,event_floor) "
+            "SELECT ?,0,max(rowid) FROM field_effect_events",
+            (self.plan.authority.review_case_id,),
+        )
 
     def kinds(self) -> list[str]:
         return [
@@ -197,3 +218,58 @@ def test_a_change_the_owner_has_answered_over_stays_ended(
 
     assert write.plan.authority.decision_id not in library.pending()
     assert write.schedule(80).state == "stale"
+
+
+def test_a_change_returns_only_while_its_history_has_room(
+    library: Library, tmp_path: Path
+) -> None:
+    """Activity reads a change's whole history, at most
+    `FIELD_EFFECT_HISTORY_LIMIT` events."""
+    assert library.held is not None
+    before = library.held.authors
+    write = _Write.planned(library, tmp_path, "authors")
+    _read(library, _ELSEWHERE, 60)
+    assert write.send().state == "stale"
+    _read(library, before, 70)
+    for at in range(80, 80 + FIELD_EFFECT_HISTORY_LIMIT):
+        if write.schedule(at).state != "planned":
+            break
+        write.end_and_return(at)
+    room = FIELD_EFFECT_HISTORY_LIMIT - FIELD_EFFECT_ROUND_EVENTS
+    assert room < len(write.kinds()) <= room + 2
+    assert library.pending() == []
+    assert library.root.field_effect_activity_transitions(write.plan.plan_id)
+
+
+def test_an_ended_change_the_owner_asked_for_stays_ended(tmp_path: Path) -> None:
+    """Only Automatic's own changes are planned again. The owner's answer comes
+    back as a new one, with its own change."""
+    with prepared(tmp_path, automatic=False, library_model="publication") as library:
+        library.root.record_human_decision(
+            accept(library.case(), "authors", "owner-authors-choice-01", 45)
+        )
+        write = _Write.planned(library, tmp_path, "authors")
+        write.end_and_return(60)
+
+        assert library.pending() == []
+        assert write.schedule(70).state == "stale"
+
+
+def test_a_cover_that_ended_waits_to_be_chosen_again(tmp_path: Path) -> None:
+    """A return chooses the cover afresh, so its ended change stays ended even
+    where the case and the choice are the ones it had."""
+    level = _Level()
+    with prepared(
+        tmp_path,
+        automatic=True,
+        covers=(_source(2, _PAYLOAD, embedded=True),),
+        cover_order="fixed_source_order",
+        before_projection=_cover_stage(level),
+        library_model="publication",
+    ) as library:
+        level.now = library.now
+        write = _Write.planned(library, tmp_path, "cover")
+        write.end_and_return(60)
+
+        assert write.plan.authority.decision_id not in library.pending()
+        assert write.schedule(70).state == "stale"

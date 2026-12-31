@@ -125,6 +125,35 @@ def test_a_book_the_level_cannot_fill_ends_again_with_no_case(
         assert _work(library) == ("complete", "complete")
 
 
+def test_a_book_read_before_its_last_write_waits_for_its_next_read(
+    finished: Prepared, tmp_path: Path
+) -> None:
+    """Its stored report still shows the field empty that Automatic has since
+    filled, so no level proposes anything from it."""
+    with finished() as library:
+        _save(library, _WIDE, at=40)
+        _settle(library, 41)
+        scheduler, service, target = applier(library, tmp_path)
+        library.root.grant_field_effect_consents(
+            "primary", ("ebooks",), ("description",), 50
+        )
+        library.now[0] = 51
+        scheduler.schedule()
+        (operation,) = planned(library).values()
+        target.seed(operation.plan)
+        assert service.apply(operation.plan.plan_id).state == "verified"
+
+        _save(library, _IDENTIFIER, at=60)
+        _settle(library, 61)
+        assert _state(library) == ("complete", "complete", "no_case", _IDENTIFIER)
+        evaluated = len(library.evaluations)
+
+        _save(library, _WIDE, at=70)
+        assert _state(library) == ("complete", "complete", "no_case", _IDENTIFIER)
+        _settle(library, 71)
+        assert len(library.evaluations) == evaluated
+
+
 def test_a_field_automatic_may_not_write_leaves_the_book_finished(
     finished: Prepared,
 ) -> None:

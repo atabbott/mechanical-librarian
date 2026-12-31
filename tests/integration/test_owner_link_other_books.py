@@ -18,6 +18,8 @@ from mechanical_librarian.adapters.providers.hardcover_metadata import (
 from mechanical_librarian.application.metadata_report import ProviderBinding
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
+    ClaimScope,
+    LocalClaim,
     MetadataReport,
     TargetDestination,
 )
@@ -140,11 +142,12 @@ def _ebook(
     linked_authors: tuple[str, ...] | None = (LINKED_AUTHOR,),
     linked_genre: str | None = None,
     found_genres: str = "Fantasy",
+    file_series: str | None = None,
 ) -> MetadataReport:
     """An ebook linked to an edition Open Library holds, whose own ISBN finds
     `found` at Hardcover and Google Books. Google Books also holds the linked
     edition by `linked_authors`, which no source names when None, and
-    Hardcover does with `linked_genre`."""
+    Hardcover does with `linked_genre`. The file names `file_series`."""
     path = prep._store(tmp_path)
     prep._link(path, "ebooks", "ebook", EDITION_LINK)
     linked = (
@@ -164,7 +167,25 @@ def _ebook(
             google_volumes((FILE_ISBN, *found), *linked, silent=prep.ISBN),
             _linked_edition(),
         ),
-        (FILE_ISBN_CLAIM,),
+        (
+            FILE_ISBN_CLAIM,
+            *(
+                ()
+                if file_series is None
+                else (
+                    LocalClaim.create(
+                        kind=ClaimKind.SERIES,
+                        observed=file_series,
+                        canonical=file_series,
+                        excerpt=file_series,
+                        applicability="not_applicable",
+                        checksum="not_applicable",
+                        applicability_basis="not_applicable",
+                        scope=ClaimScope.WORK,
+                    ),
+                )
+            ),
+        ),
     )
     link = report.owner_link
     assert link is not None and link.outcome == "admitted"
@@ -246,6 +267,7 @@ def test_another_books_genres_are_not_joined_to_the_linked_books(
     }
 
 
+@pytest.mark.parametrize("file_series", [None, "Tide Cycle"], ids=["alone", "series"])
 @pytest.mark.parametrize(
     ("found", "other"),
     [
@@ -254,15 +276,19 @@ def test_another_books_genres_are_not_joined_to_the_linked_books(
         pytest.param(f"Harbour Saga 1: {LINKED_TITLE}", False, id="series-in-front"),
         pytest.param(f"{LINKED_TITLE} (Harbour Saga)", False, id="series-behind"),
         pytest.param(f"{LINKED_TITLE}: A Novel", False, id="subtitle"),
+        pytest.param(f"{LINKED_TITLE} (Tide Cycle, #2)", False, id="series-number"),
         pytest.param(f"{LINKED_TITLE} (Book 2)", True, id="volume"),
+        pytest.param(f"{LINKED_TITLE}: Book 2", True, id="volume-as-subtitle"),
+        pytest.param(f"{LINKED_TITLE}, Vol. 2", True, id="volume-after-a-comma"),
         pytest.param(f"Volume 2: {LINKED_TITLE}", True, id="volume-in-front"),
         pytest.param(f"More {LINKED_TITLE}", True, id="another-title"),
     ],
 )
 def test_a_title_written_differently_is_the_same_book(
-    tmp_path: Path, found: str, other: bool
+    tmp_path: Path, found: str, other: bool, file_series: str | None
 ) -> None:
-    report = _ebook(tmp_path, (found, (LINKED_AUTHOR,)))
+    """A series the file names besides changes none of it."""
+    report = _ebook(tmp_path, (found, (LINKED_AUTHOR,)), file_series=file_series)
     assert {
         names_another_book_than_the_link(report, provider, candidate)
         for provider in report.providers
