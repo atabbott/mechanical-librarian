@@ -10517,15 +10517,23 @@ def test_description_advice_displays_real_persisted_outcomes(state):
                         expect(select).to_be_enabled()
                         # With advice ready no status line sits above Retry,
                         # which keeps its own gap from the choices (#2143).
+                        # Text Automatic could apply says so between the two
+                        # (#3060); the line then takes that gap.
                         retry = page.get_by_role(
                             "button", name="Retry description advice"
                         )
-                        gap = retry.evaluate(
-                            "node => Math.round(node.getBoundingClientRect().top - "
-                            "node.parentElement.previousElementSibling"
-                            ".getBoundingClientRect().bottom)"
+                        hint = page.locator(
+                            ".description-advice-preparation"
+                        ).get_by_text("Automatic can apply them for you too")
+                        expect(hint).to_have_count(1 if state == "ready" else 0)
+                        gaps = retry.evaluate(
+                            "node => { const rows = [node.parentElement"
+                            ".previousElementSibling, ...node.parentElement.children]"
+                            ".map((row) => row.getBoundingClientRect()); return rows"
+                            ".slice(1).map((row, at) => Math.round(row.top - "
+                            "rows[at].bottom)) }"
                         )
-                        assert gap == 14, gap
+                        assert gaps == ([14, 12] if state == "ready" else [14]), gaps
                         card = select.locator("xpath=ancestor::article[1]")
                         shown = card.locator(".description-choice-content strong")
                         expect(shown).to_have_text("Authored text stays text.")
