@@ -589,12 +589,9 @@ Policy rules are in the [automation policy](automation-policy.md). Each field
 leads with its setting: Automatic, Ask me, Ignore or Not supported. Limits
 appear beside each option and in activation review.
 
-Above the draft, the active mode and Automatic field count sit beside write
-status. Prepared automatic changes are counted separately from your choices;
-See changes lists their current and new values by library and field. Large
-plans show bounded examples and name the unlisted count. Activity keeps the
-full write-plan download and permission review. Returning from Preview reviews
-existing work and write permissions before turning Automatic on.
+The [active policy summary](automation-policy.md#modes-and-suspensions) separates
+automatic changes from your choices and write permission. See changes shows
+current/new values; returning from Preview requires review.
 
 Use the section picker on a phone. Discard changes asks for confirmation.
 Returning to a draft requires a fresh preview before activation. If the active
