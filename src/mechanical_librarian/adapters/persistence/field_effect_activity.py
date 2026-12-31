@@ -159,7 +159,7 @@ from mechanical_librarian.application.genre_answers import (
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.operation_admission import AdmissionClosedError
-from mechanical_librarian.application.operations import NEEDS_OWNER
+from mechanical_librarian.application.operations import NEEDS_OWNER, TARGET_REFUSALS
 from mechanical_librarian.application.review_pipeline import (
     preparation_failure_reference,
 )
@@ -8419,6 +8419,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     "target_connection",
                     "connection",
                     connection=connection,
+                    category=code if code in TARGET_REFUSALS else None,
                 )
             )
         for retry in (False, True):

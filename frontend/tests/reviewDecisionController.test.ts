@@ -99,24 +99,26 @@ describe('review decision failure contract', () => {
   })
 })
 
-// A comparison that is no longer current asks for a new one; a current one with
-// nothing to choose asks for nothing.
 it.each([
-  [false, true],
-  [true, false],
-])('asks about a cover with no actions by whether its comparison is current: %s', (...row) => {
-  const [current, asks] = row
-  const field = detail.fields[0]
-  if (!field) throw new Error('decision fixture requires one field')
-  expect(
-    actionable({
-      ...field,
-      destination: 'cover',
-      decisionActions: [],
-      coverConsideration: { current } as NonNullable<typeof field.coverConsideration>,
-    }),
-  ).toBe(asks)
-})
+  { current: false, editable: true, asks: true },
+  { current: true, editable: true, asks: false },
+  { current: false, editable: false, asks: false },
+])(
+  'checks a cover with no actions when current is $current and editable is $editable',
+  ({ current, editable, asks }) => {
+    const field = detail.fields[0]
+    if (!field) throw new Error('decision fixture requires one field')
+    expect(
+      actionable({
+        ...field,
+        destination: 'cover',
+        editable,
+        decisionActions: [],
+        coverConsideration: { current } as NonNullable<typeof field.coverConsideration>,
+      }),
+    ).toBe(asks)
+  },
+)
 
 // A browser gives `randomUUID` only to a secure page, and the server takes a
 // key of 16 to 128 bytes.

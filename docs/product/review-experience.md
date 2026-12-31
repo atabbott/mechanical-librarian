@@ -63,7 +63,8 @@ covers the claim token and container.
   the step while it fits the window, and otherwise scrolls inside itself.
   Reopening a step removes only the answers and secrets that depend on
   it. Resuming setup returns to the first incomplete step. A change in another
-  tab restores the latest recorded step.
+  tab restores the latest recorded step. If that tab finished setup, Start
+  and Change open Library.
 - The password step shows a one-line plain-HTTP notice only without HTTPS.
 - A failed connection names its cause, the address and one remedy. The causes
   include a name that does not resolve, a refused connection, an unverified

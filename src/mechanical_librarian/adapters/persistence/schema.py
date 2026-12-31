@@ -990,6 +990,12 @@ def _review_case_field_fact_values_sql(
         if offered
         else ""
     )
+    no_combination = (
+        "EXISTS (SELECT 1 FROM json_each(" + case_document + ",'$.results') sibling "
+        "WHERE json_extract(sibling.value,'$.destination') IN ('title','subtitle','series') "
+        "AND json_array_length(json_extract(sibling.value,'$.reasons'))=1 "
+        "AND json_extract(sibling.value,'$.reasons[0]')='no_safe_bibliographic_combination')"
+    )
     return (
         "json_extract(result.value,'$.destination'),"
         "CASE WHEN json_extract(result.value,'$.outcome')='unresolved_choice' "
@@ -1004,24 +1010,16 @@ def _review_case_field_fact_values_sql(
         )
         + " THEN 1 ELSE 0 END,CASE WHEN "
         "json_extract(result.value,'$.destination') IN ('title','subtitle','series') "
-        "AND EXISTS (SELECT 1 FROM json_each("
-        + case_document
-        + ",'$.results') sibling "
-        "WHERE json_extract(sibling.value,'$.destination') IN ('title','subtitle','series') "
-        "AND json_array_length(json_extract(sibling.value,'$.reasons'))=1 "
-        "AND json_extract(sibling.value,'$.reasons[0]')="
-        "'no_safe_bibliographic_combination') THEN 1 ELSE 0 END,CASE WHEN ("
+        "AND "
+        # A title, subtitle or series the current offer substitutes asks too,
+        # as compose_offer says; the attention predicate then drops one with
+        # no value to change to (has_owner_decision_actions).
+        + (f"({no_combination}{substituted})" if substituted else no_combination)
+        + " THEN 1 ELSE 0 END,CASE WHEN ("
         "json_extract(result.value,'$.outcome') IN "
         "('propose_change','acceptable_choice','unresolved_choice') OR ("
         "json_extract(result.value,'$.destination') IN ('title','subtitle','series') "
-        "AND EXISTS (SELECT 1 FROM json_each("
-        + case_document
-        + ",'$.results') sibling "
-        "WHERE json_extract(sibling.value,'$.destination') IN ('title','subtitle','series') "
-        "AND json_array_length(json_extract(sibling.value,'$.reasons'))=1 "
-        "AND json_extract(sibling.value,'$.reasons[0]')='no_safe_bibliographic_combination'))"
-        + substituted
-        + ") "
+        "AND " + no_combination + ")" + substituted + ") "
         f"AND EXISTS (SELECT 1 FROM json_each({alternatives}) alternative "
         "WHERE json_extract(alternative.value,'$.assessment')<>'preserves_target') "
         "THEN 1 ELSE 0 END," + _offer_rule_sql(case_document, offered_alternatives)

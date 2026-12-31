@@ -310,7 +310,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # variant word counts only as an edition label (#3004), two proven series
     # that differ ask (#3014), an unusable source name is left out (#2948), and
     # a finished work holds the Book matching level it ended under (#2927;
-    # fixed-conservative-v72, deterministic-shadow-decision-policy-v48).
+    # fixed-conservative-v72, deterministic-shadow-decision-policy-v48). A
+    # title, subtitle or series only the wider Book matching offers asks in
+    # Attention and Library as on its page (#3050).
     90: ("b353034bb56457a16adbe5760149df06e4ecafb4116197c3ab54691e49ced1f7", 3014),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}

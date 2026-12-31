@@ -11,6 +11,9 @@ from mechanical_librarian.application.configuration import (
     AUDIOBOOK_DISPATCH_ADAPTERS,
     EBOOK_DISPATCH_ADAPTERS,
 )
+from mechanical_librarian.application.review_application import (
+    REVIEW_PREPARATION_SCHEMA,
+)
 from mechanical_librarian.interfaces.web.setup_reviewer_frontend import (
     SETUP_REVIEWER_JS,
 )
@@ -399,6 +402,21 @@ const mutate=async(path,payload,form,{control,submitted,address,confirm}={})=>{
     for(const action of actions)if(action.isConnected)action.disabled=false
   }
 };
+// Once another tab finishes, the workspace no longer serves setup routes.
+// Confirm it with one authenticated read. Never replay the owner's press.
+const resolveSetupFailure=async failure=>{
+  if(failure.status!==404||failure.message!=='unavailable')return failure;
+  try{
+    const response=await fetch('/api/v1/review-preparation',{
+      credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)
+    });
+    const body=await response.json();
+    if(response.status===401&&body?.schema_version==='review-error-v1'&&body.error?.code==='unauthorized')return {status:401};
+    if(response.status!==200||body?.schema_version!==preparationSchema||!Array.isArray(body.libraries))return failure;
+    location.replace('/library?lens=all');
+    return null
+  }catch{return failure}
+};
 const reopen=async step=>{
   const label=steps.find(([id])=>id===step)?.[1]||step;
   try{
@@ -407,8 +425,15 @@ const reopen=async step=>{
     confirmation=null;
     await load();
     announce(`${label} reopened`)
-  }catch(e){
+  }catch(failure){
+    const e=await resolveSetupFailure(failure);
+    if(!e)return;
     const code=refusal(e);
+    const form=main.querySelector('form');
+    if(failure.status===404&&form){
+      error(form,code).scrollIntoView?.({block:'nearest'});
+      return
+    }
     // Another tab rotated this form's token; reading the state again issues a fresh one.
     if(e.status===403&&e.message==='csrf')await load();
     announce(recovery(code))
@@ -1065,7 +1090,9 @@ const renderStart=async()=>{
     announce('Starting…');
     try{
       await api('/api/setup/kick-off',{method:'POST',body:JSON.stringify({expected_revision:state.revision}),mutation:true})
-    }catch(e){
+    }catch(failure){
+      const e=await resolveSetupFailure(failure);
+      if(!e)return;
       submit.removeAttribute('aria-disabled');
       if(refusal(e)==='stale'){
         await load();
@@ -1116,6 +1143,8 @@ SETUP_JS = (
         },
         separators=(",", ":"),
     )
+    + ";const preparationSchema="
+    + json.dumps(REVIEW_PREPARATION_SCHEMA)
     + ";const settingsTextValid=(value,rule)=>Array.from(value).length>=rule.minimum&&Array.from(value).length<=rule.maximum;"
     + "const settingsSecretValid=value=>settingsTextValid(value,settingsVocabulary.secret)&&new RegExp(settingsVocabulary.secret.printable_ascii,'u').test(value)&&!value.toLowerCase().startsWith(settingsVocabulary.secret.forbidden_prefix);"
     + "const settingsOpenLibraryEmailValid=value=>settingsTextValid(value,settingsVocabulary.open_library_email)&&new RegExp(settingsVocabulary.open_library_email.pattern,'u').test(value);"
