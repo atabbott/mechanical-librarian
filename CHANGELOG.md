@@ -21,8 +21,8 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
-- Opening, searching and filtering Activity no longer waits for the check of
-  its stored history, which now runs between requests (#3069).
+- Opening, searching and filtering Activity no longer runs the check of its
+  stored history, which now runs between requests (#3069).
 - **Derived regeneration required.** When two sources that are both this book
   give different series, Automatic now asks. It could write one of them when
   the title held the other's name, as "Tide Cycle and the Glass Harbour" holds
