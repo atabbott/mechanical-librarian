@@ -48,13 +48,13 @@ brackets are GitHub issues.
 - **Derived regeneration required.** With Book matching at "Same title and
   any author", a title, subtitle or series that only the wider match offers
   now counts in Library, Attention and the progress totals. The book's page
-  already asked about it (#3047).
+  already asked about it (#3050).
 - Status and support bundles distinguish a refused Audiobookshelf key,
-  denied access and a failed TLS connection (#3047).
+  denied access and a failed TLS connection (#3052).
 - After another tab finished setup, Start and Change in setup open Library
-  (#3047).
+  (#3051).
 - A cover Audiobookshelf declares in a form that cannot be read is no longer
-  treated as missing (#3047).
+  treated as missing (#3053).
 - **Derived regeneration required.** A record found by an ebook's own ISBN can
   now fill its empty series, description or genres when only the writing
   differs: several labels on the title, such as "The Glass Harbour: A Novel
