@@ -4806,7 +4806,7 @@ it('shows active rules and automatic prepared work separately from human choices
   expect(await screen.findByText('3 automatic changes prepared.')).toBeVisible()
   expect(screen.getByText('2 prepared changes were chosen by you.')).toBeVisible()
   expect(screen.getByText('Writes are off.')).toBeVisible()
-  expect(screen.getByText('11 of 14 field rules use Automatic in the active policy.')).toBeVisible()
+  expect(screen.getByText('12 of 14 field rules use Automatic in the active policy.')).toBeVisible()
   const activeCount = screen.getByText(
     /of 14 field rules use Automatic in the active policy/u,
   ).textContent
