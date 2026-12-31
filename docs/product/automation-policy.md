@@ -118,55 +118,45 @@ Amendments 2 and 6).
 
 ### Built-in policy
 
-Each field's default option is marked (default) in
-[options and defaults by media](#options-and-defaults-by-media). Every field
-defaults to Automatic except `tags` and `asin` (Ask me) and `explicit` (Not
-supported). A library may override any field, only from a configuration
-file: the browser refuses a save that changes an override.
-Choosing an option with no
-automatic effect while the field is Automatic changes it to Ask me, and the
-Policy page says so.
+Default options are marked in [the media table](#options-and-defaults-by-media).
+Eleven of 14 fields default to Automatic: `tags` and `asin` use Ask me;
+`explicit` is Not supported. Library overrides require a configuration file;
+the browser refuses to change them. Selecting an option without an automatic
+effect changes an Automatic field to Ask me.
 
 ### Modes and suspensions
 
-Policy runs in one of three modes: Human review, Preview or Automatic.
-Automatic decisions are recorded and written only in Automatic. Preview records
-what policy would do without deciding or writing, so you can start there.
-Library policy opens with the active mode, its Automatic field count and
-independent write status. Prepared automatic changes are separate from your
-choices. See changes checks the current plan on request and shows bounded
-examples with current and new values; Activity holds the full plan and write
-permission review. The summary follows the active policy while you edit a draft.
-Returning from Preview first reviews existing work and current write permission;
-unavailable permission status must be checked again before confirmation.
-Turning on Automatic reprocesses the works already prepared, decides each from
-what Preview showed, then writes those decisions under your write permission.
-An automatic decision recorded before you left Automatic decides nothing
-afterwards, so it keeps no field out of Attention.
+Policy has three modes: Human review, Preview and Automatic. Preview records
+possible outcomes without deciding or writing. Only Automatic records and
+writes automatic decisions; writes still require permission, which defaults off.
 
-Automatic stops when something fails. While automatic decisions are paused or
-suspended, work that would be automatic waits in Attention. If recording
-automatic decisions fails for one category, only that category is suspended
-(`automatic_admission_failed`). Any other recording failure causes a global
-suspension (`automatic_authority_failed`), which stops Automatic for every
-field. In Policy, Release the hold on Automatic or on one category ends it,
-which writes nothing by itself ([review case operation](../operations/review-case.md)).
+Library policy shows the active mode, Automatic field count and separate write
+status, independent of your draft. Prepared automatic changes exclude your
+choices. See changes reads bounded current/new examples on request; it grants
+nothing. Activity holds the full plan and permission review. Returning from
+Preview reviews existing work and current permission; unavailable status blocks
+confirmation. Automatic then reprocesses prepared works from Preview results
+under existing permission. Decisions from before leaving Automatic no longer
+keep fields out of Attention.
+
+Paused or suspended automatic work waits in Attention. A category's recording
+failure suspends that category (`automatic_admission_failed`); other recording
+failures suspend all Automatic (`automatic_authority_failed`). Policy's Release
+the hold controls end these suspensions without writing
+([review case operation](../operations/review-case.md)).
 
 ### Policy preview
 
-The impact preview compares the active and draft policies on at most 20
-current works, read at one moment. It changes nothing and does not read
-Audiobookshelf again. It covers all 14 fields. A change Automatic would leave
-to you is shown as left to you. A cover is described in words,
-from the comparison already made; no image is read. On an audiobook, a title
-or subtitle that Automatic holds back because it decides the two together is
-shown as left to you, and a draft that changes only Subtitle lists the title
-too. Activating still checks that the active policy has not changed, or
-been reactivated, since.
-Neither step grants write permission.
-How you read a preview is in the
-[review experience](review-experience.md#policy). Activation is in
-[review cases](../operations/review-case.md#policy-activation).
+Impact preview compares active and draft policies across all 14 fields on at
+most 20 current works in one snapshot. It changes nothing and never rereads
+Audiobookshelf. Covers use the existing comparison's words, without reading
+images. Outcomes needing your choice say left to you, including audiobook
+title/subtitle pairs Automatic holds back. A Subtitle-only draft also lists
+the title. Activation refuses if the active policy changed or was reactivated
+since preview. Neither step grants permission.
+
+See [preview presentation](review-experience.md#policy) and
+[activation](../operations/review-case.md#policy-activation).
 
 ## Qualification
 
