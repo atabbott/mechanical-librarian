@@ -327,7 +327,19 @@ export const AttentionRail = ({
         ) : (
           <p role="alert">
             Attention could not be refreshed.{' '}
-            <button type="button" onClick={() => void attention.refetch()}>
+            <button
+              type="button"
+              onClick={() =>
+                // A read that succeeds takes this button with it.
+                void attention.refetch().then((result) => {
+                  if (result.isSuccess)
+                    focusAfterRetry(
+                      () => attentionHeading.current,
+                      () => attentionRail.current,
+                    )
+                })
+              }
+            >
               Try again
             </button>
           </p>

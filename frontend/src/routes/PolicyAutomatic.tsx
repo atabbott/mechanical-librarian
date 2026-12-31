@@ -103,7 +103,8 @@ export const PolicyAutomatic = ({
           <PolicySafety
             {...safety}
             writeStatus={writeStatus}
-            reviewScopeKnown={current !== undefined && !consent.isFetching}
+            // A read paused offline has not answered either.
+            reviewScopeKnown={current !== undefined && consent.fetchStatus === 'idle'}
             reviewScope={() => void consent.refetch()}
           />
           <p>

@@ -436,3 +436,65 @@ it('clears a typed search on Escape and closes the queue from an empty one', asy
   await user.keyboard('{Escape}')
   await waitFor(() => expect(router.state.location.search.attention).toBeUndefined())
 })
+
+it('keeps a clear that is still on its way when a filter or a search follows it', async () => {
+  const http = createHttp()
+  const rows = [
+    attentionItem({ destination: 'isbn' }),
+    attentionItem({ id: 'case-2', title: 'Other Book', library: 'Audio', destination: 'authors' }),
+  ]
+  http.getAttention = vi.fn(async () => ({ total: 2, items: rows }))
+  const { router } = renderRoute(
+    '/library?attention=open&attentionLibrary=Audio&attentionField=authors',
+    http,
+  )
+  const rail = await screen.findByLabelText('Attention queue')
+  await within(rail).findByRole('button', { name: /Other Book/u })
+  await userEvent.setup().click(within(rail).getByText('Filters 2'))
+  fireEvent.click(within(rail).getByRole('button', { name: 'Clear filters' }))
+  fireEvent.change(within(rail).getByLabelText('Field'), { target: { value: 'isbn' } })
+  await waitFor(() => expect(router.state.location.search.attentionField).toBe('isbn'))
+  expect(router.state.location.search.attentionLibrary).toBeUndefined()
+
+  fireEvent.click(within(rail).getByRole('button', { name: 'Clear filters' }))
+  fireEvent.change(within(rail).getByRole('searchbox'), { target: { value: 'Book' } })
+  await waitFor(() => expect(router.state.location.search.q).toBe('Book'))
+  expect(router.state.location.search.attentionField).toBeUndefined()
+
+  // A clear pressed after a filter wins over it.
+  fireEvent.change(within(rail).getByLabelText('Field'), { target: { value: 'isbn' } })
+  fireEvent.click(within(rail).getByRole('button', { name: 'Clear filters' }))
+  await waitFor(() => expect(router.state.location.search.q).toBeUndefined())
+  expect(router.state.location.search.attentionField).toBeUndefined()
+})
+
+it('drops a field filter that names no field, from either address', () => {
+  for (const attentionField of ['__proto__', 'constructor', 'nothing', '', 7]) {
+    expect(normalizeLibrarySearch({ attentionField })).not.toHaveProperty('attentionField')
+    expect(normalizeDetailSearch({ attentionField })).not.toHaveProperty('attentionField')
+  }
+  expect(normalizeLibrarySearch({ attentionField: 'isbn' }).attentionField).toBe('isbn')
+  expect(normalizeDetailSearch({ attentionField: 'isbn' }).attentionField).toBe('isbn')
+})
+
+it('puts focus on the queue heading when a refresh that failed loads on Try again', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  let fail = false
+  http.getAttention = vi.fn(async () => {
+    if (fail) throw new ApiError(503, 'unavailable')
+    return { total: 1, items: [attentionItem()] }
+  })
+  const { queryClient } = renderRoute('/library?attention=open', http)
+  const rail = await screen.findByLabelText('Attention queue')
+  await within(rail).findByRole('button', { name: /A Book/u })
+  fail = true
+  await act(() => queryClient.refetchQueries({ queryKey: ['attention', 'workspace'] }))
+  const retry = await within(rail).findByRole('button', { name: 'Try again' })
+  fail = false
+  await user.click(retry)
+  await waitFor(() =>
+    expect(within(rail).getByRole('heading', { name: /Attention/u })).toHaveFocus(),
+  )
+  expect(within(rail).queryByRole('button', { name: 'Try again' })).toBeNull()
+})

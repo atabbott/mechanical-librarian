@@ -6694,7 +6694,7 @@ def test_the_throttling_read_takes_the_snapshot_before_the_answered_sources() ->
         cast("SQLiteProviderRecoveryStore", Recovery()),
         cast(
             "ApplicationConfiguration",
-            SimpleNamespace(providers=(), provider_recovery_generation=2),
+            SimpleNamespace(providers=(), libraries=(), provider_recovery_generation=2),
         ),
         {},
         "available",

@@ -31,7 +31,14 @@ export const useAttentionNavigation = ({
   const answeredInQueue = useRef(false)
   // Changing a decided or optional field leaves the owner where they are.
   const answeredQuestion = useRef(false)
-  const [busy, setBusy] = useState(false)
+  // The queue up to the question when its answer began: a refresh can take
+  // the answered question out of it before the answer is confirmed.
+  const answeredPast = useRef<ReadonlySet<string>>(new Set())
+  // One move at a time, for the question it started from. A newer one, as from
+  // an answer to another question, takes over from it.
+  const [moving, setMoving] = useState<{ identity: string } | null>(null)
+  const latestMove = useRef<{ identity: string } | null>(null)
+  const busy = moving?.identity === identity
   const [notice, setNotice] = useState<{ identity: string; text: string } | null>(null)
   const filtering = Boolean(
     search.attentionLibrary ?? search.attentionField ?? search.attentionReason,
@@ -43,6 +50,8 @@ export const useAttentionNavigation = ({
   // The open question's place among every row read. A filter can hide it
   // from the queue, but its answer still moves on from here.
   const place = loadedItems.findIndex(isOpen)
+  const upToOpen = () =>
+    new Set(loadedItems.slice(0, place + 1).map((item) => `${item.id}:${item.destination}`))
   const locating = Boolean(
     search.preview &&
     selectedDestination &&
@@ -74,11 +83,13 @@ export const useAttentionNavigation = ({
     !attention.isError &&
     (attention.data?.pages.length ?? 0) < pageBudget
   const move = async (step: -1 | 1, answered?: CaseDetailView['fields']) => {
-    if (busy || attention.isPlaceholderData || search.attention !== 'open') return
+    if ((busy && !answered) || attention.isPlaceholderData || search.attention !== 'open') return
     if (index < 0 && !(answered && answeredQuestion.current)) return
-    setBusy(true)
-    setNotice(null)
     const origin = identity
+    const operation = { identity }
+    latestMove.current = operation
+    setMoving(operation)
+    setNotice(null)
     // The exact case refresh rules out every answered field on this work. The
     // old queue supplies order only, never authority to offer a decided field.
     const eligible = (item: AttentionQueueItem) =>
@@ -86,13 +97,11 @@ export const useAttentionNavigation = ({
       (!answered ||
         item.id !== search.preview ||
         answered.some((field) => field.destination === item.destination && field.needsAttention))
-    const before = new Set(
-      loadedItems.slice(0, place + 1).map((item) => `${item.id}:${item.destination}`),
-    )
+    const past = place < 0 ? answeredPast.current : upToOpen()
     try {
       let result = answered ? await attention.refetch() : attention
       for (let page = 0; page <= pageBudget; page++) {
-        if (current.current !== origin) return
+        if (current.current !== origin || latestMove.current !== operation) return
         if (result.isError || result.isPlaceholderData) {
           setNotice({
             identity: origin,
@@ -103,7 +112,7 @@ export const useAttentionNavigation = ({
         const items = attentionRows(result.data).filter(eligible)
         const position = items.findIndex(isOpen)
         const target = answered
-          ? items.find((item) => !before.has(`${item.id}:${item.destination}`))
+          ? items.find((item) => !past.has(`${item.id}:${item.destination}`))
           : step === -1
             ? items[position - 1]
             : items[position + 1]
@@ -133,7 +142,7 @@ export const useAttentionNavigation = ({
         result = await attention.fetchNextPage()
       }
     } finally {
-      setBusy(false)
+      setMoving((now) => (now === operation ? null : now))
     }
   }
   return {
@@ -144,6 +153,7 @@ export const useAttentionNavigation = ({
       answering.current = identity
       answeredInQueue.current = search.attention === 'open'
       answeredQuestion.current = selectedNeedsAttention
+      answeredPast.current = upToOpen()
     },
     notice:
       notice?.identity === identity

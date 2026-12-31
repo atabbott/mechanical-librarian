@@ -312,7 +312,7 @@ const LibraryWorkRow = ({
   lens: LibraryLens
   selectedWorkRow: boolean
   retained: boolean
-  select: (work: LibraryWorkView, field: string | undefined, row: HTMLElement) => Promise<void>
+  select: (work: LibraryWorkView, field: string | undefined) => Promise<void>
   workIntent: (work: LibraryWorkView) => void
 }) => {
   const draftFields = useWorkDrafts(work.reviewCaseId)
@@ -457,7 +457,8 @@ const LibraryWorkRow = ({
             aria-describedby={
               [preparationId, summaryId, flagsId, linkId].filter(Boolean).join(' ') || undefined
             }
-            onClick={(event) => void select(work, draftFields[0], event.currentTarget)}
+            data-work-row={work.workId}
+            onClick={() => void select(work, draftFields[0])}
             onPointerEnter={() => workIntent(work)}
             onFocus={() => workIntent(work)}
           >
@@ -551,27 +552,42 @@ const WorksNotLoaded = ({
   )
 }
 
+/** Where a compact list was left for a work: its scope, scroll position and row. */
+export interface ListPosition {
+  list: string
+  top: number
+  workId: string
+}
+
 // Own the compact list's round trip independently of row rendering.
 const useCompactListReturn = (
   search: LibrarySearch,
   select: (work: LibraryWorkView, field?: string) => Promise<void>,
+  // Library holds the position: opening Attention unmounts this list.
+  returnPositionRef: RefObject<ListPosition | null>,
 ) => {
-  const returnPosition = useRef<{ list: string; top: number; row: HTMLElement } | null>(null)
+  const column = useRef<HTMLElement>(null)
+  const mounted = useRef(false)
   const listIdentity = JSON.stringify([search.lens, search.q, search.cursor])
   const selection = search.preview ?? search.work ?? search.preparation
-  // The compact list stays mounted behind the selected work. Keep its exact
-  // position and originating control for both Back to works and browser Back.
-  // A different filter/page has no claim on that position.
+  // Keep the list's exact position and originating row for both Back to works
+  // and browser Back. A different filter or page has no claim on it, and nor
+  // has a list that Attention gives way to with no work open.
   useLayoutEffect(() => {
-    const kept = returnPosition.current
+    const returning = mounted.current
+    mounted.current = true
+    const kept = returnPositionRef.current
     if (!kept || selection) return
-    returnPosition.current = null
-    if (kept.list !== listIdentity) return
+    returnPositionRef.current = null
+    if (!returning || kept.list !== listIdentity) return
     let restoreFrame = 0
     const frame = requestAnimationFrame(() => {
       restoreFrame = requestAnimationFrame(() => {
-        if (!kept.row.isConnected || !kept.row.getClientRects().length) return
-        kept.row.focus({ preventScroll: true })
+        const row = Array.from(
+          column.current?.querySelectorAll<HTMLElement>('[data-work-row]') ?? [],
+        ).find((item) => item.dataset.workRow === kept.workId)
+        if (!row?.getClientRects().length) return
+        row.focus({ preventScroll: true })
         window.scrollTo({ top: kept.top })
       })
     })
@@ -579,12 +595,13 @@ const useCompactListReturn = (
       cancelAnimationFrame(frame)
       cancelAnimationFrame(restoreFrame)
     }
-  }, [listIdentity, selection])
-  return (work: LibraryWorkView, field: string | undefined, row: HTMLElement) => {
+  }, [listIdentity, selection, returnPositionRef])
+  const selectFromList = (work: LibraryWorkView, field: string | undefined) => {
     if (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 1024px)').matches)
-      returnPosition.current = { list: listIdentity, top: window.scrollY, row }
+      returnPositionRef.current = { list: listIdentity, top: window.scrollY, workId: work.workId }
     return select(work, field)
   }
+  return { column, selectFromList }
 }
 
 /**
@@ -615,12 +632,15 @@ export const LibraryWorks = ({
   runSearch,
   submitSearch,
   select,
+  returnPositionRef,
   movePage,
   lensIntent,
   workIntent,
   pageIntent,
 }: {
   search: LibrarySearch
+  /** Where the compact list was left, kept while Attention replaces it. */
+  returnPositionRef: RefObject<ListPosition | null>
   data: LibraryView | undefined
   works: readonly LibraryWorkView[]
   /** `data` is the previous key's result, shown busy until the URL's own read settles. */
@@ -654,9 +674,9 @@ export const LibraryWorks = ({
   const navigate = useNavigate({ from: '/library' })
   const searchInput = useRef<HTMLInputElement>(null)
   const worksHeading = useRef<HTMLHeadingElement>(null)
-  const selectFromList = useCompactListReturn(search, select)
+  const { column, selectFromList } = useCompactListReturn(search, select, returnPositionRef)
   return (
-    <section className="library-works" aria-labelledby="library-works-title">
+    <section className="library-works" aria-labelledby="library-works-title" ref={column}>
       {presentation ? (
         <PreparationSummary
           presentation={presentation}
@@ -704,7 +724,9 @@ export const LibraryWorks = ({
             {shownLenses(search, summaryCounts?.new ?? 0).map((lens) => (
               <option key={lens} value={lens}>
                 {lensLabels[lens]}
-                {lens === 'new' && summaryCounts?.new ? ` (${String(summaryCounts.new)})` : ''}
+                {lens === 'new' && summaryCounts?.new
+                  ? ` (${summaryCounts.new.toLocaleString('en-US')})`
+                  : ''}
               </option>
             ))}
           </select>

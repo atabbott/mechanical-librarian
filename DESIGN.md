@@ -308,9 +308,8 @@ larger space reserved for page framing rather than individual controls.
 Width breakpoints follow one ladder: 1200px, 1024px, 760px, and 390px, with a
 320px floor. Every width query uses one of those steps, written as
 `max-width: 1199px` below 1200 and as `min-width` 1025px, 761px, or 391px for the
-range above a step. Below 1200px, detail facts move below the field heading,
-Activity ledger columns tighten, and from 761px attention becomes a contextual
-Library drawer. At 1024px, workspace columns tighten, selected Library work
+range above a step. Below 1200px, detail facts move below the field heading
+and Activity ledger columns tighten. At 1024px, workspace columns tighten, selected Library work
 replaces the index with an explicit back control, cover comparisons fold into
 one scrollable row, and a field's two choice sides stack as two boxes. At 760px, grids become
 single-column, sticky side regions become inline or compact pickers, the

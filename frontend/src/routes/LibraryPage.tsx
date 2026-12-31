@@ -79,7 +79,7 @@ import {
 import { WorkSources, WorkSummary } from './WorkSummary'
 import { AttentionRail } from './AttentionRail'
 import { type ShowLibraryListing, useLibraryListing } from '../libraryVisit'
-import { LibraryWorks } from './LibraryWorks'
+import { LibraryWorks, type ListPosition } from './LibraryWorks'
 import { useAutomaticHandling } from '../automaticHandling'
 import { RESTART_SENTENCE, workCount } from '../libraryWork'
 import { useAttentionQueue, useUpcomingWork } from '../attentionQueue'
@@ -96,8 +96,6 @@ const prefetchIntentDelay = 50
 const compactQuery = '(max-width: 1024px)'
 const compactWidth = () =>
   typeof window.matchMedia === 'function' && window.matchMedia(compactQuery).matches
-// Below this the open Attention rail is a drawer over the workspace or the
-// whole screen, never a column beside the works.
 // Whether `query` matches now, following the viewport as it changes.
 const useMediaMatch = (query: string) =>
   useSyncExternalStore(
@@ -257,6 +255,7 @@ export default function LibraryPage({
     work: string
     keys: ReadonlySet<string>
   }>({ work: '', keys: new Set() })
+  const listPosition = useRef<ListPosition | null>(null)
   const urlQuery = search.q ?? ''
   const searchIdentity = librarySearchIdentity(search)
   const locationRevision = useRouterState({
@@ -307,6 +306,7 @@ export default function LibraryPage({
       search: (current) => {
         const next = { ...current }
         delete next.work
+        delete next.attentionDetail
         return next
       },
     })
@@ -324,6 +324,8 @@ export default function LibraryPage({
     })
   }, [cleaningUp, navigate, preparationSelected, preparationState.confirmed, search.preparation])
   const hasSelection = preparationSelected || Boolean(search.preview) || selectedWork !== undefined
+  // Compact widths show the queue or the work; with no work, the queue.
+  const queueDetailOpen = hasSelection && search.attentionDetail === 'open'
   const openField = useRef<string | undefined>(undefined)
   const detailRead = useQuery({
     ...detailQuery(http, selectedReviewCaseId),
@@ -748,7 +750,7 @@ export default function LibraryPage({
   const selectedDetailReady =
     !preparationSelected &&
     Boolean(search.preview) &&
-    (search.attention !== 'open' || !compactLayout || search.attentionDetail === 'open') &&
+    (search.attention !== 'open' || !compactLayout || queueDetailOpen) &&
     Boolean(displayedIdentity) &&
     !selectedReadLoading &&
     !selectedReadError
@@ -825,7 +827,7 @@ export default function LibraryPage({
   }, [selected?.destination, selectedReviewCaseId])
   const automaticHandling = useAutomaticHandling(selected, selectedReviewCaseId)
   const attentionFocus = useAttentionRail(search.attention, {
-    detail: search.attentionDetail === 'open',
+    detail: queueDetailOpen,
     rail: attentionRail,
     heading: attentionHeading,
     toggle: attentionToggle,
@@ -950,8 +952,7 @@ export default function LibraryPage({
     changeAttention(false)
   }
   const changeAttention = (open: boolean) => {
-    // Only a narrow rail covers the work; from 761px it overlays the page,
-    // which stays where it was with the toggle in view.
+    // At 760px and below, closing the queue over an open work reveals that work.
     if (!open) {
       revealWorkspace.current = Boolean(search.preview ?? search.work) && narrowWidth()
       attentionFocus.cancelOpeningReveal()
@@ -1110,7 +1111,7 @@ export default function LibraryPage({
           ready={
             !(
               preparationSelected ||
-              (search.attention === 'open' && compactLayout && search.attentionDetail !== 'open')
+              (search.attention === 'open' && compactLayout && !queueDetailOpen)
             ) &&
             !(controller.recording || controller.reloadRequired) &&
             // A waiting work shows no decision a key could make, checked or not.
@@ -1127,9 +1128,9 @@ export default function LibraryPage({
         onOpen={(id, field, cursor) => void selectFromQueue(id, field, cursor)}
       />
       <div
-        className={`library-workspace${hasSelection ? ' has-selection' : ''}${search.attention === 'open' ? ' attention-open' : ''}${search.attentionDetail === 'open' ? ' attention-detail' : ''}`}
+        className={`library-workspace${hasSelection ? ' has-selection' : ''}${search.attention === 'open' ? ' attention-open' : ''}${queueDetailOpen ? ' attention-detail' : ''}`}
       >
-        {hasSelection && (search.attention !== 'open' || search.attentionDetail === 'open') ? (
+        {hasSelection && (search.attention !== 'open' || queueDetailOpen) ? (
           <button className="compact-workspace-back" type="button" onClick={clearSelection}>
             {search.attention === 'open' ? 'Back to Attention' : 'Back to works'}
           </button>
@@ -1190,6 +1191,7 @@ export default function LibraryPage({
             runSearch={runSearch}
             submitSearch={submitSearch}
             select={select}
+            returnPositionRef={listPosition}
             movePage={movePage}
             lensIntent={lensIntent}
             workIntent={workIntent}

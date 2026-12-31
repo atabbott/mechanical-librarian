@@ -9,7 +9,7 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 import pytest
@@ -6022,7 +6022,24 @@ def test_insets_and_columns_never_cut_a_word_short() -> None:
         assert failures == [], "\n".join(failures)
 
 
-def test_policy_summary_starts_in_view_and_prepared_changes_fit() -> None:
+@pytest.mark.parametrize(
+    "theme",
+    (
+        pytest.param("light", id="light"),
+        pytest.param("dark", id="dark"),
+    ),
+)
+@pytest.mark.parametrize(
+    ("width", "height"),
+    (
+        pytest.param(1280, 720, id="wide"),
+        pytest.param(390, 844, id="phone"),
+        pytest.param(320, 844, id="narrow"),
+    ),
+)
+def test_policy_summary_starts_in_view_and_prepared_changes_fit(
+    theme: Literal["light", "dark"], width: int, height: int
+) -> None:
     """The active policy is visible on entry; comparisons keep space at 320px."""
     with ExitStack() as stack:
         playwright = stack.enter_context(sync_playwright())
@@ -6031,56 +6048,50 @@ def test_policy_summary_starts_in_view_and_prepared_changes_fit() -> None:
         page = browser.new_page(locale="en-US")
         page.add_init_script(_LIVE_UPDATE_STREAM)
         _serve_cohort(page)
-        for dark in (False, True):
-            page.emulate_media(color_scheme="dark" if dark else "light")
-            for width, height in ((1280, 720), (390, 844), (320, 844)):
-                page.set_viewport_size({"width": width, "height": height})
-                page.goto("https://react-platform.invalid/policy")
-                heading = page.get_by_role("heading", name="Library policy")
-                expect(heading).to_be_focused()
-                # The page places this focus, so it draws no ring.
-                expect(heading).to_have_css("outline-style", "none")
-                page.evaluate(_TWO_FRAMES)
-                assert page.evaluate("scrollY") == 0
-                for target in (
-                    heading,
-                    page.get_by_role("region", name="Active Automatic policy"),
-                ):
-                    box = target.bounding_box()
-                    assert box is not None and 0 <= box["y"] < height
-                    assert box["y"] + box["height"] <= height
-                page.get_by_role("button", name="See changes", exact=True).click()
-                rows = page.locator("#policy-prepared-changes .write-plan-row")
-                rows.first.wait_for()
-                page.evaluate(_TWO_FRAMES)
-                assert page.evaluate("document.documentElement.scrollWidth") <= width
-                assert (
-                    page.evaluate(
-                        _ESCAPED_CONTROLS,
-                        ".cm-policy-automatic :is(button, summary, a)",
-                    )
-                    == []
-                )
-                for row in rows.all():
-                    spaces = row.evaluate("""node => {
-                        const work = node.querySelector('.write-plan-work');
-                        const title = work.querySelector('strong').getBoundingClientRect();
-                        const author = work.querySelector('span').getBoundingClientRect();
-                        const values = node.querySelector('.write-plan-values').getBoundingClientRect();
-                        const why = node.querySelector('.write-plan-why').getBoundingClientRect();
-                        return {author: author.top >= title.bottom || author.left > title.right,
-                            why: why.top > values.bottom};
-                    }""")
-                    assert spaces == {"author": True, "why": True}
-                for count in page.locator(
-                    "#policy-prepared-changes .write-plan-count"
-                ).all():
-                    assert (
-                        count.evaluate(
-                            "node => parseFloat(getComputedStyle(node).columnGap)"
-                        )
-                        > 0
-                    )
+        page.emulate_media(color_scheme=theme)
+        page.set_viewport_size({"width": width, "height": height})
+        page.goto("https://react-platform.invalid/policy")
+        heading = page.get_by_role("heading", name="Library policy")
+        expect(heading).to_be_focused()
+        # The page places this focus, so it draws no ring.
+        expect(heading).to_have_css("outline-style", "none")
+        page.evaluate(_TWO_FRAMES)
+        assert page.evaluate("scrollY") == 0
+        for target in (
+            heading,
+            page.get_by_role("region", name="Active Automatic policy"),
+        ):
+            box = target.bounding_box()
+            assert box is not None and 0 <= box["y"] < height
+            assert box["y"] + box["height"] <= height
+        page.get_by_role("button", name="See changes", exact=True).click()
+        rows = page.locator("#policy-prepared-changes .write-plan-row")
+        rows.first.wait_for()
+        page.evaluate(_TWO_FRAMES)
+        assert page.evaluate("document.documentElement.scrollWidth") <= width
+        assert (
+            page.evaluate(
+                _ESCAPED_CONTROLS,
+                ".cm-policy-automatic :is(button, summary, a)",
+            )
+            == []
+        )
+        for row in rows.all():
+            spaces = row.evaluate("""node => {
+                const work = node.querySelector('.write-plan-work');
+                const title = work.querySelector('strong').getBoundingClientRect();
+                const author = work.querySelector('span').getBoundingClientRect();
+                const values = node.querySelector('.write-plan-values').getBoundingClientRect();
+                const why = node.querySelector('.write-plan-why').getBoundingClientRect();
+                return {author: author.top >= title.bottom || author.left > title.right,
+                    why: why.top > values.bottom};
+            }""")
+            assert spaces == {"author": True, "why": True}
+        for count in page.locator("#policy-prepared-changes .write-plan-count").all():
+            assert (
+                count.evaluate("node => parseFloat(getComputedStyle(node).columnGap)")
+                > 0
+            )
 
 
 def test_policy_sidebar_keeps_its_header_in_view_on_short_screens() -> None:
@@ -7412,6 +7423,20 @@ def test_mobile_works_keeps_search_status_and_books_in_reach(
             page.get_by_role("button", name="Back to works").click()
             expect(first).to_be_visible()
             expect(page.get_by_role("searchbox")).to_have_value("")
+            # Attention takes the list's place, which still comes back as it was.
+            later = page.locator("button.library-work-row").nth(3)
+            later.evaluate("node => node.scrollIntoView({ block: 'center' })")
+            left = page.evaluate("scrollY")
+            assert left > 0
+            later.click()
+            expect(page.locator(".selected-work-header")).to_be_visible()
+            page.get_by_role("button", name=re.compile("^Attention")).click()
+            page.get_by_role("button", name="All works", exact=True).click()
+            page.get_by_role("button", name="Back to works").click()
+            expect(later).to_be_focused()
+            page.evaluate(_TWO_FRAMES)
+            assert abs(page.evaluate("scrollY") - left) <= 1
+            page.evaluate("window.scrollTo({ top: 0 })")
             toolbar_top = page.locator(".library-header").evaluate(
                 "node => node.getBoundingClientRect().top + scrollY"
             )

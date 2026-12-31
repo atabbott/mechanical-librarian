@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { onlineManager } from '@tanstack/react-query'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -4864,6 +4865,34 @@ it('reviews the return from Preview before sending its existing command (#3057)'
   await user.click(screen.getByRole('button', { name: 'Turn on Automatic' }))
   expect(http.policyCommand).toHaveBeenCalledWith('preview-mode/confirm-automatic', undefined)
   expect(http.activityCommand).not.toHaveBeenCalled()
+})
+
+it('holds the return to Automatic while the read of write permission is paused offline', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  vi.mocked(http.getPreviewPosture).mockResolvedValue({
+    schema_version: 'preview-posture-v1',
+    posture: 'preview',
+    authority: 'none',
+    can_leave_preview: false,
+  })
+  const { queryClient } = renderRoute('/policy', http)
+  const summary = (await screen.findByText('Preview mode is on')).closest('summary')
+  if (!summary) throw new Error('Safety summary missing')
+  await user.click(summary)
+  await user.click(screen.getByRole('button', { name: 'Review return to Automatic' }))
+  const turnOn = screen.getByRole('button', { name: 'Turn on Automatic' })
+  await waitFor(() => expect(turnOn).toBeEnabled())
+  onlineManager.setOnline(false)
+  try {
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: ['activity', 'policy-summary'] })
+    })
+    await waitFor(() => expect(turnOn).toBeDisabled())
+  } finally {
+    act(() => onlineManager.setOnline(true))
+  }
+  await waitFor(() => expect(turnOn).toBeEnabled())
 })
 
 it('keeps the mode panel open, and focus on its line, through each change of mode', async () => {

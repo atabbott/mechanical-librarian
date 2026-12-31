@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 
@@ -89,4 +89,83 @@ it('returns a compact list to its originating row and position even when a tap d
   await waitFor(() => expect(row).toHaveFocus())
   expect(scrollTo).toHaveBeenLastCalledWith({ top: 567 })
   expect(router.state.location.search).toEqual({ lens: 'needs_attention', q: 'Book' })
+})
+
+it.each([
+  ['with the work still open', true],
+  ['from the queue with no work open', false],
+] as const)('keeps the list position through Attention %s only', async (_case, open) => {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query === '(max-width: 1024px)',
+    media: query,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }))
+  const scrollTo = vi.fn()
+  vi.stubGlobal('scrollTo', scrollTo)
+  vi.stubGlobal('scrollY', 567)
+  // jsdom does not lay out elements; every connected row has a client rect.
+  const rects = vi
+    .spyOn(Element.prototype, 'getClientRects')
+    .mockReturnValue({ length: 1 } as DOMRectList)
+  try {
+    const user = userEvent.setup()
+    const { router } = renderRoute('/library?lens=needs_attention&q=Book', createHttp())
+    fireEvent.click(await screen.findByRole('button', { name: /^A Book\./u }))
+    await screen.findByRole('button', { name: 'Back to works' })
+    await user.click(screen.getByRole('button', { name: /^Attention/u }))
+    await screen.findByLabelText('Attention queue')
+    if (!open)
+      await act(async () => {
+        await router.navigate({
+          to: '/library',
+          search: { lens: 'needs_attention', q: 'Book', attention: 'open' },
+        })
+      })
+    await user.click(screen.getByRole('button', { name: 'All works' }))
+    if (open) await user.click(await screen.findByRole('button', { name: 'Back to works' }))
+    const row = await screen.findByRole('button', { name: /^A Book\./u })
+    if (open) {
+      await waitFor(() => expect(row).toHaveFocus())
+      expect(scrollTo).toHaveBeenLastCalledWith({ top: 567 })
+    } else {
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Attention/u })).toHaveFocus())
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      })
+      expect(row).not.toHaveFocus()
+    }
+    expect(router.state.location.search).toEqual({ lens: 'needs_attention', q: 'Book' })
+  } finally {
+    rects.mockRestore()
+  }
+})
+
+it('shows the queue on a compact screen when its address opens a work that is not there', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query === '(max-width: 1024px)',
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }))
+  const http = createHttp()
+  const { router } = renderRoute(
+    '/library?attention=open&attentionDetail=open&work=library_work_gone',
+    http,
+  )
+  expect(await screen.findByLabelText('Attention queue')).toBeInTheDocument()
+  await waitFor(() => expect(router.state.location.search.work).toBeUndefined())
+  expect(router.state.location.search.attentionDetail).toBeUndefined()
+  expect(document.querySelector('.attention-detail')).toBeNull()
+  expect(screen.getByLabelText('Attention queue')).toBeInTheDocument()
+})
+
+it('writes a large count of new works with a separator', async () => {
+  const http = createHttp()
+  const library = await http.getLibrary({ lens: 'all' })
+  http.getLibrary = vi.fn(async () => ({
+    ...library,
+    counts: { ...library.counts, new: 1234 },
+  }))
+  renderRoute('/library', http)
+  expect(await screen.findByRole('option', { name: 'New (1,234)' })).toBeInTheDocument()
 })

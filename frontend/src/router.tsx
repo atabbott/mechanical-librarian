@@ -30,6 +30,7 @@ import {
   ApiError,
   BuildMismatchError,
   SessionExpiredError,
+  TARGET_DESTINATIONS,
   refusalCopy,
   uncertainWriteOutcome,
 } from './api/http'
@@ -233,7 +234,7 @@ export const normalizeLibrarySearch = (search: Record<string, unknown>): Library
   const cursor = bounded(search.cursor)
   const attentionCursor = bounded(search.attentionCursor)
   const attentionLibrary = bounded(search.attentionLibrary)
-  const attentionField = bounded(search.attentionField)
+  const attentionField = TARGET_DESTINATIONS.find((name) => name === search.attentionField)
   const attentionReason = attentionReasonSearch(search.attentionReason)
   const preview = bounded(search.preview)
   // A work with no current review case has no case identity to preview, so its
@@ -265,7 +266,7 @@ export const normalizeDetailSearch = (search: Record<string, unknown>): DetailSe
   const cursor = bounded(search.cursor)
   const attentionCursor = bounded(search.attentionCursor)
   const attentionLibrary = bounded(search.attentionLibrary)
-  const attentionField = bounded(search.attentionField)
+  const attentionField = TARGET_DESTINATIONS.find((name) => name === search.attentionField)
   const attentionReason = attentionReasonSearch(search.attentionReason)
   const preparation = bounded(search.preparation)
   return {

@@ -109,14 +109,14 @@ export const useLibrarySearchNavigation = ({
                   if (pending.q) next.q = pending.q
                   else delete next.q
                 }
-                if (pending.filter) {
-                  if (pending.filter.value) next[pending.filter.key] = pending.filter.value
-                  else Reflect.deleteProperty(next, pending.filter.key)
-                }
                 if (pending.clearFilters) {
                   delete next.attentionLibrary
                   delete next.attentionField
                   delete next.attentionReason
+                }
+                if (pending.filter) {
+                  if (pending.filter.value) next[pending.filter.key] = pending.filter.value
+                  else Reflect.deleteProperty(next, pending.filter.key)
                 }
                 if (pending.attention !== undefined) delete next.attentionDetail
                 if (pending.attention === true) next.attention = 'open'
@@ -152,7 +152,15 @@ export const useLibrarySearchNavigation = ({
     searchRequestedFromRef.current = document.activeElement
     setTypedQuery({ echo: q, text: value })
     setSearchPending(true)
-    pendingSearchQuery.current = { ...pendingSearchQuery.current, q, clearFilters }
+    // A clear outlasts what is typed before it lands, and takes any filter
+    // chosen before it.
+    const pending = { ...pendingSearchQuery.current }
+    if (clearFilters) delete pending.filter
+    pendingSearchQuery.current = {
+      ...pending,
+      q,
+      clearFilters: clearFilters || Boolean(pending.clearFilters),
+    }
     scheduleSearchNavigation()
   }
   /** Opens or closes the Attention rail, committing any typed query with it. */
@@ -160,6 +168,7 @@ export const useLibrarySearchNavigation = ({
     searchRequestedFromRef.current = document.activeElement
     pendingSearchQuery.current = {
       q: searchPending ? queryText.trim() : null,
+      clearFilters: pendingSearchQuery.current?.clearFilters ?? false,
       attention: open,
     }
     scheduleSearchNavigation(0)
@@ -168,6 +177,7 @@ export const useLibrarySearchNavigation = ({
     searchRequestedFromRef.current = document.activeElement
     pendingSearchQuery.current = {
       q: searchPending ? queryText.trim() : null,
+      clearFilters: pendingSearchQuery.current?.clearFilters ?? false,
       filter: { key, value },
     }
     scheduleSearchNavigation(0)
