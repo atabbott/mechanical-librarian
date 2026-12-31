@@ -44,6 +44,12 @@ brackets are GitHub issues.
 - An automatic change that was dropped before it was sent, because the value or
   Book matching had changed, is made after all when the book returns to the same
   state. A change that was sent, or that you refused, is never repeated (#2944).
+- Two books prepared at the same time that share cover pictures no longer ask
+  the reviewer about those pictures twice. The second waits for the first
+  answer and uses it, or asks by itself where the first request failed (#3016).
+- Opening a work from Names, Genres or File health keeps that work open while
+  Library reads an earlier search for it again. It used to open Library with no
+  work chosen if the earlier answer did not list the work (#2960).
 - **Derived regeneration required.** A record found by an ebook's own ISBN can
   now fill its empty series, description or genres when only the writing
   differs: several labels on the title, such as "The Glass Harbour: A Novel

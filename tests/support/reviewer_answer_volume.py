@@ -8,6 +8,7 @@ import json
 import sqlite3
 from collections import Counter
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -90,6 +91,8 @@ class _Reviewer:
     # Each task's worst case and reported cost, in nanodollars, when its
     # questions are priced (ADR-0120); unpriced otherwise.
     prices: dict[str, int] | None = None
+    # Called with the task once its question is sent, before it is answered.
+    before_answer: Callable[[str], None] = lambda _task: None
 
     def _asked[Answer](
         self,
@@ -105,6 +108,7 @@ class _Reviewer:
             if sent is not None:
                 sent()
             self.counts[task] += 1
+            self.before_answer(task)
             if self.refusal[0] is not None:
                 raise OpenRouterReviewerError(self.refusal[0])
             return answer()
@@ -231,6 +235,8 @@ class _Volume:
     description_daily_requests: int = 5_000
     # Each task's price, as the reviewer's `prices` (ADR-0120).
     prices: dict[str, int] | None = None
+    # What the reviewer does between a question and its answer (#3016).
+    before_answer: Callable[[str], None] = lambda _task: None
     # The questions asked while the last composition's preparation read,
     # before any background wake.
     reading: int = 0
@@ -261,6 +267,7 @@ class _Volume:
                     refusal=self.refusal,
                     pictures=self.pictures,
                     prices=self.prices,
+                    before_answer=self.before_answer,
                 ),
             ),
             clock=lambda: self.now,
@@ -292,12 +299,16 @@ class _Volume:
         )
 
     @contextmanager
-    def composed(self, *, kept: bool, steps: int | None = None) -> Iterator[None]:
+    def composed(
+        self, *, kept: bool, steps: int | None = None, workers: int = 1
+    ) -> Iterator[None]:
         """Open the store and compose preparation over it; read every work
         and run the background lane until it has nothing to do. With
         ``steps``, stop after that many preparation steps, as a process
         stopped in the middle of a read, with no background wake. What the
-        reviewer was asked while preparation read is kept in ``reading``."""
+        reviewer was asked while preparation read is kept in ``reading``.
+        With more ``workers``, that many threads prepare at once after the
+        library was read, as the supervisor's lanes do."""
         repository = open_repository(self.database, cross_thread=True)
         recovery = composition.SQLiteProviderRecoveryStore.open(
             self.root / "provider-recovery.sqlite"
@@ -311,10 +322,21 @@ class _Volume:
             database_authority=repository.authority,
             provider_recovery=recovery,
             private_root=self.root / "private" if kept else None,
+            admission=repository.operation_admission,
         )
         try:
             pipeline = self._pipeline(repository, supervisor)
             pipeline.request("primary", "ebooks")
+            if workers > 1:
+                assert pipeline.run_next(1)
+                with ThreadPoolExecutor(workers) as pool:
+                    lanes = [
+                        pool.submit(
+                            lambda: all(iter(lambda: pipeline.run_next(1), False))
+                        )
+                        for _ in range(workers)
+                    ]
+                assert all(lane.result() for lane in lanes)
             for _ in range(128 if steps is None else steps):
                 if not pipeline.run_next(1):
                     break

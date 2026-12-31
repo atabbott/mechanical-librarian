@@ -116,6 +116,7 @@ export default function LibraryPage({
   data,
   retained,
   pending,
+  fetching,
   failed,
   error,
   retry,
@@ -126,6 +127,8 @@ export default function LibraryPage({
   /** `data` is the previous key's result, shown busy until the URL's own read settles. */
   retained: boolean
   pending: boolean
+  /** The URL's own read is under way, also while `data` is its earlier answer. */
+  fetching: boolean
   failed: boolean
   /** The works read's failure, which a build mismatch makes unrecoverable by another try. */
   error: unknown
@@ -284,12 +287,19 @@ export default function LibraryPage({
   const selectedReviewCaseId = search.preview ?? ''
   const [selectedWork, keepWork] = useOpenedWork(search.work, currentWorks)
   const unresolvableWork =
-    data !== undefined && !retained && Boolean(search.work) && selectedWork === undefined
+    data !== undefined &&
+    !retained &&
+    !fetching &&
+    !failed &&
+    Boolean(search.work) &&
+    selectedWork === undefined
   // URL-owned selection has to stay truthful. A ?work= that resolves to nothing
   // on the bounded page in hand, and was not opened in this session, asserts a
-  // selection the view cannot render, so it is normalised out of the URL. The
-  // entry is replaced rather than pushed, so Back still leaves for wherever the
-  // owner arrived from instead of returning to the unresolvable link.
+  // selection the view cannot render, so it is normalised out of the URL. An
+  // earlier answer to the same search says nothing about a work listed since, so
+  // this waits until the read under way has answered (#2960). The entry is
+  // replaced rather than pushed, so Back still leaves for wherever the owner
+  // arrived from instead of returning to the unresolvable link.
   useEffect(() => {
     if (!unresolvableWork) return
     void navigate({
