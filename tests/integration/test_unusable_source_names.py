@@ -8,6 +8,7 @@ import pytest
 
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.proposal_set import evaluate_report
+from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.genre_reports import (
     audiobook_genre_report,
     sourced_genre_report,
@@ -87,3 +88,24 @@ def test_a_list_with_an_unusable_person_or_series_is_left_out(
 
     assert _offered(report, destination) == []
     assert _offered(report, "title") == ["Synthetic Journey"]
+
+
+@pytest.mark.parametrize("odd", _ODD, ids=_ODD_IDS)
+@pytest.mark.parametrize("place", ["source", "file"])
+def test_an_unusable_author_leaves_that_list_out_and_the_book_is_read(
+    tmp_path: Path, place: str, odd: str
+) -> None:
+    """A partial author list would misstate the book, so the source, or the
+    file, gives no authors, and every other field is still read."""
+    named = (("Ada Example",), (odd,))
+    report = isbn_title_report(
+        current="Example Title",
+        titles=("Example Title", "Example Title"),
+        local_authors=named[place == "file"],
+        target_authors=("Ada Example",),
+        each_provider_authors=(named[0], named[place == "source"]),
+    )
+
+    assert _offered(report, "title") == ["Example Title"]
+    assert _offered(report, "authors") == [("Ada Example",)]
+    automatic_outcome(tmp_path / "case", report, "title_layout", "title")

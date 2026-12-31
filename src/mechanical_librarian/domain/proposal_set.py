@@ -132,6 +132,7 @@ from mechanical_librarian.domain.metadata_report import (
     listed_credit_authors,
     manifestation_publication_compatible,
     manifestation_publication_contradicted,
+    names_no_value,
     normalize_date_value,
     normalize_title,
     owner_link_lanes,
@@ -5555,7 +5556,9 @@ def _local_contributor_displays(
             and claim.role == role
         )
         if not claims or any(
-            claim.state is not FieldState.VALID or claim.canonical is None
+            claim.state is not FieldState.VALID
+            or claim.canonical is None
+            or names_no_value(claim.canonical)
             for claim in claims
         ):
             continue
@@ -5589,7 +5592,9 @@ def _provider_contributor_displays(
                 if claim.kind is kind and claim.scope is scope and claim.role == role
             )
             if not claims or any(
-                claim.state is not FieldState.VALID or claim.value is None
+                claim.state is not FieldState.VALID
+                or claim.value is None
+                or names_no_value(claim.value)
                 for claim in claims
             ):
                 continue
@@ -5944,23 +5949,6 @@ def _local_list_observations(
                 )
             )
     return values
-
-
-def names_no_value(name: str | None) -> bool:
-    """Whether a source's name holds text no value of a field can (#2948).
-
-    A source may send a character that a title or a name refuses, such as a
-    zero-width space. A tag of that kind is left out of its source's list. A
-    person or a series is not: the rest of that list would misstate the book,
-    so its source gives none.
-    """
-    if name is None:
-        return False
-    try:
-        normalize_title(name)
-    except ReportValueError:
-        return True
-    return False
 
 
 def _provider_list_observations(
@@ -11404,7 +11392,6 @@ __all__ = [
     "mark_stripped_member",
     "mark_stripped_title",
     "names_another_book_than_the_link",
-    "names_no_value",
     "only_another_book",
     "other_book_references",
     "same_name_letters",

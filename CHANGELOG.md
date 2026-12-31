@@ -37,9 +37,10 @@ brackets are GitHub issues.
 - **Derived regeneration required.** Saving a wider Book matching now also fills
   empty descriptions, genres and series on finished books that had nothing left
   to decide. They used to wait for their next read (#2927).
-- **Derived regeneration required.** A source tag with a hidden character in its
-  name no longer stops the whole book from being prepared. That tag is left out,
-  and a narrator or series list holding such a name is not offered (#2948).
+- **Derived regeneration required.** A source tag, or an author named by a
+  source or the file, with a hidden character no longer stops the whole book
+  from being prepared. That tag is left out, and an author, narrator or series
+  list holding such a name is not offered (#2948).
 - An automatic change that was dropped before it was sent, because the value or
   Book matching had changed, is made after all when the book returns to the same
   state. A change that was sent, or that you refused, is never repeated (#2944).

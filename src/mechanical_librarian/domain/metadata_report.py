@@ -1324,6 +1324,23 @@ def title_key(value: str) -> str:
     return " ".join(without_spelling_marks(normalize_title(value)).split()).casefold()
 
 
+def names_no_value(name: str | None) -> bool:
+    """Whether a source's name holds text no value of a field can (#2948).
+
+    A source may send a character that a title or a name refuses, such as a
+    zero-width space. A tag of that kind is left out of its source's list. A
+    person or a series is not: the rest of that list would misstate the book,
+    so its source gives none.
+    """
+    if name is None:
+        return False
+    try:
+        normalize_title(name)
+    except ReportValueError:
+        return True
+    return False
+
+
 SOFT_HYPHEN = "\u00ad"
 
 
@@ -5729,7 +5746,9 @@ def _provider_candidate_work_identity_claims(
         or bool(typed)
         and bool(neutral)
         or any(
-            claim.state is not FieldState.VALID or claim.value is None
+            claim.state is not FieldState.VALID
+            or claim.value is None
+            or names_no_value(claim.value)
             for claim in creators
         )
         or neutral
