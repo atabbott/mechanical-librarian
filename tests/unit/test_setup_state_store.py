@@ -1299,6 +1299,22 @@ def test_resume_accepts_the_policy_a_store_was_created_with_before_asin() -> Non
     seed(*earlier)
     assert store.read(_BOOTSTRAP) is not None
 
+    # One row of the current policy beside two of the earlier one is refused.
+    connection.execute("PRAGMA foreign_keys=OFF")
+    connection.execute("DELETE FROM metadata_policy_drafts")
+    connection.execute(
+        "INSERT INTO metadata_policy_drafts(policy_id,document) VALUES(?,?)",
+        current[0],
+    )
+    with pytest.raises(SetupStateError):
+        store.read(_BOOTSTRAP)
+    connection.execute("DELETE FROM metadata_policy_drafts")
+    connection.execute(
+        "INSERT INTO metadata_policy_drafts(policy_id,document) VALUES(?,?)",
+        earlier[0],
+    )
+    assert store.read(_BOOTSTRAP) is not None
+
     # Rows of two different built-in policies are no store this service made.
     connection.execute("DELETE FROM metadata_policy_transitions")
     connection.execute(

@@ -273,6 +273,14 @@ def test_automatic_asin_leaves_an_ebooks_suggestion_to_the_owner(
         case_id, _ = publish_audiobook_preview(
             repository, _ebook_asin_report(), ("isbn_form", "asin")
         )
+        # Automatic never fills it, so the page never says why it did not.
+        before = InspectCurrentReviewCase(repository).run(case_id)["fields"]
+        assert (
+            next(f for f in before if f["destination"] == "asin")[
+                "automatic_withheld_reason"
+            ]
+            is None
+        )
         repository.persist_shadow_outcome(case_id, 4)
         repository.pause_automatic_safety(paused, 5)
         detail = InspectCurrentReviewCase(repository).run(case_id)

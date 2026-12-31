@@ -185,6 +185,51 @@ label is read for what the paragraph above refuses, and these refuse too:
   book's title twice ("Tide Cycle: The Salt Road (Tide Cycle Book 2)" beside a
   record titled "Tide Cycle").
 
+Accepted 2026-12-31 by the owner (#3075), for the same own-ISBN ebook record.
+It also proves the book when both have one main title, in every title the
+record states, and the authors agree, whatever text stands around the title on
+either side (`main_title_isbn_proof`). The main title is what is left without a
+series and number in front, text in brackets, text after the first colon, and
+an ISBN or source tag; a leading "The", "A" or "An" that only one side gives,
+capitals, accents and punctuation are not compared. The text around it, and
+each side's subtitle, decides only against the record. These refuse, on either
+side:
+
+- a word for a part, season, preview, collection, count of works ("Two
+  Thrillers"), short story, study guide, summary, companion, graphic or
+  dramatised version, or abridgement, unless both sides give the same text;
+- a volume number that names no series but the title itself ("Volume One",
+  "(2)", "Book the Second"), another position in a series the record numbers, or a list or range of
+  positions;
+- two subtitles, or two bracketed names, that differ, unless one only goes on
+  where the other stops and adds no number or word for a later book ("The Lost
+  Year" beside "The Lost Year II" refuses);
+- a main title that is itself a series some source names, when only one side
+  gives a subtitle ("Tide Cycle" beside "Tide Cycle: The Salt Road");
+- more than four labels on one title.
+
+An ISBN the file's metadata or Kindle header states is the file's own. One only
+printed in the text can be another book's, so there any text only the record
+gives also refuses, but "A Novel", a series the evidence names, an edition,
+sales text or a tag. The bracketed or leading series no longer has to be one
+the record states, except to fill the series: a title that names another series
+than the record's leaves the series to the owner. A credited translator no
+longer prevents the comparison where item 4 already accepts the translation. A
+record that names no author, only some of the book's, more, or one by an
+initial proves the book only beside another record of the same ISBN that proves
+it with the authors named. Every other record the lookup returned must have the
+same main title, state only this ISBN, name nobody else and not be another
+resolved work. No other source's record of the ISBN may name somebody else, or
+give its edition a title these rules refuse, or any title that holds the main
+title among other words. A title that only puts a stated series in front, a
+work titled otherwise than its edition (as in its first language), and a series
+only the book's own title gives in brackets are no dispute. This proof fills
+only what no other proof fills: a record it alone proves replaces no value,
+list or text another record would fill, and its description is offered to the
+adviser only when there is no other. An edition's own fields (ISBN, publisher,
+date, language) never read this proof, and item 5's list of several series
+keeps the strict proof.
+
 This is not a would-admit relaxation of the scalar engine's abstention gate
 (ADR-0092). ADR-0092's closed relaxations lower one support threshold of a
 scalar field and are recorded beside an unchanged decision, and the would-admit
