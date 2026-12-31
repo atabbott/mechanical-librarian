@@ -407,40 +407,38 @@ authority and feeds no write.
 
 - It opens like the kept-answer stores; its header names its format, build
   and the application database's ledger binding. Any other file, or one whose
-  first start-up check never ended, is discarded and made again: until that
+  first start-up check never ended, is made again: until that
   check ends a file has no rollback journal and is synced every few steps.
 - A new reader generation checks every stored witness against its source
   row, in reads of at most 2,048 rows, and renders again only events whose
   witnesses differ. After a restore, witnesses of missing rows are swept out
-  the same way. Until then Activity serves the canonical query, and
-  each request first takes about a quarter second of those steps. That
-  query reads the history's keys unsorted and keeps one page's, so it
-  needs no temporary space (#2613).
+  the same way. Until then each request takes about a quarter
+  second of those steps, then serves the canonical query, which reads the
+  history's keys unsorted and keeps one page's, needing no temporary space
+  (#2613).
 - A refresh reads only changes: an insert-only table (whose triggers
   refuse update and delete) above its `max(rowid)` and `count(*)` mark, and a
   table that changes in place where triggers stamped it in the derived
   `change_numbers`. A lower mark or number, a reused key, a missing trigger or
   an unexplained count re-witnesses the table whole.
-- Each read stands for one slice of a rolling sweep. A slice re-verifies the
-  next 256 witnessed rows, finding an in-place edit that keeps mark and
-  count; a clean one also renders the next 16 events its witnesses or order
-  rows name again, so an event changed or removed in the file is found. An
-  unchanged read does not wait for its slice: the projector takes it
-  afterwards, rendering for about 0.1 seconds a step. A read takes its own
-  slice only when no projector is running (#3069).
+- Each read owes one slice of a rolling sweep: re-verify the next 256
+  witnessed rows, finding an in-place edit that keeps mark and count, then,
+  if clean, render the next 16 events that witnesses or order rows name, finding
+  one changed or removed in the file. The projector pays an unchanged read's
+  slice, about 0.1 seconds a step; without it the read does (#3069).
 - One refresh projects at most 512 affected candidates and later bounded
   reads the rest; a state with any pending is never served, and a third
   attempt serves the canonical query.
 - Publication compare-and-swaps the file's version, which a page and its count
   share.
-- Each event is checked against its digest when read; one over 12 MiB is
+- Reading an event checks its digest; one over 12 MiB is
   refused unread. Damage found while serving discards the file, built again
   in the background once per process; a second damage, a full disk or a
   failed write leaves Activity on the canonical query until restart. A backup
   or other process locking the file affects only that request.
 - A background projector takes the same bounded steps, each one read
   transaction under the reader's admission, while no request holds the
-  reader, so a request, stop or writer waits for one step at most. It starts
+  reader, so a request, stop or writer waits at most one step. It starts
   once its generation is admitted (#2122).
 - Schema drift or a disabled store falls back to the canonical query: short
   keys ranked, counted and ordered, then full rows for one page, or 64 keys at
