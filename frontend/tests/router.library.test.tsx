@@ -15788,6 +15788,100 @@ it.each([
   )
 })
 
+// Automatic can apply the adviser's text, but only once the owner turns that on.
+describe('pointing out automatic description advice', () => {
+  const hint = /Automatic can apply them for you too/u
+  const show = async (
+    advice: Partial<
+      NonNullable<ReturnType<typeof readCaseDetail>['fields'][number]['descriptionAdvice']>
+    > = {},
+    automatic = false,
+    authority: 'file' | 'store' = 'store',
+    posture: 'automatic' | 'ask' = 'automatic',
+  ) => {
+    const authored = readCaseDetail(descriptionAdviceFixture)
+    const settings = settingsView(authority)
+    const http = createHttp()
+    http.getCaseDetail = vi.fn(async () => ({
+      ...authored,
+      id: 'case-1',
+      fields: authored.fields.map((field) =>
+        field.descriptionAdvice
+          ? { ...field, descriptionAdvice: { ...field.descriptionAdvice, ...advice } }
+          : field,
+      ),
+    }))
+    http.getSettings = vi.fn(async () => ({
+      ...settings,
+      document: {
+        ...settings.document,
+        description_advice: {
+          ...settings.document.description_advice,
+          automatic_application: automatic,
+        },
+      },
+    }))
+    const policy = await http.getPolicyState()
+    http.getPolicyState = vi.fn(async () => ({
+      ...policy,
+      profile: {
+        ...policy.profile,
+        destinations: { ...policy.profile.destinations, description_fill: posture },
+      },
+    }))
+    renderRoute('/library?lens=all&preview=case-1&field=description', http)
+    return http
+  }
+
+  it('links ready advice to its Policy setting until Hide is pressed', async () => {
+    try {
+      const user = userEvent.setup()
+      await show()
+      const line = await screen.findByText(hint)
+      expect(within(line).getByRole('link', { name: 'Description advice' })).toHaveAttribute(
+        'href',
+        '/policy?section=curation#description-advice',
+      )
+      await user.click(screen.getByRole('button', { name: 'Hide' }))
+      expect(screen.queryByText(hint)).toBeNull()
+      await waitFor(() =>
+        expect(document.querySelector('.description-advice-preparation')).toHaveFocus(),
+      )
+      cleanup()
+      await show()
+      await screen.findByRole('button', { name: 'Retry description advice' })
+      expect(screen.queryByText(hint)).toBeNull()
+    } finally {
+      document.cookie = 'ml_description_advice_hint=; Path=/; Max-Age=0'
+    }
+  })
+
+  it.each([
+    ['Automatic applies it already', {}, true, 'store', 'automatic'],
+    ['a settings file is in force', {}, false, 'file', 'automatic'],
+    ['Policy asks about descriptions', {}, false, 'store', 'ask'],
+  ] as const)('says nothing while %s', async (_state, advice, automatic, authority, posture) => {
+    const http = await show(advice, automatic, authority, posture)
+    await screen.findByRole('button', { name: 'Retry description advice' })
+    await waitFor(() => {
+      expect(http.getSettings).toHaveBeenCalled()
+      expect(http.getPolicyState).toHaveBeenCalled()
+    })
+    await act(async () => undefined)
+    expect(screen.queryByText(hint)).toBeNull()
+  })
+
+  it.each([
+    ['is out of date', { current: false }],
+    ['has no text', { candidate: null }],
+  ])('says nothing for advice that %s', async (_state, advice) => {
+    await show(advice)
+    await screen.findByRole('button', { name: 'Retry description advice' })
+    await act(async () => undefined)
+    expect(screen.queryByText(hint)).toBeNull()
+  })
+})
+
 it('keeps a requested description advice retry focused and ignores another press', async () => {
   const authored = readCaseDetail(descriptionAdviceFixture)
   const http = createHttp()

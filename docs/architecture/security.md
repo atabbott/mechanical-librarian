@@ -186,7 +186,8 @@ The React workspace uses no browser storage, inline script, external origin,
 worker or source map. The loader verifies every asset's path, size, digest
 and build identity before serving an authenticated shell. These cookies hold
 only display state, no credential: `ml_theme`, `ml_review_keys`,
-`ml_first_review`, `ml_covers_intro` and `ml_covers_picks`.
+`ml_first_review`, `ml_covers_intro`, `ml_covers_picks`,
+`ml_taste_switching_hint` and `ml_description_advice_hint`.
 
 Description formatting never reaches the page as markup: a strict reader
 rebuilds bold, italic, underline, strikethrough, paragraphs, breaks and lists

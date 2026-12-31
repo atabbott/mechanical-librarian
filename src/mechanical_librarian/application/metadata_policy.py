@@ -38,6 +38,7 @@ from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyError,
     MetadataPolicyProfile,
     ResolvedMetadataPolicy,
+    destinations_for,
     resolve_policy,
 )
 from mechanical_librarian.domain.metadata_report import (
@@ -972,10 +973,10 @@ def _library_impact(
                     PolicyFieldComparison(
                         before,
                         after,
-                        active_destinations[before.field],
-                        resolved_destinations[after.field],
-                        _cell(before, active_destinations[before.field])
-                        != _cell(after, resolved_destinations[after.field]),
+                        settings[0][before.field],
+                        settings[1][after.field],
+                        _cell(before, settings[0][before.field])
+                        != _cell(after, settings[1][after.field]),
                         RICH_PREVIEW_DESTINATIONS[before.field].value,
                     )
                     for before, after in zip(old.fields, new.fields, strict=True)
@@ -993,6 +994,13 @@ def _library_impact(
             covers,
             work_outcomes,
             strict=True,
+        )
+        # Each policy's routing for this work's medium (#3059).
+        for settings in (
+            tuple(
+                destinations_for(policy, proposal.media_kind)
+                for policy in (active, resolved)
+            ),
         )
     )
     return LibraryPolicyImpact(

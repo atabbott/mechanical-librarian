@@ -134,6 +134,9 @@ profile again, up to the daily limit, and Switching says so beside the box.
 While Current covers is Never, Suggest only is in force, Automatic is off and
 Switching links to it. Setting Never in Policy also sets Switching back to
 Suggest only; lifting Never leaves it there.
+Once Automatic can switch covers, a line above the rules says so while
+Switching is Suggest only. Its Preview switches opens the preview below, and
+Hide takes the line away in that browser.
 Two switches stay suggestions: one over an audiobook's confirmed cover, and one
 to a film or TV cover while the current cover and another choice are both good
 covers.

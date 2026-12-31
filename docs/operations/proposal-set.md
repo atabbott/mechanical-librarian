@@ -130,7 +130,7 @@ AI.
   - `asin_confirmed`: a populated audiobook ASIN, `unresolved_choice` with
     `competing_evidence`, where a source's claim preserves the target and
     another alternative is offered. It holds under an explicit Ask too,
-    because ASIN is Ask me by default.
+    because a confirmed ASIN leaves nothing to answer.
   - `date_year_kept`: a populated audiobook `publishedDate` with any
     `unresolved_choice`.
   - `subtitle_repeats_title` and `subtitle_single_source`: an empty subtitle

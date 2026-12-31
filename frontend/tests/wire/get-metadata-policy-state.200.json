@@ -1046,10 +1046,10 @@
         "record_sha256": "a729c015bcb4a8bc119443d6bd13aed5f47aa170d1a2c3f504b741b80a01c157"
       }
     ],
-    "policy_id": "policy_c1280edcaffc78aa739aad98249e425e850797ba513f223af594a97e10f555a9",
+    "policy_id": "policy_1cac02c2541167ebd8b0acf4da8eee20b31a5cbdce40918b77460c8637916602",
     "profile": {
       "destinations": {
-        "asin": "ask",
+        "asin": "automatic",
         "contributor_names": "automatic",
         "cover_order": "automatic",
         "date_precision": "automatic",

@@ -35,8 +35,7 @@ chosen, and one of these settings:
 
 - Automatic records a decision without you, but only when that exact option is
   qualified for that kind of media (see [Qualification](#qualification)).
-  Otherwise Policy will not turn Automatic on for that option, and the Policy
-  page says Automatic is not offered.
+  Otherwise the Policy page says Automatic is not offered.
 - Ask me offers you every eligible choice. The field joins Attention only when
   a real choice remains. ASIN has one [exception](#identifiers).
 - Ignore leaves the field unchanged. Its proposals are marked
@@ -119,8 +118,9 @@ Amendments 2 and 6).
 ### Built-in policy
 
 Default options are marked in [the media table](#options-and-defaults-by-media).
-Eleven of 14 fields default to Automatic: `tags` and `asin` use Ask me;
-`explicit` is Not supported. Library overrides require a configuration file;
+Twelve of 14 fields default to Automatic: `tags` uses Ask me; `explicit` is
+Not supported. `asin` fills only an audiobook's empty ASIN; an install set up
+while it asked keeps asking. Library overrides require a configuration file;
 the browser refuses to change them. Selecting an option without an automatic
 effect changes an Automatic field to Ask me.
 
@@ -670,13 +670,15 @@ a repeated digit or 123456789X. No source record carrying it may belong to
 another book, or go unchecked because this work lacks a title or a complete
 author list. The rule replaces a current ISBN only when that ISBN is not a
 valid one, and Automatic leaves that replacement to you. It never covers an
-audiobook or an ASIN
+audiobook
 ([ADR-0080](../architecture/decisions/0080-isbn-evidence-without-image.md)).
 
 Audiobook ASIN and ISBN operations need a confirmed link to the recording and
-valid canonical values. ASIN fills only under `preserve_exact`. An audiobook
-ISBN is not publisher-verified. Evidence also lists identifiers that do not
-vote, with their source and state. They never confirm a value.
+valid canonical values. ASIN fills only under `preserve_exact`. Automatic
+leaves it to you when file and record narrators share no name, or the record's
+title says Booktrack Edition. An audiobook
+ISBN is not publisher-verified. Identifiers Evidence lists as not voting never
+confirm a value.
 
 An empty ebook ISBN does not ask when sources offer two or more editions'
 ISBNs and the file does not single one out. An audiobook ASIN that a source

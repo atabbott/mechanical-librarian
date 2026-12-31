@@ -252,3 +252,12 @@ The owner decided this on 2026-12-29. A replay over a full library copy, with
 every changed value checked by AI against the source records the copy holds,
 stands in place of the fresh measurement
 [ADR-0087](0087-operation-bound-qualification-authority.md) asks for.
+
+## Amendment: the ASIN is Automatic by default (#3059)
+
+Status: accepted by the owner on 2026-12-31.
+
+ASIN is Automatic by default for audiobooks and only fills an empty one. It is
+not filled when the file's narrators share no name with the record's, or when
+the record's title says it is a Booktrack Edition. Those stay optional on the
+book's page.

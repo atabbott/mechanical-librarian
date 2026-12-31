@@ -1423,12 +1423,24 @@ def test_a_press_that_got_no_answer_goes_on_under_its_own_key(
         page = served.page
         sent: list[tuple[str, str]] = []
         lose = [2]
+        held: list[Route] = []
+
+        def read(route: Route) -> None:
+            # The lost answers did change the works, so reading them again
+            # would take Apply away before Cancel and Apply are pressed (#3068).
+            if sent and len(sent) < 3:
+                held.append(route)
+            else:
+                route.fallback()
 
         def apply(route: Route) -> None:
             request = route.request
             sent.append(
                 (request.headers.get("idempotency-key", ""), request.post_data or "")
             )
+            if len(sent) == 3:
+                while held:
+                    held.pop().fallback()
             if lose[0]:
                 lose[0] -= 1
                 # Reaches the server; the answer never reaches the page.
@@ -1446,6 +1458,7 @@ def test_a_press_that_got_no_answer_goes_on_under_its_own_key(
                 return
             route.fallback()
 
+        page.route("**/api/v1/library/genres**", read)
         page.route(f"**{_APPLY}", apply)
         page.evaluate(_WATCH_BODY)
         _press(

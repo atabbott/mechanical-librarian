@@ -1089,6 +1089,7 @@ __all__ = [
     "RecordingMatchBasis",
     "asin_lane_admission_basis_replays",
     "lane_queried_asin",
+    "other_recording_asin",
     "recording_admission_basis",
     "recording_match_basis",
 ]
@@ -1535,6 +1536,32 @@ def candidate_narrator_disjoint(
     )
 
 
+def other_recording_asin(report: MetadataReport, asin: object) -> bool:
+    """Whether a record carrying this ASIN is of another version of the recording.
+
+    Its narrators share no name with the file's, or its title says it is a
+    Booktrack Edition: the same reading with music and effects added, which
+    narrator and running time cannot tell apart. It only withholds Automatic
+    (ADR-0073).
+    """
+    echoed = _echoed_narrators(report)
+    return any(
+        candidate_narrator_disjoint(candidate, report.local_claims, echoed)
+        or any(
+            claim.kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}
+            and claim.value is not None
+            and _BOOKTRACK_EDITION.search(claim.value) is not None
+            for claim in candidate.claims
+        )
+        for observation in report.providers
+        for candidate in observation.candidates
+        if any(
+            claim.kind is ClaimKind.ASIN and claim.value == asin
+            for claim in candidate.claims
+        )
+    )
+
+
 def _echoed_narrators(report: MetadataReport) -> tuple[str, ...]:
     return echoed_target_values(
         report.audio, report.target.fields, AudioInspectionField.CONTRIBUTOR
@@ -1587,6 +1614,7 @@ _SERIES_NOISE: Final = frozenset(
         "sequence",
     }
 )
+_BOOKTRACK_EDITION: Final = re.compile(r"\bbooktrack edition\b", re.IGNORECASE)
 _SEQUENCE_NUMBER: Final = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 
 

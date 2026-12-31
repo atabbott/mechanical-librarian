@@ -1,7 +1,7 @@
 {
   "body": {
     "active_generation": 1,
-    "active_policy_id": "policy_c1280edcaffc78aa739aad98249e425e850797ba513f223af594a97e10f555a9",
+    "active_policy_id": "policy_1cac02c2541167ebd8b0acf4da8eee20b31a5cbdce40918b77460c8637916602",
     "libraries": [
       {
         "affected_categories": [],
@@ -11,10 +11,10 @@
         "comparisons": [],
         "current_unapplied_count": 0,
         "library": "ebooks",
-        "resolved_policy_id": "resolved_policy_42bd7f8e892b7b1d7382c348be7529326250b3111696aae0b47a1d46a8627ce4"
+        "resolved_policy_id": "resolved_policy_87c4338127e25e1bd11c9482e15aa4fa2eb68583fec2bf719c61635ad2bf2143"
       }
     ],
-    "policy_id": "policy_da8453b5de7a86fc671ca7f64159cd87cbf35f42e1651e921821032b2b4c4dd9",
+    "policy_id": "policy_2ed00d9610ed3a775a79b0f9f2eb81c61253384c87f41c81f519c00b2e30cde3",
     "rich_qualification": [
       {
         "automatic_available": true,

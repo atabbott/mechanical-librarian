@@ -1231,7 +1231,7 @@ def test_human_decision_history_breaks_tied_times_by_decision_ordinal(
             actor="owner",
             outcome=("keep_current", "reject")[index % 2],
             selected_value=None,
-            idempotency_key=f"tied-decision-{index:04d}",
+            idempotency_key=f"tied-choice-{index:04d}",
             occurred_at=10**9,
         )
         repository.record_human_decision(decision)
