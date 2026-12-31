@@ -63,7 +63,9 @@ from tests.support.owner_links import LINKED_AUTHOR
 from tests.support.proposal_evidence import _claim
 from tests.support.proven_record_reports import (
     _AGREEING_BESIDE_THE_LINK,
+    _ALL_FILLED,
     _DESCRIPTION,
+    _FIELDS,
     _GENRES,
     _SERIES,
     _TITLE,
@@ -72,47 +74,17 @@ from tests.support.proven_record_reports import (
     _audiobook,
     _candidate,
     _ebook,
+    _filled,
     _linked,
     _looked_up_ebook,
     _own_asin_audiobook,
+    _preview,
     _records,
+    _refusals,
     _under_an_unread_link,
 )
 
 LINKED_NOVEL = "Linked Title: A Novel"
-_FIELDS = ("series", "description_fill", "genres")
-
-
-def _preview(report: MetadataReport) -> dict[str, tuple[object, ...]]:
-    options = dict(MetadataPolicyProfile.builtin().options)
-    options.update(
-        {
-            "description_fill": "safe_plain_text",
-            "genres": "fill_empty",
-            "series": "source_order",
-        }
-    )
-    destinations = dict(MetadataPolicyProfile.builtin().destinations)
-    destinations.update({field: "automatic" for field in _FIELDS})
-    policy = resolve_policy(
-        MetadataPolicyProfile.create("One proven record", options, destinations),
-        report.target.library,
-    )
-    proposal = evaluate_report(report, policy.resolved_id, destinations)
-    return {
-        field.field: (field.outcome, field.reason, field.desired_value)
-        for field in compile_rich_metadata_preview(
-            policy, report, proposal, starter_genre_list()
-        ).fields
-        if field.field in _FIELDS
-    }
-
-
-def _filled(fields: dict[str, tuple[object, ...]]) -> dict[str, str]:
-    return {field: str(value[0]) for field, value in fields.items()}
-
-
-_ALL_FILLED = {field: "projected" for field in _FIELDS}
 
 
 def _media(
@@ -491,12 +463,6 @@ def test_a_proven_record_naming_a_translation_still_refuses(shape: str) -> None:
 
     assert {field: value[:2] for field, value in fields.items()} == {
         field: ("abstain", "source_translation_or_adaptation") for field in _FIELDS
-    }
-
-
-def _refusals(fields: dict[str, tuple[object, ...]], reason: str) -> bool:
-    return {field: value[:2] for field, value in fields.items()} == {
-        field: ("abstain", reason) for field in _FIELDS
     }
 
 
@@ -1023,12 +989,12 @@ def test_a_decorated_library_title_its_own_isbn_record_proves_fills(
     assert fields["description_fill"][2] == _DESCRIPTION
 
 
-def test_a_decorated_record_title_never_proves_the_plain_library_title() -> None:
-    """Only the book's own title may carry the decoration (#2900)."""
+def test_a_decorated_record_title_is_read_by_the_main_title_proof_alone() -> None:
+    """Only the book's own title may carry the decoration here (#2900)."""
     report = _ebook(_candidate("catalogue", title="Real Tigers: A Novel"))
 
     assert not _decorated_proof(report)
-    assert _refusals(_preview(report), "target_work_applicability_unproved")
+    assert _filled(_preview(report)) == _ALL_FILLED
 
 
 @pytest.mark.parametrize(
@@ -1123,11 +1089,26 @@ def test_a_preview_or_several_stories_never_proves_decorated(title: str) -> None
     assert all(value[0] == "abstain" for value in fields.values())
 
 
-def test_a_bracketed_series_the_record_does_not_state_never_proves() -> None:
-    report = _ebook(_candidate("catalogue"), title="Real Tigers (Other Series Book 3)")
+@pytest.mark.parametrize(
+    "title",
+    (
+        "Real Tigers (Other Series Book 3)",
+        "Other Series 03 - Real Tigers",
+        "Real Tigers: A Novel (Other Series)",
+        "Real Tigers: The Bestseller (Other Series)",
+        "Real Tigers: A Novel (Other Series)\u200e",
+        "Real Tigers: A Novel (Other Series) ISBN 080442957X",
+    ),
+    ids=("alone", "in_front", "a_novel", "blurb", "mark_after", "isbn_after"),
+)
+def test_a_series_the_record_does_not_state_leaves_only_the_series_to_the_owner(
+    title: str,
+) -> None:
+    """The main title and author are the record's, so it is the book (#3075)."""
+    report = _ebook(_candidate("catalogue"), title=title)
 
     assert not _decorated_proof(report)
-    assert _refusals(_preview(report), "target_work_applicability_unproved")
+    assert _filled(_preview(report)) == {**_ALL_FILLED, "series": "abstain"}
 
 
 def test_a_record_no_isbn_lookup_of_the_books_returned_never_proves_decorated() -> None:
@@ -1237,9 +1218,6 @@ def test_labels_around_the_records_title_never_stop_its_own_isbn_record(
         "Real Tigers: Slough House Book 4 (Slough House)",
         "Real Tigers: A Novel (Slough House Book 4)",
         "Slough House 04 - Real Tigers",
-        "Other Series 03 - Real Tigers",
-        "Real Tigers: A Novel (Other Series)",
-        "Real Tigers: The Bestseller (Other Series)",
         "Real Tigers: 3 (Slough House)",
         "Real Tigers: 4 (Slough House)",
         "Real Tigers: Part One (Slough House)",
@@ -1265,8 +1243,6 @@ def test_labels_around_the_records_title_never_stop_its_own_isbn_record(
         "Real Tigers: Slough House #4 - A Novel (Slough House)",
         "Real Tigers: Slough House 4th (Slough House)",
         "Real Tigers: Slough House 4 & 3 (Slough House)",
-        "Real Tigers: A Novel (Other Series)\u200e",
-        "Real Tigers: A Novel (Other Series) ISBN 080442957X",
         "Real Tigers: Slough House Vol.4 (Slough House)",
         "Real Tigers: Slough House Bk4 (Slough House)",
         "Real Tigers: Slough House 3 & 4 (Slough House)",
@@ -1293,9 +1269,6 @@ def test_labels_around_the_records_title_never_stop_its_own_isbn_record(
         "colon_and_bracket_at_another_position",
         "bracket_at_another_position",
         "prefix_at_another_position",
-        "prefix_of_another_series",
-        "bracket_of_another_series",
-        "blurb_and_another_series",
         "bare_number",
         "bare_other_number",
         "part",
@@ -1321,8 +1294,6 @@ def test_labels_around_the_records_title_never_stop_its_own_isbn_record(
         "colon_number_then_dash",
         "colon_ordinal",
         "colon_two_numbers",
-        "mark_after_another_series",
-        "isbn_after_another_series",
         "joined_volume_number",
         "joined_book_number",
         "list_ampersand",

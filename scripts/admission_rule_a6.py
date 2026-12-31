@@ -529,9 +529,10 @@ def table_for(version: str) -> Table | None:
     these clauses (#2992), v47 refuses a chosen description only (#3015), v48
     refuses only an empty series that two proven records dispute and an ASIN of
     another book than the linked one, and counts no source of such a book as
-    corroboration (#3014, #2936), v49 leaves an ASIN of another version of a
-    recording to the owner (#3059), and the checkout's v50 changes only the
-    series a fill writes and which ones ask (#3074), so all keep the v40 table.
+    corroboration (#3014, #2936), v49 and v50 only leave an ASIN of another
+    version of a recording to the owner (#3059, #3079), and the checkout's v51
+    changes only the series a fill writes and which ones ask (#3074), so all
+    keep the v40 table.
     """
     matched = _ENGINE.match(version)
     if matched is None:
@@ -545,7 +546,7 @@ def table_for(version: str) -> Table | None:
         return "v23"
     if number in {38, 39}:
         return "v38"
-    if 40 <= number <= 50:
+    if 40 <= number <= 51:
         return "v40"
     return None
 

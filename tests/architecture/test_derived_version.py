@@ -318,10 +318,15 @@ PINNED: dict[int, tuple[str, int]] = {
     # another version of the recording (#3059;
     # deterministic-shadow-decision-policy-v49).
     91: ("1abfe0ace9e12a14fbbea06055ed4ef1f8c115879d3afa46f409374712df5be3", 3059),
+    # An ebook's own ISBN record proves it by its main title and authors,
+    # whatever text stands around the title (#3075), and any title that names
+    # Booktrack leaves the ASIN to the owner, not only "Booktrack Edition"
+    # (#3079; deterministic-shadow-decision-policy-v50).
+    92: ("31aad24975249bd1b527c365180fd09b85143dacf24d265602b610b73b22f175", 3075),
     # An ebook with no series gets every series of the one list, and a series
     # one source names after an author's universe asks (#3074;
-    # deterministic-shadow-decision-policy-v50).
-    92: ("9c1bd10eb85a25b3cdc0e596c50f460a6020515aceaf331ef28e87958a9024c6", 3074),
+    # deterministic-shadow-decision-policy-v51).
+    93: ("9a22fc8ced5e7daeb38ba34b2aae975f77d51dbfd2b8ed750d530c6d355a679e", 3074),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

@@ -481,3 +481,36 @@ def test_a_leading_the_is_no_other_series_in_joined_lists() -> None:
     field = _series(report)
 
     assert (field.outcome, len(_pairs(field) or ())) == ("projected", 2)
+
+
+@pytest.mark.parametrize("option", _FILLS)
+@pytest.mark.parametrize(
+    ("series", "outcome", "reason"),
+    [
+        pytest.param((_HOUSE,), "projected", None, id="one"),
+        pytest.param(
+            (("Slough House (Dramatised)", "3"),),
+            "abstain",
+            "series_other_edition",
+            id="one-of-another-edition",
+        ),
+        pytest.param(
+            (_HOUSE, ("River Tales", "7")),
+            "abstain",
+            "target_work_applicability_unproved",
+            id="several",
+        ),
+    ],
+)
+def test_a_record_proven_by_its_main_title_alone_adds_one_series_only(
+    series: tuple[_Pair, ...], outcome: str, reason: str | None, option: str
+) -> None:
+    """The main title proves a record for one series (#3075), never for a list
+    (ADR-0070, amendment 1 item 5)."""
+    record = _candidate("catalogue", title="Real Tigers: A Thriller of Failed Spies")
+    report = _ebook(_with_series(record, *series), isbn_basis="package_metadata")
+
+    field = _series(report, option)
+
+    assert (field.outcome, field.reason) == (outcome, reason)
+    assert _pairs(field) == (series if outcome == "projected" else None)

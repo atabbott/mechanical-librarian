@@ -18,6 +18,11 @@ from mechanical_librarian.application.metadata_report import (
     metadata_discovery_plan,
     provider_observation,
 )
+from mechanical_librarian.domain.genre_list import starter_genre_list
+from mechanical_librarian.domain.metadata_policy import (
+    MetadataPolicyProfile,
+    resolve_policy,
+)
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
@@ -45,6 +50,11 @@ from mechanical_librarian.domain.metadata_report import (
     provider_lane_candidate_reference,
 )
 from mechanical_librarian.domain.owner_link import OwnerLinkScope, owner_link_claim
+from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.rich_metadata_preview import (
+    RichFieldPreview,
+    compile_rich_metadata_preview,
+)
 from tests.support.audiobook_providers import audio_target
 from tests.support.audiobook_reports import (
     audio_local_claims,
@@ -87,6 +97,7 @@ def _claims(
     language: str | None = None,
     subtitle: str | None = None,
     role: str | None = None,
+    edition_title: str | None = None,
 ) -> tuple[ProviderClaim, ...]:
     claims = [
         _claim(provider, identity, ClaimKind.TITLE, title, scope=ClaimScope.WORK),
@@ -187,6 +198,17 @@ def _claims(
                 order=32,
             )
         )
+    if edition_title is not None:
+        claims.append(
+            _claim(
+                provider,
+                identity,
+                ClaimKind.TITLE,
+                edition_title,
+                scope=ClaimScope.EDITION,
+                order=33,
+            )
+        )
     return tuple(claims)
 
 
@@ -267,6 +289,7 @@ def _ebook(
     empty: TargetFieldState = TargetFieldState.MISSING,
     same_isbn: tuple[ProviderCandidate, ...] = (),
     description: str | None = None,
+    isbn_basis: str = "opening_matter",
 ) -> MetadataReport:
     """An ebook whose ISBN lane proves `proven` and also returned `same_isbn`;
     each other record has no lane."""
@@ -295,8 +318,8 @@ def _ebook(
         tags=TargetField(TargetDestination.TAGS, TargetFieldState.MISSING),
     )
     local = (
-        _local_isbn("0306406152", "valid_isbn_10"),
-        _local_isbn("9780306406157", "valid_isbn_13"),
+        _local_isbn("0306406152", "valid_isbn_10", isbn_basis),
+        _local_isbn("9780306406157", "valid_isbn_13", isbn_basis),
         *(() if language is None else (_local_language(language),)),
     )
     lane = metadata_discovery_plan(
@@ -812,3 +835,62 @@ def _also_proven(report: MetadataReport, record: ProviderCandidate) -> MetadataR
             sorted((*report.providers, second), key=lambda value: value.provider)
         ),
     )
+
+
+_FIELDS = ("series", "description_fill", "genres")
+
+
+def _preview_fields(
+    report: MetadataReport, series: str
+) -> tuple[RichFieldPreview, ...]:
+    options = dict(MetadataPolicyProfile.builtin().options)
+    options.update(
+        {
+            "description_fill": "safe_plain_text",
+            "genres": "fill_empty",
+            "series": series,
+        }
+    )
+    destinations = dict(MetadataPolicyProfile.builtin().destinations)
+    destinations.update({field: "automatic" for field in _FIELDS})
+    policy = resolve_policy(
+        MetadataPolicyProfile.create("One proven record", options, destinations),
+        report.target.library,
+    )
+    proposal = evaluate_report(report, policy.resolved_id, destinations)
+    return tuple(
+        field
+        for field in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
+        if field.field in _FIELDS
+    )
+
+
+def _preview(report: MetadataReport) -> dict[str, tuple[object, ...]]:
+    return {
+        field.field: (field.outcome, field.reason, field.desired_value)
+        for field in _preview_fields(report, "source_order")
+    }
+
+
+def _series_citations(report: MetadataReport, option: str) -> tuple[str, ...]:
+    """What a filled series cites under one series option, or nothing."""
+    return next(
+        field.source_evidence_references if field.outcome == "projected" else ()
+        for field in _preview_fields(report, option)
+        if field.field == "series"
+    )
+
+
+def _filled(fields: dict[str, tuple[object, ...]]) -> dict[str, str]:
+    return {field: str(value[0]) for field, value in fields.items()}
+
+
+_ALL_FILLED = {field: "projected" for field in _FIELDS}
+
+
+def _refusals(fields: dict[str, tuple[object, ...]], reason: str) -> bool:
+    return {field: value[:2] for field, value in fields.items()} == {
+        field: ("abstain", reason) for field in _FIELDS
+    }

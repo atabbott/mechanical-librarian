@@ -7421,7 +7421,8 @@ def test_mobile_works_keeps_search_status_and_books_in_reach(
             expect(page.locator(".direct-choice-grid")).to_be_visible()
             expect(page.get_by_role("button", name="Back to works")).to_be_visible()
             page.get_by_role("button", name="Back to works").click()
-            expect(first).to_be_visible()
+            # The list takes back its own position before the test moves it.
+            expect(first).to_be_focused()
             expect(page.get_by_role("searchbox")).to_have_value("")
             # Attention takes the list's place, which still comes back as it was.
             later = page.locator("button.library-work-row").nth(3)

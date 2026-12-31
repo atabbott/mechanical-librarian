@@ -346,7 +346,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.shadow_decision",
         "DECISION_POLICY_VERSION",
-        "deterministic-shadow-decision-policy-v50",
+        "deterministic-shadow-decision-policy-v51",
     ),
     (
         "mechanical_librarian.application.cover_observation",
