@@ -38,6 +38,7 @@ from mechanical_librarian.domain.audio_inspection import AudioInspectionField
 from mechanical_librarian.domain.audiobook_corroboration import (
     provider_claim_edition_asins,
 )
+from mechanical_librarian.domain.dropped_volume import stated_number
 from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
 from mechanical_librarian.domain.field_outcomes import language_equivalence_class
 from mechanical_librarian.domain.metadata_report import (
@@ -71,6 +72,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import (
     LevelEvidence,
+    names_another_book_than_the_link,
     owner_link_holds,
     provider_candidate_represents_target_series_work,
     series_name_equivalence_key,
@@ -82,6 +84,7 @@ from mechanical_librarian.domain.work_identity import (
     decoration_names_volume,
     direct_work_title_election_matches,
     ebook_series_decoration,
+    edition_label_holds,
     series_position_title_agrees,
     work_title_has_variant_marker,
 )
@@ -149,18 +152,6 @@ _PART_NUMBER: Final = re.compile(
     rf"[\t\n\r\f\v ]*(?:[0-9]|{_NUMBER_WORD}))",
     re.IGNORECASE,
 )
-_NUMBER_WORDS: Final = {
-    word: index
-    for words in (
-        (
-            "one two three four five six seven eight nine ten eleven twelve"
-            " thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty"
-        ),
-        "first second third fourth fifth sixth seventh eighth ninth tenth",
-    )
-    for index, word in enumerate(words.split(), 1)
-}
-_ROMAN: Final = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
 # The closed words a removed decoration names something other than the one
 # book by, read only by the decorated-title proof (#2900): a preview, an
 # extract, a bundle, or a count of novels, novellas or stories ("Two Novels", "Three Tide
@@ -853,8 +844,11 @@ def record_contradicts_book(
     Martin", "George R. R. Martin"); and a book title that is only a series
     and a position ("Culture Book 8") agrees with a record whose own series
     names that series at that position, by the same authors. Without
-    ``identifier_lookups`` the first is not read.
+    ``identifier_lookups`` the first is not read. A record of another book than
+    the one the owner linked always contradicts it (#2936).
     """
+    if names_another_book_than_the_link(report, provider, candidate):
+        return True
     context = report_work_identity_context(report)
     if context is None or (
         identifier_lookups and own_identifier_lookup(report, provider, candidate)
@@ -1072,11 +1066,18 @@ def _translation_or_adaptation(
     language is known and the record states only languages among it: an
     English edition of a translated novel is the English book (#1311).
     """
-    titles = _record_texts(candidate, _TITLE_KINDS)
+
+    def labelled(pattern: re.Pattern[str]) -> bool:
+        return any(
+            edition_label_holds(pattern, text, subtitle=kind is ClaimKind.SUBTITLE)
+            for kind in _TITLE_KINDS
+            for text in _record_texts(candidate, frozenset({kind}))
+        )
+
     if any(
         claim.kind is ClaimKind.CONTRIBUTOR and claim.role in _ADAPTATION_ROLES
         for claim in candidate.claims
-    ) or any(_ADAPTATION.search(text) is not None for text in titles):
+    ) or labelled(_ADAPTATION):
         return True
     translation = (
         any(
@@ -1087,7 +1088,7 @@ def _translation_or_adaptation(
             evidence.kind is ProviderEvidenceKind.TRANSLATION_STATEMENT
             for evidence in candidate.evidence
         )
-        or any(_TRANSLATION.search(text) is not None for text in titles)
+        or labelled(_TRANSLATION)
     )
     if not translation:
         return False
@@ -1125,24 +1126,6 @@ def _names_part(text: str, positions: frozenset[float]) -> bool:
         if number is None or stated_number(number.group(1)) not in positions:
             return True
     return False
-
-
-def stated_number(text: str) -> float | None:
-    """The number a word states: digits, a number word or a roman numeral."""
-    word = text.casefold()
-    if word.isdecimal():
-        return float(word)
-    if word in _NUMBER_WORDS:
-        return float(_NUMBER_WORDS[word])
-    if not word or any(letter not in _ROMAN for letter in word):
-        return None
-    values = [_ROMAN[letter] for letter in word]
-    return float(
-        sum(
-            -value if index + 1 < len(values) and value < values[index + 1] else value
-            for index, value in enumerate(values)
-        )
-    )
 
 
 def _series_positions(candidate: ProviderCandidate) -> frozenset[float]:
@@ -1218,5 +1201,4 @@ __all__ = [
     "record_contradicts_book",
     "record_proves_book",
     "source_language_differs",
-    "stated_number",
 ]

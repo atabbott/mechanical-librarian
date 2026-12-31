@@ -12,16 +12,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
 from unittest import mock
 
 import httpx
 import pytest
 
-from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.providers.hardcover_metadata import (
     HardcoverMetadataProvider,
 )
@@ -35,7 +32,6 @@ from mechanical_librarian.application.owner_link_preparation import (
     owner_link_anchor_moved,
     resettled_owner_link,
 )
-from mechanical_librarian.application.review_web import InspectCurrentReviewCase
 from mechanical_librarian.domain.cover_evidence import (
     CoverArtifact,
     CoverDesignation,
@@ -72,15 +68,18 @@ from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support import owner_link_preparation as prep
 from tests.support.audiobook_providers import payload
 from tests.support.cover_producers import _preview
-from tests.support.genre_reports import publish_genre_case
 from tests.support.hardcover_evidence import books_envelope, hardcover_answer
 from tests.support.linked_books import (
     EDITION_LINK,
+    FILE_ISBN,
+    FILE_ISBN_CLAIM,
     WORK_LINK,
     _hardcover,
     _linked_book,
     _open_library,
     _volume,
+    automatic_outcome,
+    google_volumes,
 )
 from tests.support.owner_link_audiobooks import (
     _LEAD_EDITION,
@@ -816,37 +815,12 @@ def _genre_report(tmp_path: Path, basis: str) -> MetadataReport:
     return report
 
 
-def _automatic_outcome(
-    tmp_path: Path, report: MetadataReport, category: str, destination: str
-) -> tuple[Any, ...]:
-    """Publish the case with one category Automatic and read what was decided."""
-    tmp_path.mkdir(mode=0o700)
-    with closing(open_repository(tmp_path / "policy.sqlite3")) as repository:
-        case_id, _ = publish_genre_case(repository, report, category=category)
-        outcomes = json.loads(repository.persist_shadow_outcome(case_id, 4))
-        outcome = next(
-            value
-            for value in outcomes["outcomes"]
-            if value["destination"] == destination
-        )
-        decided = {
-            json.loads(raw)["destination"]
-            for raw in repository.get_review_case_decisions(case_id)
-        }
-        field = next(
-            value
-            for value in InspectCurrentReviewCase(repository).run(case_id)["fields"]
-            if value["destination"] == destination
-        )
-    return outcome, decided, field
-
-
 @pytest.mark.parametrize("basis", ["owner_link", "owner_link_anchor"])
 def test_automatic_genres_decide_on_what_the_link_reached(
     tmp_path: Path, basis: str
 ) -> None:
     report = _genre_report(tmp_path, basis)
-    outcome, decided, field = _automatic_outcome(
+    outcome, decided, field = automatic_outcome(
         tmp_path / "case", report, "genres", "genres"
     )
     assert (outcome["disposition"], outcome["reason_code"]) == (
@@ -865,7 +839,7 @@ def test_an_ebooks_description_is_decided_on_what_the_link_reached(
 ) -> None:
     """The link's own record, and one its anchor found, describe the work as a
     record found by the file's own title and author does."""
-    outcome, decided, field = _automatic_outcome(
+    outcome, decided, field = automatic_outcome(
         tmp_path / "case",
         _genre_report(tmp_path, basis),
         "description_fill",
@@ -959,51 +933,11 @@ def test_a_linked_edition_with_no_author_still_describes_the_work(
     facts = report.owner_link
     assert facts is not None and facts.outcome == "admitted"
     assert (facts.anchor is not None) is ("authors" in (beside or {}))
-    decision, decided, _ = _automatic_outcome(
+    decision, decided, _ = automatic_outcome(
         tmp_path / "case", report, "description_fill", "description"
     )
     assert decision["disposition"] == outcome
     assert ("description" in decided) is (outcome == "candidate")
-
-
-_FILE_ISBN = "9780140328721"
-_FILE_ISBN_CLAIM = LocalClaim.create(
-    kind=ClaimKind.ISBN,
-    observed=_FILE_ISBN,
-    canonical=_FILE_ISBN,
-    excerpt=_FILE_ISBN,
-    applicability="ebook",
-    checksum="valid_isbn_13",
-    applicability_basis="ebook",
-)
-
-
-def _google_volumes(
-    *rows: tuple[str, str, str | tuple[str, ...]], silent: str | None = None
-) -> ProviderBinding:
-    """Google Books holding one volume for each ISBN, title and author. The
-    `silent` ISBN's volume names no language."""
-
-    def answer(query: str) -> object:
-        for isbn, title, author in rows:
-            if isbn in query:
-                names = (author,) if type(author) is str else author
-                found: Any = _volume(title, names[0])
-                volume = found["items"][0]
-                volume["volumeInfo"]["authors"] = list(names)
-                volume["id"] = f"volume_{isbn}"
-                volume["volumeInfo"]["industryIdentifiers"][0]["identifier"] = isbn
-                if isbn == silent:
-                    del volume["volumeInfo"]["language"]
-                return found
-        return {"totalItems": 0}
-
-    return ProviderBinding(
-        "google_books",
-        True,
-        lambda: prep._google([], answer),
-        authority="google_books",
-    )
 
 
 @pytest.mark.parametrize(
@@ -1013,6 +947,12 @@ def _google_volumes(
         pytest.param(False, prep.LOCAL_TITLE, LINKED_TITLE, True, id="no-anchor"),
         pytest.param(
             False, "Harbour Saga: Book 2", "Harbour Saga", True, id="another-volume"
+        ),
+        pytest.param(
+            False, "Harbour Saga", "Harbour Saga: Book 2", True, id="linked-volume"
+        ),
+        pytest.param(
+            False, "Harbour Saga", "Harbour Saga (Book 2)", True, id="linked-bracket"
         ),
         pytest.param(
             False,
@@ -1039,19 +979,19 @@ def test_two_sources_agreeing_with_the_file_never_outvote_the_linked_book(
             }
         ],
     }
-    row = {"id": 901, "book_id": 77, "isbn_13": _FILE_ISBN, "title": file_title}
+    row = {"id": 901, "book_id": 77, "isbn_13": FILE_ISBN, "title": file_title}
 
     def hardcover(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        found = _FILE_ISBN in json.dumps(body.get("variables"))
+        found = FILE_ISBN in json.dumps(body.get("variables"))
         return prep._json(
             hardcover_answer(request, [row], [wrong])
             if found and body["operationName"] == "MetadataEvidenceByIsbn"
             else hardcover_answer(request, [], [])
         )
 
-    google = _google_volumes(
-        (_FILE_ISBN, file_title, prep.LOCAL_AUTHOR),
+    google = google_volumes(
+        (FILE_ISBN, file_title, prep.LOCAL_AUTHOR),
         *(((prep.ISBN, LINKED_TITLE, LINKED_AUTHOR),) if anchored else ()),
     )
     path = prep._store(tmp_path)
@@ -1079,7 +1019,7 @@ def test_two_sources_agreeing_with_the_file_never_outvote_the_linked_book(
                 authority="open_library",
             ),
         ),
-        (_FILE_ISBN_CLAIM,),
+        (FILE_ISBN_CLAIM,),
         title=file_title,
     )
     link = report.owner_link
@@ -1117,7 +1057,7 @@ def test_two_sources_agreeing_with_the_file_never_outvote_the_linked_book(
             id="linked-record",
         ),
         pytest.param(
-            _FILE_ISBN,
+            FILE_ISBN,
             ("Author, Local",),
             (prep.LOCAL_AUTHOR,),
             "unresolved_choice",
@@ -1167,7 +1107,7 @@ def test_one_record_turns_a_name_round_only_when_the_link_found_it(
     report = prep._prepare_ebook(
         path,
         (
-            _google_volumes((isbn, prep.LOCAL_TITLE, named)),
+            google_volumes((isbn, prep.LOCAL_TITLE, named)),
             ProviderBinding(
                 "open_library",
                 True,
@@ -1176,7 +1116,7 @@ def test_one_record_turns_a_name_round_only_when_the_link_found_it(
             ),
         ),
         (
-            _FILE_ISBN_CLAIM,
+            FILE_ISBN_CLAIM,
             *(
                 LocalClaim.create(
                     kind=ClaimKind.CREATOR,
@@ -1267,9 +1207,9 @@ def test_only_the_linked_books_record_confirms_the_isbn_its_file_states(
                     ),
                     authority="hardcover",
                 ),
-                _google_volumes(*(((_FILE_ISBN, *record),) if record else ())),
+                google_volumes(*(((FILE_ISBN, *record),) if record else ())),
             ),
-            _file_isbn_claims(_FILE_ISBN),
+            _file_isbn_claims(FILE_ISBN),
         )
         (isbn,) = (
             result
@@ -1316,9 +1256,9 @@ def test_an_edition_linked_by_the_files_own_isbn_fills_it(
 @pytest.mark.parametrize(
     ("linked", "isbn", "replaced"),
     [
-        pytest.param(False, _FILE_ISBN, True, id="no-link"),
+        pytest.param(False, FILE_ISBN, True, id="no-link"),
         # The linked edition names no language, and the file's ISBN is not its.
-        pytest.param(True, _FILE_ISBN, False, id="files-isbn"),
+        pytest.param(True, FILE_ISBN, False, id="files-isbn"),
         pytest.param(True, prep.ISBN, True, id="linked-isbn"),
     ],
 )
@@ -1378,13 +1318,13 @@ def test_a_language_is_contradicted_only_on_the_books_own_isbn(
                 ),
                 authority="hardcover",
             ),
-            _google_volumes(
-                (_FILE_ISBN, LINKED_TITLE, LINKED_AUTHOR),
+            google_volumes(
+                (FILE_ISBN, LINKED_TITLE, LINKED_AUTHOR),
                 (prep.ISBN, LINKED_TITLE, LINKED_AUTHOR),
                 silent=None if isbn == prep.ISBN else prep.ISBN,
             ),
         ),
-        (_FILE_ISBN_CLAIM,),
+        (FILE_ISBN_CLAIM,),
         title=LINKED_TITLE,
         fields=tuple(
             replace(

@@ -26,6 +26,29 @@ brackets are GitHub issues.
   skip without deciding, and advance after a confirmed answer while keeping
   the full field ribbon and editor (#3055, #2815).
 
+- **Derived regeneration required.** When two sources that are both this book
+  give different series, Automatic now asks. It could write one of them when
+  the title held the other's name, as "Tide Cycle and the Glass Harbour" holds
+  "Tide Cycle" (#3014).
+- **Derived regeneration required.** For a book you linked, a source record of
+  another book no longer decides anything, even when the file carries that
+  book's ISBN or ASIN. A title, author, language or other value only it gives
+  asks instead, with the linked book's value offered, and so does a linked title
+  that adds a volume number (#2936).
+- **Derived regeneration required.** A book whose own name holds a word such as
+  "Translation", "Adaptation" or "Abridged" can be matched again. The word now
+  refuses a record only where it labels the edition, as in "(Abridged)" or ": A
+  New Translation" (#3004).
+- **Derived regeneration required.** Saving a wider Book matching now also fills
+  empty descriptions, genres and series on finished books that had nothing left
+  to decide. They used to wait for their next read (#2927).
+- **Derived regeneration required.** A source tag, or an author named by a
+  source or the file, with a hidden character no longer stops the whole book
+  from being prepared. That tag is left out, and an author, narrator or series
+  list holding such a name is not offered (#2948).
+- An automatic change that was dropped before it was sent, because the value or
+  Book matching had changed, is made after all when the book returns to the same
+  state. A change that was sent, or that you refused, is never repeated (#2944).
 - Finishing the last work in the Attention queue no longer says "No other work
   needs you." while an earlier one still asks. Review next work opens it (#3044).
 - A pin is no longer offered on a choice of yours that is still waiting to be
@@ -50,6 +73,16 @@ brackets are GitHub issues.
 - Opening a work from Names, Genres or File health keeps that work open while
   Library reads an earlier search for it again. It used to open Library with no
   work chosen if the earlier answer did not list the work (#2960).
+- **Derived regeneration required.** With Book matching at "Same title and
+  any author", a title, subtitle or series that only the wider match offers
+  now counts in Library, Attention and the progress totals. The book's page
+  already asked about it (#3050).
+- Status and support bundles distinguish a refused Audiobookshelf key,
+  denied access and a failed TLS connection (#3052).
+- After another tab finished setup, Start and Change in setup open Library
+  (#3051).
+- A cover Audiobookshelf declares in a form that cannot be read is no longer
+  treated as missing (#3053).
 - **Derived regeneration required.** A record found by an ebook's own ISBN can
   now fill its empty series, description or genres when only the writing
   differs: several labels on the title, such as "The Glass Harbour: A Novel

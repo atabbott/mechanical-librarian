@@ -417,3 +417,38 @@ product. The running time and every other check are unchanged.
 A title's trailing explicit identifier is cleaned only when it is a valid
 ISBN, and thirteen digits are an ISBN only when they start 978 or 979 (#2452).
 No other step of the relation changes.
+
+## When a word marks a variant (#3004)
+
+- Status: accepted (2026-12-31, by the owner)
+
+"Variant, translation, adaptation, and abridgement markers" above are the words
+`abridged`, `abridgement`, `abridgment`, `adapted`, `adaptation`, `translated`,
+`translation` and `variant`. Such a word marks a variant only where it labels
+the edition, not where it is part of the book's name ("Translation Harbour",
+"Lost in Adaptation", "Abridged Too Far"). It labels the edition:
+
+- inside brackets: "The Glass Harbour (Abridged)";
+- after the title's first colon, em dash or spaced dash: "The Glass Harbour: A
+  New Translation";
+- anywhere in a subtitle;
+- in front, as "The Abridged" or "An Abridged" before a name; or
+- in closing words that follow a name and that only an edition uses:
+  - `abridged`, `adapted` or `translated` followed by "by", "for", "from",
+    "into" or "with", also as "abridged and edited by";
+  - one of those words or `variant` before "edition", "text" or "version";
+  - "new", "modern", "contemporary", "literal", "prose", "verse" or "revised",
+    with or without "English", before `translation`, `adaptation` or an
+    abridgement;
+  - after a comma, one or more words before `translation`, `adaptation` or an
+    abridgement, unless "and" or "or" joins them: "The Glass Harbour, Example
+    Translation";
+  - `adaptation`, `translation` or `variant` as the last word after a dash with
+    no spaces: "The Glass Harbour-Translation"; or
+  - `abridged`, `abridgement`, `abridgment`, `adapted` or `translated` as the
+    last word.
+
+A leading article is not a name, so "The Translation" and "Translated from the
+Night" mark nothing. Every veto that reads these words (ADR-0067, ADR-0070,
+ADR-0096) reads them this way. A translator or adapter credit, a translation
+statement and a known language are read as before.

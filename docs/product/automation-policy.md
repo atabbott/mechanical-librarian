@@ -223,20 +223,19 @@ audiobooks".
 Fixed rules decide. An AI reviewer only recommends among the proposals it is
 given ([ADR-0004](../architecture/decisions/0004-ai-is-untrusted.md)).
 Mechanical Librarian checks the library's current values to spot no-ops and
-changes made in the meantime, to plan a write and to check the read-back. As
-evidence, they are one source among others. Local evidence can settle a field
-without a metadata source when policy allows it. A field that needs independent
-source evidence goes to you when that evidence is missing. Everything else works
-with every metadata source turned off.
+later changes, plan a write and check the read-back. As evidence, they are one
+source among others. Local evidence can settle a field when policy allows it. A
+field that needs independent source evidence goes to you when that is missing.
+Everything else works with every source turned off.
 
 Evidence is judged on whether it applies, is independent and is contradicted,
 not by one confidence score. It includes the EPUB package metadata, opening
 pages and identifiers in the file, and audio tags, chapters and duration.
-Spoken credits join once the planned
-[opening-audio evidence](opening-audio-evidence.md) exists. Evidence also
-includes the library's current values, catalogue records for the same work or
-edition, and another format of the same owned item. An embedded value is not
-automatically true, and a catalogue value does not always apply to this edition.
+Spoken credits join once the planned [opening-audio
+evidence](opening-audio-evidence.md) exists. Evidence also includes the
+library's current values, catalogue records for the same work or edition, and
+another format of the same owned item. No embedded or catalogue value is
+automatically right for this edition.
 
 Book matching in Policy, set wider than "Confirmed matches only", also counts a
 source record with the book's title and author as the same work for the title,
@@ -248,12 +247,13 @@ passes. Edition details need a confirmed match
 ([ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md)).
 
 A work you linked to a source record is read through that link, and the
-record's title and authors replace the file's own when other sources are
-asked ([ADR-0104](../architecture/decisions/0104-owner-identity-links.md)).
-The records the link brings in count like any other match, at every Book
-matching level and for every field, including a recording whose running time
-only you accepted
-([Find this book](find-this-book.md#after-a-link-changes)).
+record's title and authors replace the file's own when other sources are asked
+([ADR-0104](../architecture/decisions/0104-owner-identity-links.md)). The
+records the link brings in count like any other match, at every Book matching
+level and for every field, including a recording whose running time only you
+accepted ([Find this book](find-this-book.md#after-a-link-changes)). A record
+naming another book than the linked one decides nothing, and a title or author
+that would go against the linked record is left to you.
 
 Agreement counts only between independent sources. Several metadata sources
 repeating one upstream record are one source, and so are package metadata and
@@ -270,36 +270,34 @@ only when the complete, ordered creators and roles stay intact
 A creator with no stated role can only confirm a complete list of named authors
 that two sources agree on, and never becomes an author.
 
-Source outages, timeouts, quotas, authentication failures and malformed or
-empty responses are operational facts. They are never evidence that a value is
-absent, and a failed lookup never vetoes a value supported elsewhere.
+A failed, refused, malformed or empty source response is never evidence that a
+value is absent, and never vetoes a value supported elsewhere.
 
 ### Source lookups
 
 Each report records which source lookups it needs and the state of each
 ([metadata report](../operations/metadata-report.md)). A failed lookup that may
 answer differently later is retried under the [recovery
-rules](../operations/provider-recovery.md), which also say what waits for you
-and what is not retried. Finished books are [searched
+rules](../operations/provider-recovery.md), which also say what waits for you.
+Finished books are [searched
 again](../operations/metadata-report.md#after-the-report) on a schedule. One
 lookup never blocks unrelated local evidence or another lookup.
 
 ### Empty fields
 
 Automatic fills an empty series, description or genre list when one source
-record giving the value proves it is about this book and none describes
-another work. The proof is the work match or, for a record from a lookup by
-the book's own ISBN, the series rule of
-[ADR-0070](../architecture/decisions/0070-isbn-backed-series-identity.md).
-Such a record also proves an ebook when only the writing differs: up to four
-labels on the book's title ("A Novel", a series the record does not
-contradict), or an author's initials, accents, word order or middle name
-(#2900, #2998). A record that agrees but proves nothing neither helps nor
-blocks, and one the book's own ISBN or ASIN lookup returned never counts as
-another work (for empty genres, one that names another work competes only if it
-proves the book). Dotted and plain initials are one name, and "Culture Book 8"
-agrees with a record naming that series and position. A failed lookup the value
-depends on leaves the field to you, and so does:
+record giving the value proves it is about this book and none describes another
+work. The proof is the work match or, for a record from a lookup by the book's
+own ISBN, the series rule of
+[ADR-0070](../architecture/decisions/0070-isbn-backed-series-identity.md). Such
+a record also proves an ebook when only the writing differs: up to four labels
+on the book's title ("A Novel", a series the record does not contradict), or an
+author's initials, accents, word order or middle name (#2900, #2998). A record
+that agrees but proves nothing neither helps nor blocks, and one the book's own
+ISBN or ASIN lookup returned never counts as another work (for empty genres,
+one that names another work competes only if it proves the book). "Culture Book
+8" agrees with a record naming that series and position. A failed lookup the
+value depends on leaves the field to you, and so does:
 
 - one book's place in a series for a title naming several books ("Books 1-3")
 - a book or record named as a prologue, excerpt, sample or part, except a
@@ -312,9 +310,10 @@ depends on leaves the field to you, and so does:
   stated language outranks the store
 - a single series holding an author's name
 
-Fixed words in titles, subtitles, edition statements and contributor roles
-mark a part, translation or collection, and one they do not name is not
-refused.
+Fixed words in titles, subtitles, edition statements and contributor roles mark
+a part, translation or collection, and one they do not name is not refused.
+"Translation" and similar words in a title count only as an edition label, not
+in a name such as "Lost in Adaptation".
 
 ### Why nothing was chosen
 
@@ -498,14 +497,16 @@ series names. Known positions must agree exactly or as unsigned
 decimals. Names are never fuzzy-matched, sources never ranked and numbers
 never guessed.
 
-Under `primary_narrative`, `source_order` and `all_qualified`, an automatic fill
-writes one series. When the chosen list has several, an audiobook gets the first
-listed. An ebook is left to you, because Automatic cannot add the others later
+Under `primary_narrative`, `source_order` and `all_qualified`, an automatic
+fill writes one series. When the chosen list has several, an audiobook gets the
+first listed. An ebook is left to you, because Automatic cannot add the others
+later
 ([ADR-0119](../architecture/decisions/0119-one-identity-for-each-series.md)).
-You can accept the whole list.
+You can accept the whole list. An empty series is also left to you when two
+records proven to be this book name different ones.
 
-Before that, `primary_narrative` and `source_order` fill an empty series with
-the one the evidence agrees on. Two independent sources give its name and
+Otherwise, `primary_narrative` and `source_order` first fill an empty series
+with the one the evidence agrees on. Two independent sources give its name and
 whole number, and more sources than give any other series; or one does, and
 the book's title names the series beside its own title, as in "Title: Saga
 Book 3" but not "Children of Saga". Audible and Audnexus count as one. Another
@@ -537,22 +538,19 @@ library date that already agrees with the sources and is more exact, such as
 1997-10-11 beside 1997, is kept.
 
 For audiobooks, publication means original work publication. Recording release,
-copyright and edition dates do not vote. Year only fills an empty date with the year alone.
-An audiobook that has a publication date keeps it without asking.
-Publisher fills; imprint does not. Publisher and imprint roles are compared
-separately and real conflicts stay visible.
+copyright and edition dates do not vote. Year only fills an empty date with the
+year alone. An audiobook that has a publication date keeps it. Publisher fills;
+imprint does not. Publisher and imprint roles are compared separately.
 
 ## Language
 
 Language names and codes are grouped before a choice is made, on both media
 ([evaluation rules](../operations/proposal-set.md#evaluation-rules)). Every
 language is written as one display name, such as "English" or "Chinese
-(Simplified)", whatever spelling the evidence used. A current value already
-spelled that way stays unchanged. A current value of the same language spelled
-another way, such as `en`, `en-GB` or "Deutsch", is respelled
-automatically, as a fill is, and never asks you. Codes are read in any letter
-case. Beside a different language, a value that only
-respells the current one is not offered. Region is not written, and script
+(Simplified)". A current value of the same language spelled another way, such
+as `en`, `en-GB` or "Deutsch", is respelled automatically and never asks you.
+Codes are read in any letter case. Beside a different language, a value that
+only respells the current one is not offered. Region is not written, and script
 disagreements stay your choice. No language is inferred.
 
 A language is replaced when at least two independent sources name one other

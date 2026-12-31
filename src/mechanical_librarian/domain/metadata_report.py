@@ -1324,6 +1324,23 @@ def title_key(value: str) -> str:
     return " ".join(without_spelling_marks(normalize_title(value)).split()).casefold()
 
 
+def names_no_value(name: str | None) -> bool:
+    """Whether a source's name holds text no value of a field can (#2948).
+
+    A source may send a character that a title or a name refuses, such as a
+    zero-width space. A tag of that kind is left out of its source's list. A
+    person or a series is not: the rest of that list would misstate the book,
+    so its source gives none.
+    """
+    if name is None:
+        return False
+    try:
+        normalize_title(name)
+    except ReportValueError:
+        return True
+    return False
+
+
 SOFT_HYPHEN = "\u00ad"
 
 
@@ -5383,6 +5400,15 @@ def provider_candidate_work_identity_contradiction(
     """
     if type(fold_initials) is not bool or type(partial_authors) is not bool:
         raise ReportValueError("work identity contradiction input is invalid")
+    # A name that cannot be read cannot be compared, and must not stop a
+    # record of another book from counting as one (#2948).
+    if any(
+        claim.scope is ClaimScope.WORK
+        and claim.kind is ClaimKind.CREATOR
+        and names_no_value(claim.value)
+        for claim in candidate.claims
+    ):
+        return WorkIdentityContradiction.EXPLICIT
     claims = _provider_candidate_work_identity_claims(
         candidate, lifted=lifted, as_listed=as_listed
     )
@@ -5729,7 +5755,9 @@ def _provider_candidate_work_identity_claims(
         or bool(typed)
         and bool(neutral)
         or any(
-            claim.state is not FieldState.VALID or claim.value is None
+            claim.state is not FieldState.VALID
+            or claim.value is None
+            or names_no_value(claim.value)
             for claim in creators
         )
         or neutral
@@ -5855,7 +5883,9 @@ def provider_candidate_has_work_identity_veto(
         and not (lifted and claim.listed_credit is not None)
         for claim in candidate.claims
     ) or any(
-        work_title_has_variant_marker(claim.value)
+        work_title_has_variant_marker(
+            claim.value, subtitle=claim.kind is ClaimKind.SUBTITLE
+        )
         for claim in candidate.claims
         if claim.kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}
         and claim.state is FieldState.VALID
@@ -9721,11 +9751,12 @@ def _comparison_method(
             == _comparison_value(kind, local_value)
             else ComparisonMethod.NONE
         )
+    subtitle = kind is ClaimKind.SUBTITLE
     provider_typographic = _typographic_text(provider_value)
     local_typographic = _typographic_text(local_value)
     if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE} and (
-        work_title_has_variant_marker(provider_value)
-        or work_title_has_variant_marker(local_value)
+        work_title_has_variant_marker(provider_value, subtitle=subtitle)
+        or work_title_has_variant_marker(local_value, subtitle=subtitle)
     ):
         return ComparisonMethod.NONE
     provider_normalized = _comparison_text(provider_value)

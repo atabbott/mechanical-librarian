@@ -397,6 +397,22 @@ def test_an_agreeing_translation_or_adaptation_refuses(
     }
 
 
+@_MEDIA
+@pytest.mark.parametrize("title", ("Lost in Adaptation", "Translated from the Night"))
+def test_a_name_that_holds_the_word_is_no_adaptation(medium: str, title: str) -> None:
+    report = (
+        _ebook(
+            _candidate("catalogue", title=title),
+            _candidate("other-0", title=title),
+            title=title,
+        )
+        if medium == "ebook"
+        else _audiobook(target_title=title, product=_audio_product(title=title))
+    )
+
+    assert _filled(_preview(report)) == _ALL_FILLED
+
+
 def test_an_ebook_record_in_another_language_refuses() -> None:
     report = _ebook(
         _candidate("catalogue"), _candidate("other-0", language="fr"), language="en"
