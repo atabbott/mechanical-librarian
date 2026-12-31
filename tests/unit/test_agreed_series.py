@@ -11,12 +11,6 @@ from decimal import Decimal
 
 import pytest
 
-from mechanical_librarian.application.metadata_report import (
-    ProviderLaneResult,
-    TargetSnapshot,
-    metadata_discovery_plan,
-    provider_observation,
-)
 from mechanical_librarian.domain.agreed_series import agreed_series
 from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.level_proposal_set import live_proposal_set
@@ -29,7 +23,6 @@ from mechanical_librarian.domain.metadata_report import (
     ClaimScope,
     MetadataReport,
     ProviderCandidate,
-    ProviderStatus,
     TargetDestination,
     TargetSeries,
 )
@@ -56,6 +49,7 @@ from tests.support.proposal_evidence import _claim
 from tests.support.proven_record_reports import (
     _AGREEING_BESIDE_THE_LINK,
     _SERIES,
+    _also_proven,
     _audio_record,
     _audiobook,
     _candidate,
@@ -354,30 +348,6 @@ def test_the_agreed_series_fills_where_the_lists_differ(option: str) -> None:
         ({"name": "Slough House", "sequence": "3"},),
     )
     assert _cited(report, field) == {"catalogue", "other-0"}
-
-
-def _also_proven(report: MetadataReport, record: ProviderCandidate) -> MetadataReport:
-    """The report with one more record the book's own ISBN lookup returned."""
-    claims = tuple(
-        claim for claim in report.local_claims if claim.kind is ClaimKind.ISBN
-    )
-    lane = metadata_discovery_plan(
-        TargetSnapshot("ebook", _NAMED_TITLE, (), fields=report.target.fields), claims
-    ).lanes[0]
-    second = provider_observation(
-        "second",
-        (ProviderLaneResult(lane, ProviderStatus.CANDIDATES, (record,)),),
-        authority="open_library",
-    )
-    return MetadataReport.create(
-        target=report.target,
-        file=report.file,
-        local_claims=report.local_claims,
-        local_reasons=report.local_reasons,
-        providers=tuple(
-            sorted((*report.providers, second), key=lambda value: value.provider)
-        ),
-    )
 
 
 def test_the_agreed_series_replaces_another_choice_of_the_offered_lists() -> None:

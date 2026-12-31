@@ -5400,6 +5400,15 @@ def provider_candidate_work_identity_contradiction(
     """
     if type(fold_initials) is not bool or type(partial_authors) is not bool:
         raise ReportValueError("work identity contradiction input is invalid")
+    # A name that cannot be read cannot be compared, and must not stop a
+    # record of another book from counting as one (#2948).
+    if any(
+        claim.scope is ClaimScope.WORK
+        and claim.kind is ClaimKind.CREATOR
+        and names_no_value(claim.value)
+        for claim in candidate.claims
+    ):
+        return WorkIdentityContradiction.EXPLICIT
     claims = _provider_candidate_work_identity_claims(
         candidate, lifted=lifted, as_listed=as_listed
     )

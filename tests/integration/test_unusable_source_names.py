@@ -7,14 +7,20 @@ from pathlib import Path
 import pytest
 
 from mechanical_librarian.domain.metadata_report import MetadataReport
-from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.proposal_set import ProposalOutcome, evaluate_report
 from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.genre_reports import (
     audiobook_genre_report,
     sourced_genre_report,
 )
 from tests.support.linked_books import automatic_outcome
-from tests.support.proven_record_reports import _audio_product, _audiobook
+from tests.support.proven_record_reports import (
+    _also_proven,
+    _audio_product,
+    _audiobook,
+    _candidate,
+    _ebook,
+)
 
 # A name a report keeps and a title or a list entry refuses.
 _ODD = ("Dark\u200b", "Dark\u2061", "Dark\u180e")
@@ -109,3 +115,24 @@ def test_an_unusable_author_leaves_that_list_out_and_the_book_is_read(
     assert _offered(report, "title") == ["Example Title"]
     assert _offered(report, "authors") == [("Ada Example",)]
     automatic_outcome(tmp_path / "case", report, "title_layout", "title")
+
+
+@pytest.mark.parametrize(
+    "odd", ("Zed Quill\u200b", "Zed Quill\u2061"), ids=_ODD_IDS[:2]
+)
+def test_a_record_of_another_book_still_counts_against_its_isbn(odd: str) -> None:
+    """Were its unreadable author to hide the contradiction, Automatic would
+    write the ISBN it asks about beside the same record with a plain name."""
+
+    def isbn(author: str) -> tuple[ProposalOutcome, tuple[str, ...]]:
+        other = _candidate("second", title="Another Book Entirely", author=author)
+        report = _also_proven(_ebook(_candidate("catalogue")), other)
+        result = next(
+            result
+            for result in evaluate_report(report).results
+            if result.destination.value == "isbn"
+        )
+        return result.outcome, result.reasons
+
+    assert isbn(odd) == isbn("Zed Quill")
+    assert isbn(odd)[0] is ProposalOutcome.UNRESOLVED_CHOICE
