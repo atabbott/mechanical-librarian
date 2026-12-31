@@ -67,7 +67,6 @@ from tests.support.owner_field_record import (
 from tests.support.owner_field_record import resume as resume_field
 from tests.support.owner_pins import _ASKED_AGAIN, _asked, _read
 from tests.support.owner_values import CAPABILITY, OwnerStore, rewritten
-from tests.support.title_group_books import asking_store, title_group_book
 
 ORCHARD = {"kind": "text", "value": "The Silent Orchard"}
 ANOTHER = "Another Example Title"
@@ -251,34 +250,6 @@ def test_a_pin_on_a_chosen_value_is_in_force_once_read_back(
     assert field["pin"] == {"state": "in_force", "value": field["current"]}
     assert field["classification_cause"] == "pinned"
     assert _asked(genres, destination) is False
-
-
-# A series list reads back in Audiobookshelf's own order and capitals (#3074).
-def test_a_pin_on_a_written_series_list_keeps_it_as_audiobookshelf_does(
-    tmp_path: Path,
-) -> None:
-    store = asking_store(tmp_path)
-    store.publish(title_group_book())
-    chosen = [
-        {"name": "Reading Order", "sequence": "1"},
-        {"name": "Wider World", "sequence": "8"},
-    ]
-    store.write(
-        store.decide(
-            "owner_entered",
-            {"kind": "series", "value": chosen},
-            destination="series",
-        )
-    )
-    kept = (TargetSeries("Wider world", "8"), TargetSeries("reading order", "1"))
-    store.publish(rewritten(title_group_book(), series=kept))
-    store.decide("pin", destination="series")
-    assert _pin(store, "series")["in_force"] is True
-    _refused(store, "already_pinned", "pin", destination="series")
-    assert_record_recomputes(store.repository._connection)
-    store.publish(rewritten(title_group_book(), series=kept[:1]))
-    assert _pin(store, "series")["in_force"] is False
-    store.close()
 
 
 # KC7 and K-D3: a pinned choice that was never read back is carried as

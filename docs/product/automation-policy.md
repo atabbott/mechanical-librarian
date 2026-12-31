@@ -500,7 +500,8 @@ The choice is yours when:
 - one holds an author's whole name, or is a word of it with "verse" or
   "universe" from one source alone;
 - one lists a dramatised, adapted or split edition;
-- the book is several in one volume, or number 1 of a series with its own name;
+- the list has several, and the book is number 1 of a series with its own name
+  or is several books in one volume;
 - Audiobookshelf would keep two as one.
 
 Audiobookshelf's own order and capitals are not your change.

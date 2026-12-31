@@ -188,20 +188,26 @@ _COLLECTION: Final = re.compile(
 # #3074). A trilogy's or a collection's name is no such word here: "Book Two
 # of the Tide Trilogy" is one book.
 _COUNT: Final = "two|three|four|five|six|seven|eight|nine|ten|[1-9][0-9]?"
+_BOOK_RANGE: Final = (
+    rf"\b(?:books|volumes)\s+(?:one|{_COUNT}|[ivx]{{1,4}})"
+    rf"\s*(?:[-\u2013\u2014&,]|(?:and|to|through)\b)\s*(?:{_COUNT}|[ivx]{{1,4}})\b"
+)
+_ONE_VOLUME_WORDS: Final = r"\bomnibus\b|\b(?:in|into)\s+(?:one|a\s+single)\s+volume\b"
 _SEVERAL_BOOKS_TITLE: Final = re.compile(
-    r"\bomnibus\b|\b(?:first|second|last|final)\s+half\s+of\b"
-    rf"|\bbooks\s+(?:one|{_COUNT})\s*(?:[-\u2013\u2014&,]|and\b|to\b)"
-    rf"\s*(?:{_COUNT})\b|\b(?:in|into)\s+(?:one|a\s+single)\s+volume\b",
+    rf"{_ONE_VOLUME_WORDS}|{_BOOK_RANGE}|\bbox(?:ed)?[ -]?sets?\b"
+    r"|\b(?:first|second|last|final)\s+half\s+of\b"
+    rf"|\b(?:{_COUNT})(?:\s+(?:complete\s+)?(?:books|novels|novellas)\s+in\s+"
+    r"|-in-)(?:one|1)\b",
     re.IGNORECASE,
 )
 # In a description the words count only beside the books they join, in one
 # sentence: "the first two books of the quartet in one volume".
 _ONE_VOLUME: Final = re.compile(
-    r"\bomnibus\b|\b(?:in|into)\s+(?:one|a\s+single)\s+volume\b", re.IGNORECASE
+    rf"{_ONE_VOLUME_WORDS}|\b(?:one|single)[ -]volume\b", re.IGNORECASE
 )
 _ITS_BOOKS: Final = re.compile(
     rf"\b(?:both|all|{_COUNT})\s+(?:[\w'\u2019-]+\s+){{0,3}}"
-    r"(?:books|novels|novellas|volumes|parts)\b"
+    rf"(?:books|novels|novellas|volumes|parts)\b|{_BOOK_RANGE}"
     r"|\b(?:duology|trilogy|quartet|tetralogy)\b",
     re.IGNORECASE,
 )

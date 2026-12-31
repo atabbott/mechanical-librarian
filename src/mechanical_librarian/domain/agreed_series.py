@@ -83,7 +83,7 @@ _DRAMATISED: Final = re.compile(
     r"\bdramati[sz](?:ed|ations?)\b|\bgraphic\s?audio\b", re.IGNORECASE
 )
 _EDITION_LABEL: Final = re.compile(
-    r"\badapt(?:ed|ations?)\b|\bfull[ -]cast\b|\b(?:audio|radio)\s+(?:drama|play)\b"
+    r"\badapt(?:ed|ations?)\b|\bfull[ -]cast\b|\b(?:audio|radio)\s+(?:dramas?|plays?)\b"
     r"|\bsplit(?:[ -](?:editions?|volumes?|versions?)){0,2}\s*$",
     re.IGNORECASE,
 )
@@ -206,9 +206,7 @@ def names_other_edition(name: str) -> bool:
 
 
 def numbers_book_within_itself(
-    report: MetadataReport,
-    records: tuple[Record, ...],
-    offered: tuple[TargetSeries, ...],
+    report: MetadataReport, offered: tuple[TargetSeries, ...]
 ) -> bool:
     """Whether a list of several makes the book number 1 of a series with the
     book's own name (ADR-0119, #3074).
@@ -216,19 +214,7 @@ def numbers_book_within_itself(
     That is the first book of a series named after it, or a volume of several
     parts numbered as its first part. Nothing in a list tells them apart.
     """
-    titles = (
-        _target_text(report, TargetDestination.TITLE),
-        *book_titles(report),
-        *(
-            claim.value
-            for _, candidate in records
-            for claim in candidate.claims
-            if claim.kind is ClaimKind.TITLE and type(claim.value) is str
-        ),
-    )
-    own = {
-        _key(name) for title in titles for name in (title, _TITLE_PARTS.split(title)[0])
-    }
+    own = {_key(_TITLE_PARTS.split(title)[0]) for title in book_titles(report)}
     return len(offered) > 1 and any(
         _number(series.sequence) == 1 and _key(series.name) in own for series in offered
     )
@@ -253,7 +239,9 @@ def lists_numbered_apart(
 
 
 def _full(name: str) -> tuple[str, ...]:
-    return bibliographic_tokens(_plain(name))
+    """A name's words, "Trilogy" and "Series" kept, a leading "The" not."""
+    words = bibliographic_tokens(_plain(name))
+    return words[1:] if len(words) > 1 and words[0] == "the" else words
 
 
 def _listed(

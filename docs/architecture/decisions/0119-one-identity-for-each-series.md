@@ -162,9 +162,9 @@ the spelling read back, and the write bound of 16.
   gets the first series of its list, until the rest of #987.
 - **What proves it.** Every record that gives the list is proven to be this
   book, by the strict rule of ADR-0070.
-- **What still asks.** Another list holds a series this one lacks, the title
-  gives a series another number, or two names in the list are one to
-  Audiobookshelf.
+- **What still asks.** Another list holds a series this one lacks, the title or
+  another record of the book gives a series another number, or two names in the
+  list are one to Audiobookshelf.
 - **Author groupings.** Decision 11 asks when the only series offered is an
   author's name with "verse" or "universe" and one source alone gives it. It
   now also asks when such a series stands in a list that one source alone
@@ -176,16 +176,16 @@ the spelling read back, and the write bound of 16.
   Split)". The words are a fixed list. This holds for one series alone too.
 - **Several books in one volume.** A list of several that gives the book one
   number asks when its title or subtitle, or that of a record proven to be it,
-  says "omnibus", "the first half of", "Books 1 and 2" or "in one volume", or
-  when a description joins several books that way in one sentence. It also asks
-  when the book is number 1 of a series with its own name, because a volume of
-  several parts is listed the same way. That costs some right lists.
+  says "omnibus", "boxed set", "the first half of", "Books 1 and 2", "two
+  novels in one" or "in one volume", or when a description joins several books
+  that way in one sentence. It also asks when the book is number 1 of a series
+  with its own name, because a volume of several parts is listed the same way.
+  That costs some right lists.
 - **Reading it back.** Decision 12's match applies to every series write, on
   both media: any order, names ignoring case, exact numbers. A list that comes
-  back this way is not read as the owner's change, stays pinned, and may be
-  replaced by the owner's next answer. A write that would change
-  only order or capitals is not called written, because Audiobookshelf ignores
-  it.
+  back this way is not read as the owner's change, and the owner's next answer
+  may replace it. A write that would change only order or capitals is not
+  called written, because Audiobookshelf ignores it.
 - **Checking it.** For this rule only, a replay over a full library copy, with
   the values checked and the owner's acceptance, replaces the owner labels of
   ADR-0097's Decision 6 and ADR-0092.

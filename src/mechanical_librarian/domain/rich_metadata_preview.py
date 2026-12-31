@@ -2069,7 +2069,7 @@ def _whole_list_refusal(
         return "series_conflicting_membership"
     if any(author_grouping(report, records, series.name) for series in offered):
         return "series_author_grouping"
-    if numbers_book_within_itself(report, records, offered) or holds_several_books(
+    if numbers_book_within_itself(report, offered) or holds_several_books(
         report, records, offered, level
     ):
         return "series_several_books"

@@ -31,8 +31,8 @@ from typing import Final, Literal
 
 from mechanical_librarian.domain.human_decision import (
     VALUE_OUTCOMES,
+    chosen_value_fingerprint,
     field_fingerprint,
-    kept_value_fingerprint,
 )
 
 OWNER_FIELD_EVENT_SCHEMA: Final = "owner-field-event-v1"
@@ -233,11 +233,8 @@ def pin_fingerprint(row: OwnerAnswerRow, standing: OwnerAnswerRow | None) -> str
     """What a pin keeps: the chosen value of the answer it marks, otherwise
     the value its case showed (ADR-0085, Amendment 2)."""
     if standing is not None and standing.outcome in VALUE_OUTCOMES:
-        field = json.loads(row.target_field_document)
-        return kept_value_fingerprint(
-            row.destination,
-            json.loads(standing.value_document),
-            field if type(field) is dict else None,
+        return chosen_value_fingerprint(
+            row.destination, json.loads(standing.value_document)
         )
     return _shown_fingerprint(row)
 

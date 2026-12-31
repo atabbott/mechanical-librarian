@@ -23,6 +23,7 @@ from mechanical_librarian.domain.rich_metadata_preview import (
 from tests.support.proven_record_reports import (
     _also_proven,
     _audio_product,
+    _audio_record,
     _audiobook,
     _candidate,
     _ebook,
@@ -116,6 +117,7 @@ def test_every_series_of_the_list_is_written(offered: tuple[_Pair, ...]) -> None
                 "Slough House (Adapted)",
                 "Slough House, Full Cast",
                 "Slough House: Audio Drama",
+                "Slough House (Radio Plays)",
                 "Slough House (Hörspiel)",
                 "Slough House (Alternate Split)",
                 "Slough House (Split-Volume Edition)",
@@ -268,9 +270,13 @@ _BOTH = (_HOUSE, ("Spook Street", "2"))
 
 
 def _record(
-    provider: str, said: dict[str, str], series: _Pair | None = _HOUSE
+    provider: str,
+    said: dict[str, str],
+    series: _Pair | None = _HOUSE,
+    *,
+    isbn: bool = True,
 ) -> ProviderCandidate:
-    given: dict[str, Any] = {"series": series, **said}
+    given: dict[str, Any] = {"series": series, "isbn": isbn, **said}
     return _candidate(provider, **given)
 
 
@@ -279,7 +285,11 @@ def _record(
     [
         pytest.param({"subtitle": "The First Half of Slough"}, id="half"),
         pytest.param({"subtitle": "Books One and Two of the Slough Tales"}, id="books"),
+        pytest.param({"subtitle": "Volumes I through III"}, id="volumes"),
         pytest.param({"subtitle": "Two Novels in One Volume"}, id="one-volume"),
+        pytest.param({"subtitle": "Two Complete Novels in One"}, id="in-one"),
+        pytest.param({"subtitle": "A Slough 2-in-1"}, id="2-in-1"),
+        pytest.param({"subtitle": "The Slough Boxed Set"}, id="boxed-set"),
         pytest.param({"subtitle": "A Slough House Omnibus"}, id="omnibus"),
         pytest.param(
             {
@@ -287,6 +297,10 @@ def _record(
                 "the tetralogy in one volume. Out now."
             },
             id="description-in-one-volume",
+        ),
+        pytest.param(
+            {"description": "This single volume holds Books 1-2 of the tales."},
+            id="description-single-volume",
         ),
         pytest.param(
             {"description": "Real Tigers is an omnibus of the first two books."},
@@ -348,3 +362,86 @@ def test_two_records_that_swap_the_numbers_of_joined_names_ask(option: str) -> N
         "abstain",
         "series_conflicting_membership",
     )
+
+
+@pytest.mark.parametrize(
+    "own",
+    [
+        pytest.param({"subtitle": "Two Tales in One Volume"}, id="subtitle"),
+        pytest.param(
+            {"description": "Both novels, now in one volume."}, id="description"
+        ),
+    ],
+)
+def test_the_book_itself_says_it_holds_several_books(own: dict[str, str]) -> None:
+    record = _with_series(_candidate("catalogue"), *_BOTH)
+    given: dict[str, Any] = own
+
+    field = _series(_ebook(record, **given))
+
+    assert (field.outcome, field.reason) == ("abstain", "series_several_books")
+
+
+def test_a_record_not_proven_to_be_the_book_does_not_make_it_several() -> None:
+    """A search finds the omnibus beside the book it holds."""
+    report = _ebook(
+        _with_series(_candidate("catalogue"), *_BOTH),
+        _record(
+            "other-0",
+            {"description": "An omnibus of the first two books."},
+            series=None,
+            isbn=False,
+        ),
+    )
+
+    assert _pairs(_series(report)) == _BOTH
+
+
+@pytest.mark.parametrize(("number", "outcome"), [("1", "abstain"), ("2", "projected")])
+def test_the_books_own_name_is_its_title_before_a_label(
+    number: str, outcome: str
+) -> None:
+    record = _with_series(_candidate("catalogue"), _HOUSE, ("Real Tigers", number))
+
+    field = _series(_ebook(record, title="Real Tigers (Slough House)"))
+
+    assert field.outcome == outcome
+
+
+@pytest.mark.parametrize("option", ["source_order", "primary_narrative"])
+def test_an_agreed_dramatised_series_asks_on_an_ebook(option: str) -> None:
+    """Two sources agree on it, and another offers a different one."""
+    series = ("Slough House (Dramatized)", "3")
+    report = _ebook(
+        _with_series(_candidate("catalogue"), series),
+        _with_series(_candidate("other-0", isbn=False), series),
+        _with_series(_candidate("other-1", isbn=False), ("River Tales", "4")),
+    )
+
+    field = _series(report, option)
+
+    assert (field.outcome, field.reason) == ("abstain", "series_other_edition")
+
+
+def test_an_agreed_dramatised_series_is_an_audiobooks_own() -> None:
+    series = ("Slough House (Dramatized)", "3")
+    report = _audiobook(
+        _with_series(_audio_record("other-0"), series, ("Wider World", "8")),
+        _with_series(_audio_record("other-1"), series, ("Wider World", "8")),
+        product=_audio_product(seriesPrimary={"name": series[0], "position": "3"}),
+    )
+
+    assert _pairs(_series(report)) == (series,)
+
+
+def test_records_that_name_one_series_two_ways_agree() -> None:
+    report = _also_proven(
+        _listed(*_BOTH),
+        _with_series(
+            _candidate("second"), ("Slough House Series", "3"), ("Spook Street", "2")
+        ),
+    )
+
+    field = _series(report)
+
+    assert (field.outcome, len(_pairs(field) or ())) == ("projected", 2)
