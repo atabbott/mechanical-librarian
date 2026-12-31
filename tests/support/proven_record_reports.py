@@ -10,6 +10,7 @@ former, so moving them touched no test body.
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import cast
 
 from mechanical_librarian.application.metadata_report import (
     ProviderLaneResult,
@@ -745,3 +746,32 @@ def _records(
 _AGREEING_BESIDE_THE_LINK = _candidate(
     "other-0", title=LINKED_TITLE, author=LINKED_AUTHOR, isbn=False
 )
+
+
+def _also_proven(report: MetadataReport, record: ProviderCandidate) -> MetadataReport:
+    """The report with one more record the book's own ISBN lookup returned."""
+    title = next(
+        cast("str", field.value)
+        for field in report.target.fields
+        if field.destination is TargetDestination.TITLE
+    )
+    claims = tuple(
+        claim for claim in report.local_claims if claim.kind is ClaimKind.ISBN
+    )
+    lane = metadata_discovery_plan(
+        TargetSnapshot("ebook", title, (), fields=report.target.fields), claims
+    ).lanes[0]
+    second = provider_observation(
+        "second",
+        (ProviderLaneResult(lane, ProviderStatus.CANDIDATES, (record,)),),
+        authority="open_library",
+    )
+    return MetadataReport.create(
+        target=report.target,
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=tuple(
+            sorted((*report.providers, second), key=lambda value: value.provider)
+        ),
+    )

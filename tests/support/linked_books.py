@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import httpx
 
+from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.providers.hardcover_metadata import (
     HardcoverMetadataProvider,
 )
@@ -18,13 +21,17 @@ from mechanical_librarian.adapters.providers.open_library_metadata import (
 from mechanical_librarian.application.metadata_report import (
     ProviderBinding,
 )
+from mechanical_librarian.application.review_web import InspectCurrentReviewCase
 from mechanical_librarian.domain.metadata_report import (
+    ClaimKind,
+    LocalClaim,
     MetadataReport,
 )
 from mechanical_librarian.domain.owner_link import (
     OwnerLinkScope,
     OwnerLinkTarget,
 )
+from tests.support.genre_reports import publish_genre_case
 from tests.support.owner_link_preparation import (
     ISBN,
     _google,
@@ -176,3 +183,69 @@ def _open_library(
         65_536,
         pacer=OpenLibraryPacer(sleep=lambda _: None),
     )
+
+
+FILE_ISBN = "9780140328721"
+FILE_ISBN_CLAIM = LocalClaim.create(
+    kind=ClaimKind.ISBN,
+    observed=FILE_ISBN,
+    canonical=FILE_ISBN,
+    excerpt=FILE_ISBN,
+    applicability="ebook",
+    checksum="valid_isbn_13",
+    applicability_basis="ebook",
+)
+
+
+def google_volumes(
+    *rows: tuple[str, str, str | tuple[str, ...]],
+    silent: str | None = None,
+) -> ProviderBinding:
+    """Google Books holding one volume for each ISBN, title and author. The
+    `silent` ISBN's volume names no language."""
+
+    def answer(query: str) -> object:
+        for isbn, title, author in rows:
+            if isbn in query:
+                names = (author,) if type(author) is str else author
+                found: Any = _volume(title, names[0])
+                volume = found["items"][0]
+                volume["volumeInfo"]["authors"] = list(names)
+                volume["id"] = f"volume_{isbn}"
+                volume["volumeInfo"]["industryIdentifiers"][0]["identifier"] = isbn
+                if isbn == silent:
+                    del volume["volumeInfo"]["language"]
+                return found
+        return {"totalItems": 0}
+
+    return ProviderBinding(
+        "google_books",
+        True,
+        lambda: _google([], answer),
+        authority="google_books",
+    )
+
+
+def automatic_outcome(
+    tmp_path: Path, report: MetadataReport, category: str, destination: str
+) -> tuple[Any, ...]:
+    """Publish the case with one category Automatic and read what was decided."""
+    tmp_path.mkdir(mode=0o700)
+    with closing(open_repository(tmp_path / "policy.sqlite3")) as repository:
+        case_id, _ = publish_genre_case(repository, report, category=category)
+        outcomes = json.loads(repository.persist_shadow_outcome(case_id, 4))
+        outcome = next(
+            value
+            for value in outcomes["outcomes"]
+            if value["destination"] == destination
+        )
+        decided = {
+            json.loads(raw)["destination"]
+            for raw in repository.get_review_case_decisions(case_id)
+        }
+        field = next(
+            value
+            for value in InspectCurrentReviewCase(repository).run(case_id)["fields"]
+            if value["destination"] == destination
+        )
+    return outcome, decided, field

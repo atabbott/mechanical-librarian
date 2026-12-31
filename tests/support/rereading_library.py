@@ -282,5 +282,9 @@ def reader(
         repository.activate_qualified_automatic(3)
     value = Reader(store, report)
     value.drain()
-    value.load()
+    # A book with nothing left to decide has no case to load.
+    if repository._connection.execute(
+        "SELECT 1 FROM current_review_case_lineages WHERE review_case_id IS NOT NULL"
+    ).fetchone():
+        value.load()
     return value

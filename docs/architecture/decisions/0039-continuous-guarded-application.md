@@ -369,6 +369,12 @@ nothing said so.
    as a lost connection's does, so granting consent again plans it under the
    new consent, as [Consent across policy activation](#consent-across-policy-activation)
    already describes.
+9. A change that ended before it was sent, because the value in Audiobookshelf,
+   a value it depends on or its own authority had changed, releases its decision
+   when the work returns to the same case (#2944). The change is then planned
+   again and meets every guard again. This never applies to a write that was
+   sent or may have been sent, to one the owner refused or replaced, or to a
+   cover.
 
 ## Consequences
 

@@ -88,6 +88,13 @@ LEVEL_OFFER_DESTINATIONS: Final = (
 )
 # A live outcome that decides on its own; every other disposition but
 # ``ignore`` leaves the field to the owner (AC17).
+_EMPTY_STATES: Final = frozenset(
+    {
+        TargetFieldState.MISSING.value,
+        TargetFieldState.NULL.value,
+        TargetFieldState.EMPTY.value,
+    }
+)
 _AUTOMATIC_DISPOSITIONS: Final = frozenset({"candidate", "keep_current"})
 _LEVEL_PROPOSAL_SET_ID = re.compile(r"^level_proposal_set_[0-9a-f]{64}$")
 _DECISION_SET_ID = re.compile(r"^shadow_decision_set_[0-9a-f]{64}$")
@@ -414,6 +421,33 @@ def _fills_agreed_series(
     )
 
 
+def level_fillable_fields(
+    policy: ResolvedMetadataPolicy,
+    targets: Mapping[str, tuple[str, object]],
+    audiobook: bool,
+) -> frozenset[str]:
+    """The empty fields Automatic may fill from a level's records.
+
+    ``targets`` holds each destination's current state and value. An
+    audiobook's genres that name only its format count as empty.
+    """
+    routed = dict(policy.destinations)
+    return frozenset(
+        field
+        for field, destination in RICH_PREVIEW_DESTINATIONS.items()
+        if destination in LEVEL_FILL_DESTINATIONS
+        and routed[field] == "automatic"
+        and (
+            targets[destination.value][0] in _EMPTY_STATES
+            or (
+                field == "genres"
+                and audiobook
+                and audiobook_format_only_genres(targets[destination.value][1])
+            )
+        )
+    )
+
+
 def _unfilled(
     report: MetadataReport,
     policy: ResolvedMetadataPolicy,
@@ -421,34 +455,20 @@ def _unfilled(
     genre_list: GenreList,
 ) -> frozenset[str]:
     """The empty automatic fields the ``identifier`` set does not fill."""
-    routed = dict(policy.destinations)
-    targets = canonical_target_fields(report.target.fields)
-    empty = frozenset(
-        field
-        for field, destination in RICH_PREVIEW_DESTINATIONS.items()
-        if destination in LEVEL_FILL_DESTINATIONS
-        and routed[field] == "automatic"
-        and (
-            targets[destination].state
-            in {
-                TargetFieldState.MISSING,
-                TargetFieldState.NULL,
-                TargetFieldState.EMPTY,
-            }
-            or (
-                field == "genres"
-                and report.audio is not None
-                and audiobook_format_only_genres(targets[destination].value)
-            )
-        )
+    empty = level_fillable_fields(
+        policy,
+        {
+            destination.value: (target.state.value, target.value)
+            for destination, target in canonical_target_fields(
+                report.target.fields
+            ).items()
+        },
+        report.audio is not None,
+    )
+    if report.audio is not None and not admitted_audiobook_identity(report):
         # Beside an audiobook with no accepted recording only genres are
         # filled (ADR-0073).
-        and (
-            field == "genres"
-            or report.audio is None
-            or admitted_audiobook_identity(report)
-        )
-    )
+        empty &= {"genres"}
     if not empty:
         return empty
     return empty - {

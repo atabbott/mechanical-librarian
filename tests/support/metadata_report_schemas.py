@@ -457,8 +457,16 @@ assert (
 )
 
 
+# Every producer before #2927 kept no Book matching level on a finished work.
+WITHOUT_NO_CASE_LEVEL_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+    "no_case_level TEXT CHECK(no_case_level IS NULL OR no_case_level IN "
+    "('identifier','title_and_creator_exact','title_and_creator')), ",
+    "",
+)
+assert WITHOUT_NO_CASE_LEVEL_REVIEW_WORK_SQL.count("no_case_level") == 0
+
 # Every producer before #1343 recorded no cause beside a media failure's code.
-WITHOUT_CAUSE_ROOT_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+WITHOUT_CAUSE_ROOT_REVIEW_WORK_SQL = WITHOUT_NO_CASE_LEVEL_REVIEW_WORK_SQL.replace(
     " OR (failure_code='multi_file_budget_exceeded' AND failure_root='file_count')"
     " OR (failure_code='unsupported_media' AND failure_root='encrypted')",
     "",
@@ -487,7 +495,6 @@ WITHOUT_BACKOFF_REVIEW_WORK_SQL = WITHOUT_COVER_REASK_REVIEW_WORK_SQL.replace(
     "",
 )
 assert WITHOUT_BACKOFF_REVIEW_WORK_SQL.count("failure_count") == 0
-
 
 # Every producer before #2013 recorded no unread item as a failed work, and
 # kept no reason a library's discovery stopped.

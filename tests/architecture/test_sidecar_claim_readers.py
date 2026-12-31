@@ -77,6 +77,10 @@ _READERS: dict[str, str] = {
         "asin_by_basis"
     ),
     "domain/proposal_set.py::_series_observations": "beside_target",
+    # Names a title is searched for, beside the target's own (#2936).
+    "domain/proposal_set.py::_claimed_series_names": "beside_target",
+    # Only its references: they are not evidence of another record (#2936).
+    "domain/proposal_set.py::only_another_book": "asin_by_basis",
     # Moved unchanged from rich_metadata_preview (#1311).
     "domain/proven_record.py::item_language_values": "refusal",
     # Whether an ASIN lane was asked with the item's own ASIN, never an

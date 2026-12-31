@@ -79,6 +79,7 @@ from mechanical_librarian.domain.metadata_report import (
     field_evidence_providers,
     isbn_family,
     normalize_title,
+    names_no_value,
     title_key,
     provider_candidate_work_identity_contradiction,
     report_work_identity_context,
@@ -95,6 +96,7 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
     ProposalResult,
     ProposalSet,
+    ProposalValue,
     ProposalValueKind,
     bibliographic_tokens,
     canonical_target_fields,
@@ -103,10 +105,13 @@ from mechanical_librarian.domain.proposal_set import (
     level_evidence,
     level_fill_evidence,
     malformed_identifier,
+    only_another_book,
+    other_book_references,
     ordinary_provider_description_source_is_safe,
     provider_candidate_represents_target_series_work,
     provider_candidate_represents_target_work,
     segment_corroboration,
+    series_bundle_dominates,
     series_name_equivalence_key,
     subtitle_restates_series,
 )
@@ -1063,6 +1068,9 @@ def _project_at(
     if field == "isbn_form":
         return _isbn(field, option, target, result, report)
     if field == "asin":
+        others = other_book_references(report)
+        if any(only_another_book(report, value, others) for value in result.alternatives):
+            return _abstain(field, option, target, current, "target_work_contradicted")
         return _asin(field, option, target, result, retained_claims)
     candidate = (
         _combination_member(proposal, TargetDestination.SERIES)
@@ -1904,6 +1912,10 @@ def _automatic_series_abstention(
         return "series_membership_incomplete"
     if target.state in EMPTY_TARGET_STATES:
         reason, _ = _series_fill(report, candidate, retained_claims, level)
+        if reason is None and _proven_series_disagrees(
+            report, result, candidate, retained_claims, level
+        ):
+            return "series_conflicting_membership"
         return reason
     if any(
         not provider_candidate_represents_target_series_work(report, provider, source)
@@ -1938,6 +1950,39 @@ def _series_fill(
     cited = proof_records(report, records, level=level, every=every)
     return None, _proof_references(
         candidate.evidence_references, retained_claims, cited
+    )
+
+
+def _proven_series_disagrees(
+    report: MetadataReport,
+    result: ProposalResult,
+    candidate: ProposalAlternative,
+    retained_claims: dict[str, _RetainedClaim],
+    level: LevelEvidence | None,
+) -> bool:
+    """Whether a record that is this book gives a series the candidate lacks.
+
+    The candidate can be the only series of a safe combination because the
+    other one's name or number stands in the title, which says nothing against
+    it (#3014). A series that could not itself fill the field is no
+    disagreement.
+    """
+    return any(
+        not series_bundle_dominates(
+            candidate.value, ProposalValue(ProposalValueKind.SERIES, (series,))
+        )
+        and not title_gives_another_number(report, series)
+        and proven_record_refusal(
+            report,
+            _cited_records(other.evidence_references, retained_claims),
+            "series",
+            level=level,
+            offered=(series,),
+        )
+        is None
+        for other in result.alternatives
+        if other.value.kind is ProposalValueKind.SERIES
+        for series in cast("tuple[TargetSeries, ...]", other.value.value)
     )
 
 
@@ -2052,6 +2097,7 @@ def audiobook_tag_union_candidate(
                 claim.kind is ClaimKind.TAG
                 and claim.state is FieldState.VALID
                 and claim.value is not None
+                and not names_no_value(claim.value)
             ):
                 references.add(claim.reference)
                 if not any(

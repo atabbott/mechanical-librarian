@@ -790,8 +790,8 @@ In store mode the value lives in the owner settings' `matching.work_identity`,
 and Policy → Curation saves it on its own, apart from the policy draft. A
 save writes no Activity row. It re-checks every work with a review case under the
 new value: its cover comparison, what each field offers and which empty
-descriptions, genres and series are filled. A work with none gets such a fill when it
-is next read or searched again. Until a work is checked, its review says it is
+descriptions, genres and series are filled. A finished work with no review case
+is proposed again when such a field is empty and Automatic may fill it. Until a work is checked, its review says it is
 being checked, new choices on it are refused, a change you chose shows "Waiting
 for check" in Activity, and its automatic description, genre and series changes wait. A
 choice whose field now offers something else no longer counts: the field asks
