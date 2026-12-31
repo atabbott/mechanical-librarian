@@ -20,13 +20,13 @@ export const useReviewSession = (
   select: (id: string, field: string, cursor: string | undefined) => Promise<void>,
 ) => {
   const { http } = useReviewContext()
-  const commands = useRef(new Set<string>())
+  const commands = useRef(new Map<string, AttentionQueueItem>())
   useLayoutEffect(() => {
     if (search.attention !== 'open') commands.current.clear()
   }, [search.attention])
   const [open, setOpen] = useState(search.attention === 'open')
   const [skips, setSkips] = useState<readonly AttentionQueueItem[]>([])
-  const [answers, setAnswers] = useState<readonly Place[]>([])
+  const [answers, setAnswers] = useState<readonly AttentionQueueItem[]>([])
   const [returnPlace, setReturnPlace] = useState<(Place & { scope: string }) | null>(null)
   const scope = JSON.stringify([
     search.q,
@@ -37,7 +37,8 @@ export const useReviewSession = (
   const { attention, loadedItems, attentionItems } = queue
   const selection = JSON.stringify([search.preview, selectedDestination])
   const [previousSelection, setPreviousSelection] = useState(selection)
-  const last = answers.at(-1)
+  const scopedAnswers = answers.filter((item) => matchesAttention(item, search))
+  const last = scopedAnswers.at(-1)
   if (selection !== previousSelection) {
     setPreviousSelection(selection)
     if (returnPlace && previousSelection === JSON.stringify([last?.id, last?.destination]))
@@ -112,17 +113,20 @@ export const useReviewSession = (
   const putBack = (id: string | undefined, destination: string | undefined) =>
     setSkips((items) => items.filter((item) => item.id !== id || item.destination !== destination))
   const go = (place: Place) => select(place.id, place.destination, place.attentionCursor)
-  const confirm = (id: string | undefined, destination: string) => {
-    if (!id) return
+  const confirm = (item: AttentionQueueItem) => {
+    const { id, destination } = item
     putBack(id, destination)
     setAnswers((items) => [
       ...items.filter((item) => item.id !== id || item.destination !== destination),
-      { id, destination, attentionCursor: search.attentionCursor },
+      item,
     ])
   }
   return {
     beginAnswer: (key: string, question: boolean) => {
-      if (open && question) commands.current.add(key)
+      const item = loadedItems.find(
+        (row) => row.id === search.preview && row.destination === selectedDestination,
+      )
+      if (open && question && item) commands.current.set(key, item)
     },
     confirmed: (id: string, command: DecisionCommand) => {
       if (!open) return
@@ -130,14 +134,13 @@ export const useReviewSession = (
         setAnswers((items) =>
           items.filter((item) => item.id !== id || item.destination !== command.destination),
         )
-      else if (
-        commands.current.has(command.idempotencyKey) &&
-        !['pin', 'unpin'].includes(command.outcome)
-      )
-        confirm(id, command.destination)
+      else {
+        const item = commands.current.get(command.idempotencyKey)
+        if (item && !['pin', 'unpin'].includes(command.outcome)) confirm(item)
+      }
       commands.current.delete(command.idempotencyKey)
     },
-    count: answers.length,
+    count: scopedAnswers.length,
     pendingSkips: skips.filter(
       (item) =>
         matchesAttention(item, search) &&
@@ -150,7 +153,10 @@ export const useReviewSession = (
     putBack,
     skip: (item: AttentionQueueItem) =>
       setSkips([...outstanding.filter((row) => questionKey(row) !== questionKey(item)), item]),
-    last,
+    last:
+      last && last.id === search.preview && last.destination === selectedDestination
+        ? undefined
+        : last,
     reviewLast: async () => {
       if (!last || !search.preview || !selectedDestination) return
       setReturnPlace({
