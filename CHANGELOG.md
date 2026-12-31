@@ -26,6 +26,11 @@ brackets are GitHub issues.
   skip without deciding, and advance after a confirmed answer while keeping
   the full field ribbon and editor (#3055, #2815).
 
+- **Derived regeneration required.** A source's description that holds both a
+  line break and an accent, curly quote or long dash is kept. It was refused,
+  and the book lost it. The upgrade reads the held answers again, so no source
+  is asked to bring it back. If you use a description adviser, it may be asked
+  again about those books (#3091).
 - **Derived regeneration required.** Automatic leaves an audiobook's ASIN to you
   when the record's title or subtitle holds the word Booktrack, not only
   "Booktrack Edition" (#3079).

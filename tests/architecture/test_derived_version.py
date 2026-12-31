@@ -323,6 +323,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # Booktrack leaves the ASIN to the owner, not only "Booktrack Edition"
     # (#3079; deterministic-shadow-decision-policy-v50).
     92: ("31aad24975249bd1b527c365180fd09b85143dacf24d265602b610b73b22f175", 3075),
+    # A manual revision: a source's description with a line break and a character
+    # outside ASCII is read instead of refused, so the same answers decide
+    # differently (#3091).
+    93: ("31aad24975249bd1b527c365180fd09b85143dacf24d265602b610b73b22f175", 3091),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

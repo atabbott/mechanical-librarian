@@ -175,10 +175,11 @@ def validate_source_description(value: object, label: str, maximum: int) -> str:
     """
     if type(value) is not str:
         raise EvidenceValueError(f"{label} must be non-empty trimmed text")
-    validate_projection_text(value.replace("\n", " "), label, maximum)
+    line = value.replace("\n", " ")
+    validate_projection_text(line, label, maximum)
     # A description is not a title or name: it keeps refusing the direction
     # marks (ADR-0018 spelling marks amendment).
-    if not value.isascii() and _FORBIDDEN_STRICT_CODEPOINTS.search(value):
+    if not line.isascii() and _FORBIDDEN_STRICT_CODEPOINTS.search(line):
         raise EvidenceValueError(f"{label} contains forbidden control or Unicode text")
     return value
 
