@@ -16198,3 +16198,31 @@ def test_withdrawing_an_answer_given_before_leaving_automatic():
             # field.
             expect(canvas.get_by_text("still holds this field")).to_have_count(0)
         browser.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_attention_review_skips_restore_at_the_end_without_recording(
+    width: int,
+) -> None:
+    """The real two-question work retains its ribbon and restores the last skip."""
+    with _identity_library() as (page, origin, _queries):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.goto(f"{origin}/library?attention=open")
+        rail = page.get_by_role("complementary", name="Attention queue")
+        rail.locator("button.attention-queue-item").first.click()
+        navigation = page.get_by_role("navigation", name="Question navigation")
+        expect(navigation).to_contain_text("This review: 0 answered · 0 skipped")
+        expect(page.locator(".field-filmstrip > button")).not_to_have_count(0)
+        navigation.get_by_role("button", name="Skip for now").click()
+        expect(navigation).to_contain_text("This review: 0 answered · 1 skipped")
+        navigation.get_by_role("button", name="Skip for now").click()
+        expect(navigation).to_contain_text("This review: 0 answered · 2 skipped")
+        expect(navigation).to_contain_text("You’ve reached the end")
+        navigation.get_by_role("button", name="Put back in this review").click()
+        expect(navigation).to_contain_text("This review: 0 answered · 1 skipped")
+        navigation.get_by_role("button", name="Restore skipped questions").click()
+        expect(navigation).to_contain_text("This review: 0 answered · 0 skipped")
+        expect(navigation.get_by_role("button", name="Skip for now")).to_be_enabled()
+        assert page.evaluate(
+            "document.documentElement.scrollWidth <= window.innerWidth"
+        )

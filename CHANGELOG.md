@@ -26,6 +26,10 @@ brackets are GitHub issues.
   skip without deciding, and advance after a confirmed answer while keeping
   the full field ribbon and editor (#3055, #2815).
 
+- Attention counts answers confirmed in this review and questions skipped for
+  later. Restore skips, including the last question, or review the last answer
+  and return to your place without undoing it (#3071).
+
 - **Derived regeneration required.** When two sources that are both this book
   give different series, Automatic now asks. It could write one of them when
   the title held the other's name, as "Tide Cycle and the Glass Harbour" holds

@@ -553,6 +553,7 @@ export default function LibraryPage({
   })
   const controller = useReviewDecisionController({
     onAnswered: queueNavigation.answered,
+    onConfirmed: queueNavigation.confirmed,
     reviewCaseId: selectedReviewCaseId,
     linkNotice,
     linkPending: linkPending !== null,
@@ -979,7 +980,7 @@ export default function LibraryPage({
     authoredDescription?: DecisionCommand['authoredDescription'],
   ) => {
     const idempotencyKey = requestKey()
-    queueNavigation.beginAnswer()
+    queueNavigation.beginAnswer(idempotencyKey, field.destination)
     setOwnerCommand(null)
     setOwnerNotice(null)
     setFrozenFieldOrders((current) =>
