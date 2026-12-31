@@ -684,17 +684,23 @@ def test_a_picture_being_asked_about_is_not_asked_again(
 
 
 def test_works_with_other_pictures_are_asked_about_together(
-    kept: KeptCoverObservations,
+    store: SQLiteReviewerAnswerStore,
 ) -> None:
-    """A work whose pictures are kept waits for nobody either."""
+    """A work whose pictures are kept waits for nobody either, also where the
+    answer is a whole set's and not yet kept for its picture."""
+    set_key = _main_set_answer(store, (6, 7))
+    kept = KeptCoverObservations(store)
     _observe(kept, (5,), _Reviewer())
     first, second, third = _Held(), _Reviewer(), _Reviewer()
     with ThreadPoolExecutor(1) as pool:
-        # Picture 5 is kept, so this request holds the turn for 1 and 2 only.
-        one = pool.submit(_observe, kept, (1, 2, 5), first)
+        # 5 and 6 are kept, so this request holds the turn for 1 and 2 only.
+        one = pool.submit(_observe, kept, (1, 2, 5, 6), first)
         assert first.asked.wait(10)
         _observe(kept, (3, 4), second)
+        assert set_key in _rows(store)
+        assert _picture_key(6) not in _rows(store)
         _observe(kept, (5,), third)
+        _observe(kept, (6,), third)
         first.release.set()
         one.result(10)
     assert [len(sent) for sent in first.sent] == [2]
