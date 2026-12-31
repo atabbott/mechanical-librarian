@@ -41,7 +41,7 @@ const decided: CaseDetailView['fields'] = []
 it('goes to the next question when a refresh has already dropped the answered one', async () => {
   const { result, rerender, select } = setup(async () => read(['a', 'c']), ['a', 'b', 'c'])
   rerender({ ids: ['a', 'b', 'c'], preview: 'b' })
-  act(() => result.current.beginAnswer())
+  act(() => result.current.beginAnswer('key-b', 'title'))
   rerender({ ids: ['a', 'c'], preview: 'b' })
   await act(async () => {
     await result.current.answered('title', decided)
@@ -59,7 +59,7 @@ it('moves on from a newer answer while an earlier move is still reading', async 
     .mockReturnValueOnce(held)
     .mockResolvedValue(read(['c']))
   const { result, rerender, select } = setup(refetch, ['a', 'b', 'c'])
-  act(() => result.current.beginAnswer())
+  act(() => result.current.beginAnswer('key-a', 'title'))
   let first!: Promise<unknown>
   act(() => {
     first = result.current.answered('title', decided)
@@ -68,7 +68,7 @@ it('moves on from a newer answer while an earlier move is still reading', async 
   // The owner opens another question and answers it before that read ends.
   rerender({ ids: ['a', 'b', 'c'], preview: 'b' })
   expect(result.current.busy).toBe(false)
-  act(() => result.current.beginAnswer())
+  act(() => result.current.beginAnswer('key-b', 'title'))
   await act(async () => {
     await result.current.answered('title', decided)
   })

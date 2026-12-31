@@ -11869,7 +11869,6 @@ describe('Library route', () => {
       await user.click(within(rail).getByRole('button', { name: 'All works' }))
       await railGone()
       await waitFor(() => expect(toggle).toHaveFocus())
-      vi.mocked(Element.prototype.scrollIntoView).mockClear()
 
       await user.click(toggle)
       rail = await screen.findByRole('complementary', { name: 'Attention queue' })

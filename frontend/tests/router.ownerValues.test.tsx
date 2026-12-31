@@ -376,6 +376,66 @@ describe('owner-entered values', () => {
     expect(http.recordDecision.mock.calls.map(([caseId]) => caseId)).toEqual(['case-1', 'case-2'])
   })
 
+  it('keeps this work’s recorded field named when a work left behind answers late (#1517)', async () => {
+    const user = userEvent.setup()
+    const subtitle: Field = { ...contextTitle, destination: 'subtitle', ownerControl: null }
+    const answered = new Set<string>()
+    const caseOf = (id: string) => ({
+      ...detail,
+      id,
+      fields: [answered.has(id) ? enteredTitle : contextTitle, subtitle],
+    })
+    const plain = owner(() => [])
+    let answerFirst: (() => void) | undefined
+    const http = {
+      ...owner(
+        () => [],
+        async (caseId, command) => {
+          if (caseId === 'case-1')
+            await new Promise<void>((resolve) => {
+              answerFirst = resolve
+            })
+          answered.add(caseId)
+          return {
+            ...(await plain.recordDecision(caseId, command)),
+            confirmation: { status: 'confirmed', case: caseOf(caseId) },
+          }
+        },
+      ),
+      getCaseDetail: vi.fn(async (id: string) => caseOf(id)),
+    }
+    const { queryClient, router } = renderRoute(
+      '/library?lens=all&preview=case-1&field=title',
+      http,
+    )
+    await queryClient.query(detailQuery(http, 'case-2'))
+    const record = async () => {
+      await user.click(await screen.findByRole('button', { name: 'Edit current title' }))
+      await user.click(screen.getByRole('button', { name: 'Use “The Silent Orchard”' }))
+      await user.click(screen.getByRole('button', { name: 'Record this value' }))
+    }
+    await record()
+    await act(() =>
+      router.navigate({
+        to: '/library',
+        search: { lens: 'all', preview: 'case-2', field: 'title' },
+      }),
+    )
+    await record()
+    await screen.findByText('You entered “The Silent Orchard”.')
+    const rail = screen.getByRole('navigation', { name: 'Review fields' })
+    await user.click(within(rail).getByRole('button', { name: /^Subtitle/u }))
+    expect(await screen.findByText('Title recorded.')).toBeVisible()
+    answerFirst?.()
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData(detailQuery(http, 'case-1').queryKey)?.fields[0]?.humanDecision,
+      ).toBeTruthy(),
+    )
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(screen.getByText('Title recorded.')).toBeVisible()
+  })
+
   it('V3 fills the input from a suggestion without recording', async () => {
     const user = userEvent.setup()
     const http = owner(() => [contextTitle])
@@ -584,6 +644,8 @@ describe('owner-entered values', () => {
       expect(screen.queryByRole('region', { name: 'Your value for Title' })).toBeNull(),
     )
     expect(column?.style.minHeight).toBe('')
+    // Taking an answer back is not recording one (#1517).
+    expect(document.querySelector('.field-receipt')).toBeEmptyDOMElement()
   })
 
   it.each(['withdraw', 'record'] as const)(
@@ -2054,6 +2116,8 @@ describe('a pin in the No change panel', () => {
       ['publisher', 'pin'],
       ['publisher', 'unpin'],
     ])
+    // Its row says so; a pin is not another recorded answer (#1517).
+    expect(document.querySelector('.field-receipt')).toBeEmptyDOMElement()
     expect(within(row()).getByRole('button', { name: 'Pin this value' })).toHaveFocus()
     expect(row()).toHaveTextContent('No source offered a different value.')
     expect(row()).not.toHaveTextContent('Pinned')

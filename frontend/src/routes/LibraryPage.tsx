@@ -553,6 +553,9 @@ export default function LibraryPage({
     selectedDestination: selected?.destination,
     selectedNeedsAttention: selected?.needsAttention === true,
   })
+  // Which way the owner last stepped between a list and its work, so compact
+  // widths can show it. Arriving at either is not a step.
+  const [step, setStep] = useState<'work' | 'list'>()
   // Names the last confirmed answer on this work until another replaces it or
   // the owner leaves the work.
   const [receipt, setReceipt] = useState<{
@@ -565,8 +568,14 @@ export default function LibraryPage({
     onAnswered: queueNavigation.answered,
     onConfirmed: (caseId, command) => {
       queueNavigation.confirmed(caseId, command)
+      // A pin leaves the answer it follows named, a withdrawal takes it back,
+      // and another work's late answer says nothing here.
+      if (caseId !== currentSearch.current.preview) return
+      if (['pin', 'unpin'].includes(command.outcome)) return
       const field = detail.data?.fields.find((item) => item.destination === command.destination)
-      if (field) setReceipt({ caseId, key: command.idempotencyKey, field: field.destination })
+      if (command.outcome === 'withdraw')
+        setReceipt((shown) => (shown?.field === field?.destination ? null : shown))
+      else if (field) setReceipt({ caseId, key: command.idempotencyKey, field: field.destination })
     },
     reviewCaseId: selectedReviewCaseId,
     linkNotice,
@@ -918,6 +927,7 @@ export default function LibraryPage({
   const select = async (work: LibraryWorkView, field?: string) => {
     // A retained row may not be on the page the URL now names.
     if (retained) return
+    setStep('work')
     revealWorkspace.current = compactWidth()
     if (work.reviewCaseId) {
       void selectCase(work.reviewCaseId, field)
@@ -965,6 +975,7 @@ export default function LibraryPage({
     changeAttention(false)
   }
   const changeAttention = (open: boolean) => {
+    setStep(!open && hasSelection ? 'work' : 'list')
     // At 760px and below, closing the queue over an open work reveals that work.
     if (!open) {
       revealWorkspace.current = Boolean(search.preview ?? search.work) && narrowWidth()
@@ -1007,6 +1018,7 @@ export default function LibraryPage({
     return idempotencyKey
   }
   const clearSelection = () => {
+    setStep('list')
     revealWorkspace.current = false
     setComplete(null)
     setCompletionInspection(null)
@@ -1029,6 +1041,7 @@ export default function LibraryPage({
   ) {
     if (attention.isPlaceholderData) return
     attentionFocus.cancelOpeningReveal()
+    setStep('work')
     revealWorkspace.current = compactWidth()
     revealQueueChoice.current = true
     advanceFocus.current =
@@ -1063,12 +1076,6 @@ export default function LibraryPage({
       else next.add(key)
       return { work: selectedReviewCaseId, keys: next }
     })
-
-  // Which way the last step between a list and its work went, so compact widths
-  // can show it. Arriving at either is not a step.
-  const workShown = search.attention === 'open' ? search.attentionDetail === 'open' : hasSelection
-  const [step, setStep] = useState<{ workShown: boolean; to?: 'work' | 'list' }>({ workShown })
-  if (step.workShown !== workShown) setStep({ workShown, to: workShown ? 'work' : 'list' })
 
   const selectedMode = fieldDecisionMode(selected)
   const writesActive = detail.data?.writesConsented === true
@@ -1122,7 +1129,7 @@ export default function LibraryPage({
         onOpen={(id, field, cursor) => void selectFromQueue(id, field, cursor)}
       />
       <div
-        data-step-to={step.to}
+        data-step-to={step}
         className={`library-workspace${hasSelection ? ' has-selection' : ''}${search.attention === 'open' ? ' attention-open' : ''}${queueDetailOpen ? ' attention-detail' : ''}`}
       >
         {hasSelection && (search.attention !== 'open' || queueDetailOpen) ? (
