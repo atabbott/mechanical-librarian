@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { Ref } from 'react'
 
 import { displayValue } from '../api/http'
@@ -29,6 +29,8 @@ import {
   fieldReason,
   noticeText,
   askedAgainPicture,
+  askedAgainExplanation,
+  askedAgainNextAction,
   questionReason,
   selectedAutomaticLanguageForm,
   selectedAutomaticYear,
@@ -93,6 +95,40 @@ export function ReloadCase({
     <button type="button" disabled={reloading} onClick={() => void settle()}>
       {reloading ? 'Reloading this work…' : 'Reload this work'}
     </button>
+  )
+}
+
+// Keyed by the returning question, so navigation and a changed offer close it.
+function AskedAgainDisclosure({
+  explanation,
+  next,
+}: {
+  explanation: ReturnType<typeof askedAgainExplanation>
+  next: string
+}) {
+  const [open, setOpen] = useState(false)
+  const id = useId()
+  return (
+    <>
+      <button
+        type="button"
+        className="asked-again-toggle"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen(!open)}
+      >
+        Why again?
+      </button>
+      <div id={id} className="asked-again-explanation" hidden={!open}>
+        {open ? (
+          <>
+            <p>{explanation.earlier}</p>
+            <p>{explanation.now}</p>
+            <p>{next}</p>
+          </>
+        ) : null}
+      </div>
+    </>
   )
 }
 
@@ -244,6 +280,9 @@ export function FieldDecisionCanvas({
   // A cover asked again shows the earlier choice's picture beside its sentence;
   // a picture that fails to load is left out, so no broken image shows.
   const [failedPicture, setFailedPicture] = useState<string | null>(null)
+  const returningExplanation = selected.askedAgain
+    ? askedAgainExplanation(selected.askedAgain)
+    : null
   const askedAgainPictureFound = askedAgainPicture(selected.askedAgain)
   const askedAgainPictureShown =
     askedAgainPictureFound && askedAgainPictureFound.url !== failedPicture
@@ -513,12 +552,48 @@ export function FieldDecisionCanvas({
       ) : null}
       <header>
         <div>
-          {/* Takes focus when a retry below it leaves nothing in its place. */}
-          <h3 className="decision-question" tabIndex={-1}>
-            {selectedActionable && selectedChoiceMode
-              ? decisionQuestion(selected.destination)
-              : destinationLabel(selected.destination)}
-          </h3>
+          {selectedActionable && returningExplanation ? (
+            <div className="decision-question-row">
+              {/* Takes focus when a retry below it leaves nothing in its place. */}
+              <h3 className="decision-question" tabIndex={-1}>
+                {selectedChoiceMode
+                  ? decisionQuestion(selected.destination)
+                  : destinationLabel(selected.destination)}
+              </h3>
+              <AskedAgainDisclosure
+                key={JSON.stringify([
+                  selectedReviewCaseId,
+                  selected.destination,
+                  selected.offerDigest,
+                  selected.askedAgain,
+                ])}
+                explanation={returningExplanation}
+                next={
+                  selected.destination === 'cover'
+                    ? 'Check the cover pictures below. Only available choices can be selected.'
+                    : askedAgainNextAction(
+                        selected.destination,
+                        Boolean(
+                          choicesShown &&
+                          keepKind === 'keep' &&
+                          currentChoice &&
+                          !currentChoice.disabled &&
+                          selected.decisionActions.includes('keep_current'),
+                        ),
+                        choicesShown &&
+                          newChoices.some((choice) => !choice.disabled && !choice.selected),
+                        selectedOwnerEntry,
+                      )
+                }
+              />
+            </div>
+          ) : (
+            <h3 className="decision-question" tabIndex={-1}>
+              {selectedActionable && selectedChoiceMode
+                ? decisionQuestion(selected.destination)
+                : destinationLabel(selected.destination)}
+            </h3>
+          )}
           {selectedActionable ? (
             // One line under the question: this field's own reason (#1519),
             // and why a field this case wrote has no way back (#1523, #1424).
@@ -534,7 +609,15 @@ export function FieldDecisionCanvas({
                   onError={() => setFailedPicture(askedAgainPictureShown.url)}
                 />
               ) : null}
-              {questionReason(selected, mediaKind)}
+              <span
+                className={
+                  returningExplanation && selected.destination !== 'cover'
+                    ? 'asked-again-short-reason'
+                    : undefined
+                }
+              >
+                {questionReason(selected, mediaKind)}
+              </span>
               {wayBackSentence ? ` ${wayBackSentence}` : ''}
             </p>
           ) : selectedRevisitable ? (

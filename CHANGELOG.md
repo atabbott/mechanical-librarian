@@ -63,6 +63,8 @@ brackets are GitHub issues.
 - **Derived regeneration required.** Saving a wider Book matching now also fills
   empty descriptions, genres and series on finished books that had nothing left
   to decide. They used to wait for their next read (#2927).
+- Returning questions offer “Why again?” beside the field, separating your
+  earlier answer, what changed and what to do now (#3072).
 - **Derived regeneration required.** A source tag, or an author named by a
   source or the file, with a hidden character no longer stops the whole book
   from being prepared. That tag is left out, and an author, narrator or series

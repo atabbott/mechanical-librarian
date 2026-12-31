@@ -322,6 +322,11 @@ by your settings. Other source values appear when available or unreadable.
 Writing to your library appears only for a recorded change. Notices do not
 repeat reasons or write safeguards; disclosures never choose values.
 
+For a returning question, “Why again?” separates the earlier answer and day,
+the recorded cause and the available next action. An open text explanation
+replaces the short reason; a cover keeps its picture and reason. It names an
+unavailable cause honestly and closes when the field or its evidence changes.
+
 At a wider [Book matching](../reference/configuration.md#book-matching) value,
 a field needing you may offer "same title and author" values.
 
