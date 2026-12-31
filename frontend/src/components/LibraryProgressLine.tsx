@@ -27,7 +27,10 @@ export const LibraryProgressLine = ({
 }) => {
   const phrase = (value: number | undefined, lens: LibraryLens, words: ReactNode): ReactNode =>
     linked && value !== undefined && value > 0 ? (
-      <Link to="/library" search={{ lens }}>
+      <Link
+        to="/library"
+        search={{ lens, ...(lens === 'needs_attention' ? { attention: 'open' } : {}) }}
+      >
         {words}
       </Link>
     ) : (

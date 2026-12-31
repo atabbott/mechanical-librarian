@@ -21,6 +21,11 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- Attention stays beside the work in place of the work list, with library,
+  field and reason filters. Move through outstanding questions across books,
+  skip without deciding, and advance after a confirmed answer while keeping
+  the full field ribbon and editor (#3055, #2815).
+
 - **Derived regeneration required.** When two sources that are both this book
   give different series, Automatic now asks. It could write one of them when
   the title held the other's name, as "Tide Cycle and the Glass Harbour" holds

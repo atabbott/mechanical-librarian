@@ -2002,9 +2002,9 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
         badge = page.locator(".attention-toggle strong")
         rail = page.get_by_role("complementary", name="Attention queue")
         handoff = page.locator(".cm-library-handoff h2")
-        expect(status).to_have_text("3 works · 1 not matched · 1 could not finish")
+        expect(status).to_have_count(0)
         expect(badge).to_have_text("1 work")
-        expect(rail.locator("header p")).to_have_text("1 work needs you")
+        expect(rail.locator("header p")).to_have_text("2 questions · 1 work")
         # One work with two open fields is one group with two rows.
         expect(rail.locator(".attention-work-group")).to_have_count(1)
         expect(rail.locator("button.attention-queue-item")).to_have_count(2)
@@ -2016,10 +2016,8 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
         search = page.get_by_role("searchbox")
         search.fill("Retained Terminal")
         expect(page).to_have_url(re.compile(r"q=Retained"))
-        expect(status).to_have_text("Found 0 of 1 work needing you")
-        expect(rail.locator("header p")).to_have_text(
-            "Matching: 0 of 1 work needing you"
-        )
+        expect(status).to_have_count(0)
+        expect(rail.locator("header p")).to_have_text("0 questions · 0 works")
         expect(rail.locator("button.attention-queue-item")).to_have_count(0)
         # The empty queue says why, beside Clear search (#2224).
         expect(rail.locator(".attention-empty p")).to_have_text(
@@ -2029,12 +2027,12 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
         expect(badge).to_have_text("1 work")
         expect(handoff).to_have_text("3 works are in Library. Writes are off")
         search.fill("zzz-no-match")
-        expect(status).to_have_text("Found 0 of 1 work needing you")
+        expect(status).to_have_count(0)
         expect(badge).to_have_text("1 work")
         search.fill("")
         expect(page).not_to_have_url(re.compile(r"q="))
-        expect(status).to_have_text("3 works · 1 not matched · 1 could not finish")
-        expect(rail.locator("header p")).to_have_text("1 work needs you")
+        expect(status).to_have_count(0)
+        expect(rail.locator("header p")).to_have_text("2 questions · 1 work")
         expect(badge).to_have_text("1 work")
         expect(handoff).to_have_text("3 works are in Library. Writes are off")
         summary = [query for query in queries if "lens=all" in query]
@@ -2042,6 +2040,7 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
         assert all("q=" not in query for query in summary), queries
         search.fill("Retained Terminal")
         expect(page).to_have_url(re.compile(r"q=Retained"))
+        rail.get_by_role("button", name="All works", exact=True).click()
         lenses = page.get_by_role("navigation", name="Library lenses")
         # The status shows the lens's count; its words reach screen readers only.
         shown = (
@@ -2761,6 +2760,24 @@ def test_load_more_attention_keeps_focus_on_the_first_row_it_added(
                         )
                         == added[1]
                     )
+                if cohort > 24:
+                    page.goto(
+                        f"{origin}/library?lens=all&attention=open&attentionField=isbn"
+                    )
+                    rail.get_by_text("Filters 1", exact=True).click()
+                    expect(
+                        rail.get_by_role("combobox", name="Field", exact=True)
+                    ).to_have_value("isbn")
+                    expect(rows).to_have_count(1)
+                    expect(rows.first).to_contain_text("ISBN")
+                    expect(rail.locator("header p")).to_have_text("1 question · 1 work")
+                    rows.first.click()
+                    expect(rail).to_be_visible()
+                    expect(page.locator(".field-filmstrip")).to_be_visible()
+                    expect(page).to_have_url(re.compile(r"attentionField=isbn"))
+                    expect(
+                        page.get_by_role("button", name="Next question", exact=True)
+                    ).to_be_disabled()
                 context.close()
             browser.close()
 
@@ -14501,7 +14518,11 @@ def test_fetching_transition_browse_and_manual_recovery(
                             works_retry.click()
                     release_resyncs()
                     expect(
-                        page.get_by_role("heading", name="Works", exact=True)
+                        page.get_by_role(
+                            "heading",
+                            name="Attention" if attention else "Works",
+                            exact=True,
+                        )
                     ).to_be_visible()
                     expect(
                         page.get_by_text("Synthetic title", exact=True).first

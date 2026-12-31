@@ -288,6 +288,7 @@ interface ControllerPage {
   linkPending?: boolean
   active: (destination: string) => boolean
   onAdvance: (field: string) => Promise<void> | void
+  onAnswered?: (destination: string, fields: CaseDetailView['fields']) => Promise<boolean>
   onComplete?: (fields: CaseDetailView['fields']) => Promise<void> | void
   onRecorded?: (
     caseId: string,
@@ -513,6 +514,13 @@ export const useReviewDecisionController = (page: ControllerPage) => {
       }
       const next = nextUnresolved(order, refreshed.fields, command.destination, settledFor(caseId))
       const open = pageOf(caseId)
+      if (
+        open?.active(command.destination) &&
+        (await open.onAnswered?.(command.destination, refreshed.fields))
+      ) {
+        refreshAggregatesInBackground()
+        return
+      }
       if (!next) {
         await open?.onComplete?.(refreshed.fields)
         refreshAggregatesInBackground()

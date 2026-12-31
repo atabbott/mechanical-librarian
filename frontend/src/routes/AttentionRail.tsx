@@ -1,10 +1,11 @@
 import { useEffect, useRef } from 'react'
-import type { RefObject } from 'react'
+import type { RefObject, SubmitEventHandler } from 'react'
 import type { InfiniteData, UseInfiniteQueryResult } from '@tanstack/react-query'
 
+import { AttentionFilters } from './AttentionFilters'
 import { BuildMismatchError } from '../api/http'
 import type { AttentionItemView, AttentionView, LibrarySearch, ReviewHttp } from '../api/http'
-import { drawerQuery } from '../attentionRail'
+import { type AttentionScope } from '../attentionQueue'
 import { StaleBuildRead } from '../components/StaleBuildRead'
 import { UpgradeNotice } from '../components/UpgradeNotice'
 import { AskUntilTheLimit } from '../components/AskUntilTheLimit'
@@ -43,7 +44,12 @@ const useAttentionLoadMore = (
 ) => {
   // A load-more failure's Try again, or Reload once the tab is on an earlier build.
   const moreRetry = useRef<HTMLButtonElement>(null)
-  const attentionKey = `${search.q ?? ''} ${search.attentionCursor ?? ''}`
+  const attentionKey = JSON.stringify([
+    search.q,
+    search.attentionLibrary,
+    search.attentionField,
+    search.attentionReason,
+  ])
   const loadMore = useRef<{
     key: string
     pages: number
@@ -51,6 +57,7 @@ const useAttentionLoadMore = (
     errors: number
     from: number
     retry: boolean
+    control: Element | null
   } | null>(null)
   useEffect(() => {
     const pending = loadMore.current
@@ -69,7 +76,7 @@ const useAttentionLoadMore = (
     loadMore.current = null
     if (pages <= pending.pages) return
     const active = document.activeElement
-    if (active && active !== document.body && !attentionRail.current?.contains(active)) return
+    if (active && active !== document.body && active !== pending.control) return
     const first = attentionItems[pending.from]
     const row = first
       ? [
@@ -94,6 +101,7 @@ const useAttentionLoadMore = (
       errors: attention.errorUpdateCount,
       from: attentionItems.length,
       retry,
+      control: document.activeElement,
     }
     void attention.fetchNextPage()
   }
@@ -141,12 +149,17 @@ const AttentionWorkGroup = ({
           </small>
         </span>
         <span className="attention-work-count">
-          {`${String(work.workAttentionCount)} ${work.workAttentionCount === 1 ? 'field' : 'fields'}`}
+          {`${String(group.length)} ${group.length === 1 ? 'field' : 'fields'}`}
         </span>
       </div>
       <ul className="attention-field-rows">
         {group.map((item) => {
-          const line = `${destinationLabel(item.destination)} · ${askedAgainSentence(item.askedAgain) ?? item.classificationReason ?? 'Needs you'}`
+          const reason =
+            askedAgainSentence(item.askedAgain) ??
+            (item.classificationReason === 'This field needs your choice.'
+              ? undefined
+              : item.classificationReason?.replace(/\.$/u, ''))
+          const line = `${destinationLabel(item.destination)}${reason ? ` · ${reason}` : ''}`
           return (
             <li key={item.destination}>
               <button
@@ -182,6 +195,11 @@ const AttentionWorkGroup = ({
 export const AttentionRail = ({
   search,
   countText,
+  loadedItems,
+  queryText,
+  runSearch,
+  submitSearch,
+  changeFilter,
   attention,
   attentionItems,
   attentionGroups,
@@ -196,6 +214,11 @@ export const AttentionRail = ({
   search: LibrarySearch
   /** The rail's count line, from the Library summary and the works read. */
   countText: string
+  loadedItems: readonly AttentionQueueItem[]
+  queryText: string
+  runSearch: (value: string) => void
+  submitSearch: SubmitEventHandler<HTMLFormElement>
+  changeFilter: (key: keyof AttentionScope, value: string) => void
   attention: UseInfiniteQueryResult<InfiniteData<AttentionView>>
   attentionItems: readonly AttentionQueueItem[]
   attentionGroups: readonly (readonly AttentionQueueItem[])[]
@@ -266,17 +289,6 @@ export const AttentionRail = ({
           closeAttention()
           return
         }
-        if (event.key !== 'Tab' || typeof window.matchMedia !== 'function') return
-        if (!window.matchMedia(drawerQuery).matches) return
-        const stops = [
-          ...event.currentTarget.querySelectorAll<HTMLElement>('button, a[href], input'),
-        ].filter((stop) => !stop.matches(':disabled') && stop.getClientRects().length)
-        const edge = event.shiftKey ? stops[0] : stops.at(-1)
-        const active = document.activeElement
-        if (active === edge || (event.shiftKey && !stops.some((stop) => stop === active))) {
-          event.preventDefault()
-          ;(event.shiftKey ? stops.at(-1) : stops[0])?.focus()
-        }
       }}
     >
       <header>
@@ -286,10 +298,41 @@ export const AttentionRail = ({
           </h2>
           <p>{countText}</p>
         </div>
-        <button onClick={closeAttention}>Close</button>
+        <button onClick={closeAttention}>All works</button>
       </header>
       <UpgradeNotice http={http} focusAfterDismiss={attentionHeading} brief />
       <SpendingWaitingLine http={http} heading={attentionHeading} />
+      <AttentionFilters
+        search={search}
+        loadedItems={loadedItems}
+        queryText={queryText}
+        runSearch={runSearch}
+        submitSearch={submitSearch}
+        changeFilter={changeFilter}
+        clearSearch={clearSearch}
+      />
+      {attention.hasNextPage ? (
+        <p className="attention-more-reasons">
+          More questions and reasons may appear as you load more.
+        </p>
+      ) : null}
+      {attention.hasNextPage &&
+      attention.isFetching &&
+      (search.attentionLibrary || search.attentionField || search.attentionReason) ? (
+        <p role="status">Loading matching questions…</p>
+      ) : null}
+      {attention.isRefetchError ? (
+        attention.error instanceof BuildMismatchError ? (
+          <StaleBuildRead lead="Attention was not refreshed." />
+        ) : (
+          <p role="alert">
+            Attention could not be refreshed.{' '}
+            <button type="button" onClick={() => void attention.refetch()}>
+              Try again
+            </button>
+          </p>
+        )
+      ) : null}
       {attention.data === undefined && attention.error instanceof BuildMismatchError ? (
         <StaleBuildRead lead="Attention was not loaded." ref={attentionRetry} />
       ) : attention.data === undefined ? (
@@ -323,14 +366,16 @@ export const AttentionRail = ({
       ) : attentionGroups.length === 0 &&
         !attention.hasNextPage &&
         !attention.isPlaceholderData &&
-        !search.attentionCursor ? (
+        !attention.isError ? (
         // An empty queue says why, so an empty rail never reads as broken. Under
         // a search the queue may be full elsewhere, and the search is one press
         // away from it. A read that starts at a later page can be empty while
         // earlier pages hold works, so only the first page speaks (#2224).
         <div className="attention-empty">
           <p>
-            {search.q ? (
+            {search.attentionLibrary || search.attentionField || search.attentionReason ? (
+              'No questions match these filters.'
+            ) : search.q ? (
               <Isolates text={`No works matching “${isolated(search.q)}” need you.`} />
             ) : (
               'No works need you.'

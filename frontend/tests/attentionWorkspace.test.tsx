@@ -1,0 +1,438 @@
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { beforeAll, expect, it, vi } from 'vitest'
+import { ApiError, type ReviewHttp } from '../src/api/http'
+import { normalizeDetailSearch, normalizeLibrarySearch } from '../src/router'
+import { attentionItem, createHttp, detail, loadRouteModules, renderRoute } from './fixtures'
+
+beforeAll(loadRouteModules)
+
+it('combines library, field and reason filters across empty pages, counts distinct works and clears an empty scope', async () => {
+  const rows = [
+    attentionItem(),
+    attentionItem({
+      id: 'case-2',
+      title: 'Other Book',
+      library: 'Audio',
+      destination: 'authors',
+      classificationReason: 'Two names disagree',
+    }),
+  ] as const
+  const http = createHttp()
+  http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ cursor }) =>
+    cursor === 'last'
+      ? { total: 2, items: [rows[1], rows[1]] }
+      : cursor === 'empty'
+        ? { total: 2, items: [], nextCursor: 'last' }
+        : { total: 2, items: [rows[0]], nextCursor: 'empty' },
+  )
+  const { router } = renderRoute(
+    '/library?attention=open&attentionLibrary=Audio&attentionField=authors&attentionReason=Two%20names%20disagree',
+    http,
+  )
+  const rail = await screen.findByLabelText('Attention queue')
+  expect(
+    await within(rail).findByRole('button', { name: /Authors · Two names disagree, Other Book/u }),
+  ).toBeVisible()
+  expect(rail.querySelector('header p')).toHaveTextContent('1 question · 1 work')
+  expect(rail.querySelectorAll('[data-attention-row]')).toHaveLength(1)
+  expect(rail.querySelector('details')).not.toHaveAttribute('open')
+  expect(within(rail).getByRole('button', { name: 'Clear filters' })).toBeVisible()
+  expect(vi.mocked(http.getAttention).mock.calls.map(([query]) => query.cursor)).toEqual([
+    undefined,
+    'empty',
+    'last',
+  ])
+  await userEvent.setup().click(within(rail).getByText('Filters 3'))
+  fireEvent.change(within(rail).getByLabelText('Library'), { target: { value: 'Books' } })
+  await within(rail).findByText('No questions match these filters.')
+  fireEvent.click(within(rail).getByRole('button', { name: 'Clear filters' }))
+  await waitFor(() => expect(router.state.location.search.attentionLibrary).toBeUndefined())
+  expect(router.state.location.search.attentionField).toBeUndefined()
+  expect(router.state.location.search.attentionReason).toBeUndefined()
+  await waitFor(() =>
+    expect(rail.querySelector('header p')).toHaveTextContent('2 questions · 2 works'),
+  )
+})
+
+it('keeps the queue, full ribbon and scope while Previous, Next and Skip cross works and a page boundary without writing', async () => {
+  const title = detail.fields[0]
+  if (!title) throw new Error('title fixture required')
+  const user = userEvent.setup()
+  const first = attentionItem()
+  const second = attentionItem({
+    destination: 'description',
+    classificationReason: 'Two descriptions disagree',
+  })
+  const third = attentionItem({ id: 'case-2', title: 'Second Book' })
+  const http = createHttp()
+  http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ cursor }) =>
+    cursor
+      ? { total: 3, items: [third] }
+      : { total: 3, items: [first, second], nextCursor: 'later' },
+  )
+  http.getCaseDetail = vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({
+    ...detail,
+    id,
+    title: id === 'case-1' ? 'A Book' : 'Second Book',
+    fields: [title, { ...title, destination: 'description' as const }],
+  }))
+  const { router } = renderRoute('/library?attention=open&attentionLibrary=Books', http)
+  const rail = await screen.findByLabelText('Attention queue')
+  await user.click(
+    await within(rail).findByRole('button', { name: /Title · Title needs a decision, A Book/u }),
+  )
+  await screen.findByRole('navigation', { name: 'Question navigation' })
+  expect(rail).toBeInTheDocument()
+  expect(document.querySelector('.library-works')).toBeNull()
+  expect(document.querySelectorAll('.field-filmstrip > button').length).toBeGreaterThanOrEqual(2)
+  await user.click(screen.getByRole('button', { name: 'Skip for now' }))
+  await waitFor(() => expect(router.state.location.search.field).toBe('description'))
+  await user.click(screen.getByRole('button', { name: 'Next question' }))
+  await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'))
+  expect(router.state.location.search).toMatchObject({
+    attention: 'open',
+    attentionLibrary: 'Books',
+  })
+  await user.click(screen.getByRole('button', { name: 'Previous question' }))
+  await waitFor(() =>
+    expect(router.state.location.search).toMatchObject({ preview: 'case-1', field: 'description' }),
+  )
+  expect(http.recordDecision).not.toHaveBeenCalled()
+  act(() => router.history.back())
+  await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'))
+})
+
+it('advances only after a confirmed answer, keeps a failed answer in place and never claims the full work complete from filtered rows', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  const record = http.recordDecision
+  let decided = false
+  let fail = true
+  const first = attentionItem()
+  const second = attentionItem({ id: 'case-2', title: 'Second Book' })
+  http.getAttention = vi.fn(async () => ({
+    total: decided ? 1 : 2,
+    items: decided ? [second] : [first, second],
+  }))
+  http.getCaseDetail = vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({
+    ...detail,
+    id,
+    title: id === 'case-1' ? 'A Book' : 'Second Book',
+  }))
+  http.recordDecision = vi.fn<ReviewHttp['recordDecision']>(async (id, command) => {
+    if (fail) throw new ApiError(503, 'unavailable')
+    decided = true
+    return record(id, command)
+  })
+  const { router } = renderRoute(
+    '/library?attention=open&attentionField=title&preview=case-1&field=title',
+    http,
+  )
+  const choice = await screen.findByRole('radio', { name: 'Choose proposed value: New title' })
+  await user.click(choice)
+  await waitFor(() => expect(http.recordDecision).toHaveBeenCalledTimes(1))
+  await screen.findByRole('button', { name: 'Try the same choice again' })
+  expect(router.state.location.search.preview).toBe('case-1')
+  fail = false
+  await user.click(screen.getByRole('button', { name: 'Try the same choice again' }))
+  await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'))
+  expect(router.state.location.search.attentionField).toBe('title')
+  expect(screen.queryByRole('heading', { name: 'Review complete' })).toBeNull()
+  expect(screen.getByLabelText('Attention queue')).toBeInTheDocument()
+})
+
+it('does not move a newer filter scope when an earlier answer arrives', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  const record = http.recordDecision
+  let release!: () => void
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  http.recordDecision = vi.fn<ReviewHttp['recordDecision']>(async (id, command) => {
+    await held
+    return record(id, command)
+  })
+  http.getAttention = vi.fn(async () => ({
+    total: 2,
+    items: [attentionItem(), attentionItem({ id: 'case-2', title: 'Other Book' })],
+  }))
+  const { router } = renderRoute('/library?attention=open&preview=case-1&field=title', http)
+  await user.click(await screen.findByRole('radio', { name: 'Choose current value: Old title' }))
+  await waitFor(() => expect(http.recordDecision).toHaveBeenCalledOnce())
+  expect(router.state.location.search.preview).toBe('case-1')
+  await user.click(screen.getByText('Filters', { exact: true }))
+  fireEvent.change(screen.getByLabelText('Field', { exact: true }), { target: { value: 'isbn' } })
+  await waitFor(() => expect(router.state.location.search.attentionField).toBe('isbn'))
+  await act(async () => release())
+  await waitFor(() =>
+    expect(document.querySelector('.decision-canvas')).toHaveTextContent('Your choice'),
+  )
+  expect(router.state.location.search).toMatchObject({
+    preview: 'case-1',
+    field: 'title',
+    attentionField: 'isbn',
+  })
+  expect(screen.queryByText('Review complete')).toBeNull()
+})
+
+it('keeps the final answered field available and reports only the exhausted scope', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  const record = http.recordDecision
+  let decided = false
+  http.getAttention = vi.fn(async () => ({
+    total: decided ? 0 : 1,
+    items: decided ? [] : [attentionItem()],
+  }))
+  http.recordDecision = vi.fn<ReviewHttp['recordDecision']>(async (id, command) => {
+    decided = true
+    return record(id, command)
+  })
+  const { router } = renderRoute(
+    '/library?attention=open&attentionField=title&preview=case-1&field=title',
+    http,
+  )
+  await user.click(await screen.findByRole('radio', { name: 'Choose current value: Old title' }))
+  expect(await screen.findByText('No questions remain in this view.')).toBeVisible()
+  expect(router.state.location.search).toMatchObject({
+    preview: 'case-1',
+    field: 'title',
+    attentionField: 'title',
+  })
+  expect(screen.queryByText('Review complete')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Next question' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'All works' })).toBeEnabled()
+})
+
+it('bounds eager filter reads and exposes later matching pages without claiming a complete count', async () => {
+  const http = createHttp()
+  http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ cursor }) => {
+    const page = Number(cursor ?? 1)
+    return {
+      total: 22,
+      items: [
+        attentionItem({
+          id: `case-${String(page)}`,
+          title: `Book ${String(page)}`,
+          destination: page === 1 || page === 22 ? 'isbn' : 'title',
+        }),
+      ],
+      ...(page < 22 ? { nextCursor: String(page + 1) } : {}),
+    }
+  })
+  renderRoute('/library?attention=open&attentionField=isbn', http)
+  const rail = await screen.findByLabelText('Attention queue')
+  await waitFor(() => expect(http.getAttention).toHaveBeenCalledTimes(20))
+  expect(rail.querySelector('header p')).toHaveTextContent('1 question · 1 work loaded')
+  expect(
+    within(rail).getByText('More questions and reasons may appear as you load more.'),
+  ).toBeVisible()
+  const user = userEvent.setup()
+  await user.click(within(rail).getByRole('button', { name: 'Load more attention' }))
+  await waitFor(() => expect(http.getAttention).toHaveBeenCalledTimes(21))
+  await user.click(within(rail).getByRole('button', { name: 'Load more attention' }))
+  await waitFor(() =>
+    expect(rail.querySelector('header p')).toHaveTextContent(/^2 questions · 2 works$/u),
+  )
+  expect(rail.querySelectorAll('[data-attention-row]')).toHaveLength(2)
+  expect(within(rail).queryByRole('button', { name: 'Load more attention' })).toBeNull()
+})
+
+it('preserves an exact long reason through URL and diagnostic roundtrips', () => {
+  const attentionReason = 'A source disagrees — owner’s edition & volume? '.repeat(20)
+  const scope = {
+    attention: 'open',
+    attentionLibrary: 'Books',
+    attentionField: 'title',
+    attentionReason,
+  }
+  const decoded = Object.fromEntries(new URLSearchParams(new URLSearchParams(scope).toString()))
+  const library = normalizeLibrarySearch(decoded)
+  const diagnostic = normalizeDetailSearch({ ...library, subview: 'evidence' })
+  expect(normalizeLibrarySearch({ ...diagnostic })).toMatchObject(scope)
+  expect(normalizeLibrarySearch({ attentionReason: 42 }).attentionReason).toBeUndefined()
+  expect(normalizeDetailSearch({ attentionReason: '' }).attentionReason).toBeUndefined()
+  expect(normalizeLibrarySearch({ q: 'x'.repeat(129) }).q).toBeUndefined()
+})
+
+it.each(['first', 'later'] as const)(
+  'locates a fresh later-page deep link while the %s page waits before enabling decisions or traversal',
+  async (heldPage) => {
+    const user = userEvent.setup()
+    let release: (() => void) | undefined
+    const later = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const http = createHttp()
+    http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ cursor }) => {
+      if ((heldPage === 'first' && !cursor) || (heldPage === 'later' && cursor)) await later
+      if (!cursor) return { total: 3, items: [attentionItem()], nextCursor: 'later' }
+      return { total: 3, items: [attentionItem({ id: 'case-2' }), attentionItem({ id: 'case-3' })] }
+    })
+    http.getCaseDetail = vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({ ...detail, id }))
+    const { router } = renderRoute(
+      '/library?attention=open&attentionDetail=open&preview=case-2&field=title&attentionCursor=later',
+      http,
+    )
+    await screen.findByRole('navigation', { name: 'Question navigation' })
+    expect(screen.getByRole('button', { name: 'Next question' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Skip for now' })).toBeDisabled()
+    expect(
+      await screen.findByRole('radio', { name: 'Choose proposed value: New title' }),
+    ).toBeDisabled()
+    await act(async () => {
+      release?.()
+    })
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Previous question' })).toBeEnabled(),
+    )
+    expect(screen.getByRole('radio', { name: 'Choose proposed value: New title' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: 'Next question' }))
+    await waitFor(() => expect(router.state.location.search.preview).toBe('case-3'))
+    await user.click(screen.getByRole('button', { name: 'Previous question' }))
+    await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'))
+    await user.click(screen.getByRole('button', { name: 'Previous question' }))
+    await waitFor(() => expect(router.state.location.search.preview).toBe('case-1'))
+    expect(http.recordDecision).not.toHaveBeenCalled()
+  },
+)
+
+it('keeps queue labels concise without changing exact reason filters', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  const meaningful = 'Two sources disagree about the title.'
+  const missingReason = attentionItem({ id: 'case-3', title: 'Missing reason' })
+  delete missingReason.classificationReason
+  http.getAttention = vi.fn(async () => ({
+    total: 4,
+    items: [
+      attentionItem({ classificationReason: 'This field needs your choice.' }),
+      attentionItem({ id: 'case-2', title: 'Empty reason', classificationReason: '' }),
+      missingReason,
+      attentionItem({ id: 'case-4', title: 'Meaningful reason', classificationReason: meaningful }),
+    ],
+  }))
+  const { router } = renderRoute('/library?attention=open', http)
+  const rail = await screen.findByLabelText('Attention queue')
+  expect(await within(rail).findByRole('button', { name: 'Title, A Book' })).toHaveTextContent(
+    /^Title$/u,
+  )
+  expect(within(rail).getByRole('button', { name: 'Title, Empty reason' })).toHaveTextContent(
+    /^Title$/u,
+  )
+  expect(within(rail).getByRole('button', { name: 'Title, Missing reason' })).toHaveTextContent(
+    /^Title$/u,
+  )
+  expect(
+    within(rail).getByRole('button', {
+      name: 'Title · Two sources disagree about the title, Meaningful reason',
+    }),
+  ).toHaveTextContent('Title · Two sources disagree about the title')
+  await user.click(within(rail).getByText('Filters', { selector: 'summary' }))
+  await user.selectOptions(within(rail).getByRole('combobox', { name: 'Reason' }), meaningful)
+  await waitFor(() => expect(router.state.location.search.attentionReason).toBe(meaningful))
+  await waitFor(() => expect(rail.querySelectorAll('.attention-queue-item')).toHaveLength(1))
+})
+
+it.each([
+  ['library', 'attentionLibrary=Audio', { library: 'Audio' }],
+  ['reason', 'attentionReason=Names%20disagree', { classificationReason: 'Names disagree' }],
+] as const)(
+  'answers a question outside the %s filter without waiting, then moves to a matching one',
+  async (_name, filter, matching) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    const record = http.recordDecision
+    const other = attentionItem({ id: 'case-2', title: 'Second Book', ...matching })
+    let decided = false
+    http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ cursor }) => {
+      if (cursor === 'never') return new Promise(() => undefined)
+      return { total: 9, items: decided ? [other] : [attentionItem(), other], nextCursor: 'never' }
+    })
+    http.getCaseDetail = vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({ ...detail, id }))
+    http.recordDecision = vi.fn<ReviewHttp['recordDecision']>(async (id, command) => {
+      decided = true
+      return record(id, command)
+    })
+    const { router } = renderRoute(
+      `/library?attention=open&${filter}&preview=case-1&field=title`,
+      http,
+    )
+    const choice = await screen.findByRole('radio', { name: 'Choose current value: Old title' })
+    await waitFor(() => expect(choice).toBeEnabled())
+    await user.click(choice)
+    await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'))
+    expect(http.recordDecision).toHaveBeenCalledOnce()
+  },
+)
+
+it('says when no matching question remains after an answer outside the filter', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  http.getAttention = vi.fn(async () => ({ total: 1, items: [attentionItem()] }))
+  const { router } = renderRoute(
+    '/library?attention=open&attentionLibrary=Audio&preview=case-1&field=title',
+    http,
+  )
+  await user.click(await screen.findByRole('radio', { name: 'Choose current value: Old title' }))
+  expect(await screen.findByText('No questions remain in this view.')).toBeVisible()
+  expect(router.state.location.search.preview).toBe('case-1')
+})
+
+it('stays on a decided field when its answer changes', async () => {
+  const title = detail.fields[0]
+  if (!title) throw new Error('title fixture required')
+  const user = userEvent.setup()
+  const http = createHttp()
+  const other = attentionItem({ id: 'case-2', title: 'Second Book' })
+  http.getAttention = vi.fn(async () => ({ total: 1, items: [other] }))
+  http.getCaseDetail = vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({
+    ...detail,
+    id,
+    fields: [
+      {
+        ...title,
+        classification: 'human_recorded' as const,
+        classificationCause: 'human_decided' as const,
+        needsAttention: false,
+        humanDecision: {
+          actor: 'owner',
+          application: 'apply' as const,
+          application_reason: null,
+          decision_id: 'decision-1',
+          destination: 'title' as const,
+          occurred_at: 1,
+          outcome: 'accept' as const,
+          proposal_id: 'proposal-1',
+          review_case_id: 'case-1',
+          selected_value: { kind: 'text' as const, value: 'New title' },
+          target_fingerprint: 'fingerprint-1',
+        },
+      },
+    ],
+  }))
+  const { router } = renderRoute('/library?attention=open&preview=case-1&field=title', http)
+  await user.click(await screen.findByRole('radio', { name: 'Choose current value: Old title' }))
+  await waitFor(() => expect(http.recordDecision).toHaveBeenCalledOnce())
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  })
+  expect(router.state.location.search.preview).toBe('case-1')
+})
+
+it('clears a typed search on Escape and closes the queue from an empty one', async () => {
+  const user = userEvent.setup()
+  const { router } = renderRoute('/library?attention=open', createHttp())
+  const box = within(await screen.findByLabelText('Attention queue')).getByRole('searchbox')
+  await user.type(box, 'Boo')
+  await waitFor(() => expect(router.state.location.search.q).toBe('Boo'))
+  await user.keyboard('{Escape}')
+  expect(box).toHaveValue('')
+  await waitFor(() => expect(router.state.location.search.q).toBeUndefined())
+  expect(router.state.location.search.attention).toBe('open')
+  expect(box).toHaveFocus()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(router.state.location.search.attention).toBeUndefined())
+})

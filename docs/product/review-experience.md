@@ -259,28 +259,33 @@ under More, or in the header of a work with no case.
 
 ## Attention
 
-Attention is the queue of undecided fields inside Library. Each work appears
-once with its field count and fields. The open work shows its Needs you
-and Automatic counts. The queue follows the search, reading
-`Matching: f of a works needing you`, and keeps its own place. An empty
-queue says so, naming any search beside Clear search, which keeps Attention
-open. Load more attention moves focus to the first new row. A field asked
-again says why, with your earlier answer and its day. So does a cover, beside
-its picture.
+Attention replaces the work list with undecided fields grouped by work, library
+and reason. Search stays visible; Filters combines library, field and reason
+selectors and shows their active count. Clear filters works while closed.
+Scope survives selection, Evidence, History and Back. All works restores the
+full list; progress links open matching queues.
+
+Counts distinguish questions and works, saying “loaded” until exhausted.
+Filters read bounded batches, including empty pages. Load more attention
+continues, focusing the first new row; further pages may introduce reasons.
+Empty scopes offer Clear filters without claiming global completion.
+
+Previous question, Next question and Skip for now leave fields undecided.
+Answers advance within scope only after exact confirmation; failures stay put.
+The final answer stays inspectable. The full ribbon and editor remain available.
+Asked-again fields and covers show why, with the earlier answer and date.
 
 ## Deciding a field
 
-A row of tabs lists the work's fields in order and stays after a decision.
-Each tab names the field's status:
+Field tabs remain after decisions and show status:
 
 - Needs you means the field is in Attention, including one where Automatic
   made no choice.
 - Decided means you decided the field on this case.
 - Pinned means Audiobookshelf shows the value you pinned.
 - Automatic means Automatic decided the field, and it is not in Attention.
-- Optional means you can choose, but the field is not counted and the canvas
-  skips it when it moves on. Its one reason says why it does not ask; no
-  condition asks you to choose.
+- Optional fields explain why they do not ask, remain choosable, and are
+  excluded from counts and automatic advancement.
 - No change means the field is there for reference. Keeping the current value
   is a choice only beside another eligible value or description advice. Each
   such field shows its value, never a selectable `Not set`. In Preview, a
@@ -295,16 +300,12 @@ fields with nothing to decide in one closed panel headed `No change:` and their
 names. The heading counts any field waiting, unavailable or pinned; each row
 gives its value and reason, unchanged rows a pin.
 
-The canvas shows the question, one line under it with the field's own reason,
-and its choices under Keep current value and Choose a new value: one panel, or
-two boxes on a phone. A proposed card adds its sources when known. Each card's
-foot holds its Evidence control and its pin. `Recommended` (or,
-once Automatic chooses it, `Chosen automatically`) and its reason appear only
-on the value your settings choose. Other source values appear only when the field has some or
-they could not be read. The Writing to your library box appears only when a
-change for the field is recorded. A notice never restates a shown
-reason, and a decision carries no reminder that writes are protected. A
-disclosure never chooses a value.
+The canvas shows the question, its reason and choices under Keep current value
+and Choose a new value. Cards carry known sources, Evidence and a pin.
+`Recommended`, or `Chosen automatically`, appears only on the value selected
+by your settings. Other source values appear when available or unreadable.
+Writing to your library appears only for a recorded change. Notices do not
+repeat reasons or write safeguards; disclosures never choose values.
 
 At a wider [Book matching](../reference/configuration.md#book-matching) value,
 a field needing you may offer "same title and author" values.
@@ -325,8 +326,8 @@ Enter or a tap records the choice once and moves to the next field. A recorded
 choice says "Your choice", or "Chosen automatically". [Review keys](review-keys.md) lists single keys for
 the same steps.
 
-The canvas moves on only once a fresh read of the case confirms the decision.
-Counts catch up afterwards. Recording a choice does not write it. When every
+The canvas advances after a fresh case read confirms the decision; counts follow.
+Recording does not write. When every
 field is recorded, the work lists each field and its outcome and offers Review
 next work: the next one in the queue or, at its end, an earlier one that still
 asks.
@@ -694,10 +695,13 @@ of what is typed.
 
 ## Responsive and accessible behaviour
 
-- From 761 to 1199 pixels Attention is a drawer. Everything behind it except
-  the toolbar with the Attention toggle is inert, and Tab stays inside. At 760
-  pixels and below, the list, the work and Attention are separate steps.
-  Choosing a work scrolls Back to works to just below the masthead.
+- Above 1024 pixels Attention stays beside the work in the work-list position.
+  At compact widths, queue and work are separate steps. Back to Attention keeps
+  the filters and undecided questions. Tab follows the page without a drawer
+  trap; Escape in the queue returns to All works, or first clears a typed
+  search. The review keys move between questions while Attention is open and
+  between fields in the full work.
+  Choosing a work brings its return control just below the masthead.
 - No page scrolls sideways at 1440, 884, 390 or 320 pixels in either theme. At
   200% text, Library, Policy, Activity and Settings keep every control
   reachable inside its container at every width, and Activity rows fold into

@@ -2401,9 +2401,7 @@ describe('an earlier answer asked again', () => {
     expect(
       await within(rail).findByRole('button', { name: `Title · ${sentence}, A Book` }),
     ).toBeVisible()
-    expect(
-      within(rail).getByRole('button', { name: 'Authors · This field needs your choice., A Book' }),
-    ).toBeVisible()
+    expect(within(rail).getByRole('button', { name: 'Authors, A Book' })).toBeVisible()
   })
 
   it('says in History which choice a carried answer kept', async () => {

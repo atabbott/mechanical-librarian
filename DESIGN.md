@@ -347,7 +347,7 @@ ladder width.
 The system is flat by default. Depth comes first from paper-toned surface
 changes and one-pixel rules. Ambient shadow is reserved for genuinely floating
 or consequential layers: the preparation popover, dropdown and More menus, the
-notice under a work action, the Settings saved notice, the Attention drawer,
+notice under a work action, the Settings saved notice,
 sticky Policy and Settings finish trays, the Policy notebook above 760px,
 dialogs and the focused skip link.
 Translucent sticky surfaces use a restrained 12px backdrop blur.
@@ -465,9 +465,17 @@ current page; Library stays current while a review or the Attention queue is
 open, since both belong to it. At compact widths, the product name and
 secondary shell labels recede while Library, Policy, Activity, and Settings
 remain visible as four equal targets, never scrolled out of view. Attention is
-opened from Library as a contextual queue, not represented as permanent
-navigation. Its field rows share one edge; the open one adds an accent edge
-and fills its work's number. The theme switch shows a moon in the light theme
+opened from Library in place of the work list and stays beside the selected
+work on desktop. Search stays visible; Filters opens the library, field and
+reason selectors together and shows the active count. Clear filters remains
+available while the selectors are closed. Counts name matching questions and distinct works, saying “loaded” until every page
+has been read. All works restores the full list. At compact widths the queue
+and work are separate steps, with Back to Attention preserving the scope.
+Previous question, Next question and Skip for now leave undecided fields in
+the queue. A confirmed answer advances within the scope. The full field ribbon
+stays available, with the current value on the left and alternatives stacked
+on the right at desktop widths. Its field rows share one edge; the open one
+adds an accent edge and fills its work's number. The theme switch shows a moon in the light theme
 and a sun in the dark one, and Sign out shows a door; neither shows a word.
 
 A page still loading says so as a small sans-serif line beside a dot that
