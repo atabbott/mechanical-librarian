@@ -9586,9 +9586,7 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 # owner can still turn it off.
                 page.get_by_role("button", name="Add Audible").click()
                 page.get_by_role("button", name="Add Audnexus").click()
-                expect(
-                    page.get_by_role("heading", name="Audible")
-                ).to_be_visible()
+                expect(page.get_by_role("heading", name="Audible")).to_be_visible()
                 expect(
                     page.get_by_role("heading", name="Audnexus audnexus")
                 ).to_be_visible()
@@ -9885,9 +9883,7 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 assert page.locator(".settings-sheet input").count() == 0
                 assert page.get_by_role("button", name="Save settings").count() == 0
                 choose_section("Metadata sources")
-                expect(
-                    page.get_by_role("heading", name="Audible")
-                ).to_be_visible()
+                expect(page.get_by_role("heading", name="Audible")).to_be_visible()
                 # Each cover source shows its saved value read-only.
                 for heading in (
                     "Audible",
