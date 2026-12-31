@@ -59,7 +59,10 @@ _ANOTHER_BOOK: Final = re.compile(
     r"|companion(?! (?:novel|book|story)\b)|quiz|trivia|colou?ring|activity book"
     r"|lesson plans?|making of|graphic|comics?|manga|screenplay|playscript|script"
     r"|dramati[sz]ed|dramati[sz]ation|retold|retelling|simplified|condensed|digest"
-    r"|young readers?|abridged|abridge?ment|adaptation|adapted)\b"
+    r"|young readers?|abridged|abridge?ment|adaptation|adapted"
+    rf"|double (?:feature|bill)|(?:{_NUMBER_WORD}|[0-9]+)[ -]in[ -](?:1|one)"
+    rf"|seasons? (?:{_NUMBER_WORD}|[0-9]+)|(?:the|a) (?:sequel|prequel)(?! (?:to|of)\b)"
+    r")\b"
     # Several positions, as a set of volumes gives them: "3 & 4", "1-3".
     r"|(?<![\w.])#?[0-9]{1,3}(?:st|nd|rd|th)?\s*(?:[&+,;/\-\u2010-\u2015\u2212]"
     r"|(?:and|to)\b)\s*#?[0-9]{1,3}(?:st|nd|rd|th)?(?!\w)(?!\s+ed(?:ition|\.)?\b)",
@@ -68,7 +71,9 @@ _ANOTHER_BOOK: Final = re.compile(
 # Words that name several works on their own, but only a series beside a volume
 # number: "The Collected Tales", "Coast Tales Book 2", "Tide Trilogy, #1".
 _SEVERAL_WORKS: Final = re.compile(
-    r"\b(?:stories|tales|novellas|collected|duology|trilogy|quartet|tetralogy"
+    r"\b(?:stories|tales|novellas|collected|duet|duology|trilogy|quartet|tetralogy"
+    rf"|(?:{_NUMBER_WORD}|[0-9]+) (?:[\w'\-]+ ){{0,3}}(?:thrillers|mysteries|romances"
+    r"|adventures|memoirs|fantasies|westerns|classics|plays|works|titles)"
     r"|complete(?! (?:guide|course|history|introduction|reference|story)\b))\b",
     re.IGNORECASE,
 )
@@ -104,6 +109,37 @@ _BARE_TAG: Final = re.compile(
     r"|retail|e-?book|epub|mobi|azw3|kindle(?: edition)?",
     re.IGNORECASE,
 )
+# A place given in words, which `_numbered` writes as a number: "Book the
+# Second", "The Second Book", "The Second Tide Cycle Novel".
+_ORDINALS: Final = {
+    word: str(place)
+    for place, word in enumerate(
+        "first second third fourth fifth sixth seventh eighth ninth tenth eleventh"
+        " twelfth".split(),
+        1,
+    )
+}
+_ORDINAL: Final = rf"(?P<place>{'|'.join(_ORDINALS)}|[0-9]{{1,2}}(?:st|nd|rd|th))"
+_KIND_OF_VOLUME: Final = (
+    r"(?:book|volume|novel|novella|instal?lment|adventure|mystery|thriller)"
+)
+_BOOK_THE_SECOND: Final = re.compile(
+    rf"(?:book|volume) the {_ORDINAL}\b", re.IGNORECASE
+)
+_SECOND_BOOK: Final = re.compile(
+    rf"(?:the )?{_ORDINAL} (?:and (?:final|last) )?{_KIND_OF_VOLUME}\b", re.IGNORECASE
+)
+_SECOND_SERIES_BOOK: Final = re.compile(
+    rf"(?:the )?{_ORDINAL} (?P<series>(?:[\w'\u2019\-]+ ){{1,4}}){_KIND_OF_VOLUME}",
+    re.IGNORECASE,
+)
+# Words that make a longer subtitle a later book's: "The Lost Year Returns",
+# "The Lost Year II". A year number is not one ("A Life, 1850-1900").
+_LATER_BOOK: Final = re.compile(
+    rf"[0-9]{{1,3}}|[ivx]{{2,}}|[vx]|{_NUMBER_WORD}|{'|'.join(_ORDINALS)}"
+    r"|[0-9]+(?:st|nd|rd|th)|returns?|again|continues|continued|sequel|prequel|next"
+    r"|revisited"
+)
 _KIND_WORDS: Final = frozenset(
     "adventures mysteries mystery novel novels thriller thrillers".split()
 )
@@ -136,6 +172,21 @@ class TitleReading:
 
 def _key(text: str) -> str:
     return " ".join(re.findall(r"\w+", title_key(text)))
+
+
+def _numbered(label: str) -> str:
+    """A label with a place it gives in words written as a number."""
+
+    def number(found: re.Match[str]) -> str:
+        place = found["place"].lower()
+        return _ORDINALS.get(place) or re.sub(r"\D", "", place)
+
+    if (found := _SECOND_SERIES_BOOK.fullmatch(label)) is not None:
+        return f"{found['series'].strip()}, Book {number(found)}"
+    for form in (_BOOK_THE_SECOND, _SECOND_BOOK):
+        if (found := form.match(label)) is not None:
+            return f"Book {number(found)}{label[found.end() :]}"
+    return label
 
 
 def series_key(name: str) -> str:
@@ -183,6 +234,7 @@ def read_title(title: str, subtitles: Iterable[str] = ()) -> TitleReading:
     head, *tails = _BRACKET.sub("", text).split(":")
     labels.extend(Label(tail.strip(), False) for tail in tails if _key(tail))
     labels.extend(Label(value.strip(), False) for value in subtitles if _key(value))
+    labels = [Label(_numbered(label.text), label.bracket) for label in labels]
     words = _key(head).split()
     article = words[0] if words[1:] and words[0] in _ARTICLES else None
     return TitleReading(
@@ -202,9 +254,10 @@ def main_titles_agree(
     """Whether the two titles are one book's, the ISBN being that book's own.
 
     `memberships` are the series the record states, `series_names` every
-    series name the evidence gives this book. `book_subtitle_needed` refuses a
-    subtitle only the record gives, for an ISBN read off a printed page, where
-    it may be a later book's: "Harbour" beside "Harbour: The Lost Year".
+    series name the evidence gives this book. `book_subtitle_needed` refuses
+    text only the record gives that may be a later book's, for an ISBN read off
+    a printed page: "Harbour" beside "Harbour: The Lost Year". Only "A Novel", a
+    series the evidence names, an edition, sales text or a tag may stand there.
     `for_series` refuses a title that names a series the record, stating
     others, does not: the title speaks against the record's list.
     """
@@ -244,7 +297,12 @@ def main_titles_agree(
     if (
         any(not _one_name(*pair) for pair in product(*subtitles))
         or any(not _one_name(*pair) for pair in product(*brackets))
-        or (book_subtitle_needed and subtitles[1] and not subtitles[0])
+        or (
+            book_subtitle_needed
+            and not all(
+                _names_no_later_book(label, listed - {main}) for label in theirs
+            )
+        )
     ):
         return False
     if main in known and any((*subtitles, *brackets)):
@@ -266,9 +324,31 @@ def _only_on(one: TitleReading, other: TitleReading) -> tuple[Label, ...]:
 
 def _one_name(one: str, other: str) -> bool:
     """Whether one text is a longer form of the other: "The Lost Year", "The
-    Lost Year at Sea"."""
+    Lost Year at Sea", but not "The Lost Year 2"."""
     shorter, longer = sorted((_key(one).split(), _key(other).split()), key=len)
-    return len(shorter) > 1 and longer[: len(shorter)] == shorter
+    return (
+        len(shorter) > 1
+        and longer[: len(shorter)] == shorter
+        and not any(map(_LATER_BOOK.fullmatch, longer[len(shorter) :]))
+    )
+
+
+def _names_no_later_book(label: Label, listed: frozenset[str]) -> bool:
+    """Whether text beside a title cannot tell the author's next book from this
+    one: "A Novel", a series the evidence names, an edition, sales text, a tag."""
+    text = label.text.strip()
+    named = _names_a_series(label, listed)
+    return (
+        title_key(text) in GENERIC_SUBTITLES
+        or _BARE_TAG.fullmatch(text) is not None
+        or edition_named(text)
+        or marketing_copy(text)
+        or bool(named and named <= listed)
+        or (
+            _KIND_OF_BOOK.fullmatch(_key(text)) is not None
+            and any(name and f" {name} " in f" {_key(text)} " for name in listed)
+        )
+    )
 
 
 def _a_volumes_series(text: str, memberships: Memberships) -> bool:

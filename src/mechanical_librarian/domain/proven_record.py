@@ -386,11 +386,12 @@ def main_title_isbn_proof(
     author, only some of the book's, more, or one by an initial proves the
     book only beside another record of the same ISBN that proves it with the
     authors named. Every other record the lookup returned must be of the same
-    work: this ISBN alone, the same main title, nobody else's name.
+    work: this ISBN alone, the same main title, nobody else's name. No other
+    source's record of the ISBN may name another book (`_names_another_book`).
 
     An ISBN printed on a page of the text may be a later book's, so there a
-    subtitle only the record gives refuses; one the file's own metadata or
-    header states is the file's.
+    subtitle or other name only the record gives refuses; one the file's own
+    metadata or header states is the file's.
     """
     lanes = _own_isbn_lanes(report, provider, candidate)
     if (
@@ -425,6 +426,18 @@ def main_title_isbn_proof(
                 or _authors_agree(report, other) is False
             ):
                 return False
+    families = {lane.matched_family for lane in lanes}
+    if any(
+        _names_another_book(report, other)
+        for source in field_evidence_providers(report)
+        if source is not provider
+        for other in source.candidates
+        if any(
+            lane.matched_family in families
+            for lane in _own_isbn_lanes(report, source, other)
+        )
+    ):
+        return False
     named = _authors_agree(report, candidate)
     return named is True or (
         named is None
@@ -432,7 +445,7 @@ def main_title_isbn_proof(
             other is not candidate
             and _authors_agree(report, other) is True
             and any(
-                lane.matched_family in {own.matched_family for own in lanes}
+                lane.matched_family in families
                 for lane in _own_isbn_lanes(report, source, other)
             )
             and record_proves_book(report, source, other)
@@ -440,6 +453,40 @@ def main_title_isbn_proof(
             for other in source.candidates
         )
     )
+
+
+def _names_another_book(report: MetadataReport, other: ProviderCandidate) -> bool:
+    """Whether another source's record of the same ISBN is of another book:
+    its title gives the same main title to a volume, collection or guide,
+    neither title holds the other's main title, or it names somebody else.
+
+    It need not prove the book, so "Slough House: Real Tigers", a series in
+    front, says nothing against "Real Tigers"."""
+    context = report_work_identity_context(report)
+    if context is None:
+        return True
+    titles = _record_texts(other, frozenset({ClaimKind.TITLE}))
+    if any(
+        read_title(title).main == read_title(context[0]).main for title in titles
+    ) and not _main_title_agrees(report, other, printed=False, for_series=False):
+        return True
+    if titles and not any(
+        _holds_main_title(title, context[0]) or _holds_main_title(context[0], title)
+        for title in titles
+    ):
+        return True
+    named = any(
+        claim.kind is ClaimKind.CREATOR
+        and claim.value is not None
+        and not names_no_value(claim.value)
+        for claim in other.claims
+    )
+    return named and _authors_agree(report, other) is False
+
+
+def _holds_main_title(title: str, other: str) -> bool:
+    main = " ".join(read_title(other).main)
+    return bool(main) and f" {main} " in f" {' '.join(_words(title_key(title)))} "
 
 
 def _metadata_isbn(report: MetadataReport, family: str | None) -> bool:

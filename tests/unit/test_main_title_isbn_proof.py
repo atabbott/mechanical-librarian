@@ -26,6 +26,7 @@ from tests.support.proven_record_reports import (
     _AUTHOR,
     _SERIES,
     _TITLE,
+    _also_proven,
     _candidate,
     _ebook,
     _filled,
@@ -246,6 +247,42 @@ def test_every_record_the_lookup_returned_is_of_the_same_work(
     )
 
     assert _proof(report) is proves
+
+
+@pytest.mark.parametrize(
+    ("claims", "proves"),
+    (
+        ({"title": "Dead Lions", "author": "Other Author"}, False),
+        ({"title": "Dead Lions"}, False),
+        ({"author": "Other Author"}, False),
+        ({"title": "Slough House: Real Tigers"}, True),
+        ({"title": "Real Tigers: The Complete Collection"}, False),
+        ({"title": "Real Tigers: A Novel"}, True),
+        ({}, True),
+    ),
+    ids=(
+        "another",
+        "title",
+        "author",
+        "series_in_front",
+        "collection",
+        "a_novel",
+        "same",
+    ),
+)
+def test_another_sources_record_of_the_isbn_may_not_name_another_book(
+    claims: dict[str, object], proves: bool
+) -> None:
+    report = _ebook(
+        _candidate("catalogue", title="Real Tigers: A Thriller of Spies"),
+        isbn_basis="package_metadata",
+    )
+    other = _candidate("second", "ol-1", **claims)  # type: ignore[arg-type]
+    both = _also_proven(report, other)
+    source = next(value for value in both.providers if value.provider == "catalogue")
+
+    assert _proof(report)
+    assert main_title_isbn_proof(both, source, source.candidates[0]) is proves
 
 
 def test_a_record_no_isbn_lookup_returned_proves_nothing() -> None:

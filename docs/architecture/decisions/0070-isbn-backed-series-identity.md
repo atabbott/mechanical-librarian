@@ -194,20 +194,23 @@ that only one side gives, capitals, accents and punctuation are not compared.
 The text around it, and each side's subtitle, decides only against the record.
 These refuse, on either side:
 
-- a word for a part, preview, collection, count of works, short story, study
-  guide, summary, companion, graphic or dramatised version, or abridgement,
-  unless both sides give the same text;
+- a word for a part, season, preview, collection, count of works ("Two
+  Thrillers"), short story, study guide, summary, companion, graphic or
+  dramatised version, or abridgement, unless both sides give the same text;
 - a volume number that names no series but the title itself ("Volume One",
-  "(2)"), another position in a series the record numbers, or a list or range of
+  "(2)", "Book the Second"), another position in a series the record numbers, or a list or range of
   positions;
-- two subtitles, or two bracketed names, that differ;
+- two subtitles, or two bracketed names, that differ, unless one only goes on
+  where the other stops and adds no number or word for a later book ("The Lost
+  Year" beside "The Lost Year II" refuses);
 - a main title that is itself a series some source names, when only one side
   gives a subtitle ("Tide Cycle" beside "Tide Cycle: The Salt Road");
 - more than four labels on one title.
 
 An ISBN the file's metadata or Kindle header states is the file's own. One only
-printed in the text can be another book's, so there a subtitle only the record
-gives also refuses. The bracketed or leading series no longer has to be one the
+printed in the text can be another book's, so there any text only the record
+gives also refuses, but "A Novel", a series the evidence names, an edition,
+sales text or a tag. The bracketed or leading series no longer has to be one the
 record states, except to fill the series: a title that names another series than
 the record's leaves the series to the owner. A credited translator no longer
 prevents the comparison where item 4 already accepts the translation. A record
@@ -215,7 +218,8 @@ that names no author, only some of the book's, more, or one by an initial
 proves the book only beside another record of the same ISBN that proves it with
 the authors named. Every other record the lookup returned must have the same
 main title, state only this ISBN, name nobody else and not be another resolved
-work. An edition's own fields (ISBN, publisher, date, language) never read this
+work. No other source's record of the ISBN may name somebody else, a title that
+shares no main title with the book's, or a volume or collection of it. An edition's own fields (ISBN, publisher, date, language) never read this
 proof, and item 5's list of several series keeps the strict proof.
 
 This is not a would-admit relaxation of the scalar engine's abstention gate
