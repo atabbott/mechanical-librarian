@@ -1888,6 +1888,78 @@ def test_support_export_keeps_out_retained_refused_answers(tmp_path: Path) -> No
         assert private not in previewed
 
 
+def test_target_refusals_reach_status_and_support_until_recovery(
+    tmp_path: Path,
+) -> None:
+    repository = open_repository(tmp_path / "state.sqlite")
+    try:
+        bundle = SupportBundle(
+            (
+                (
+                    "operational_incidents",
+                    lambda: support_preparation_incidents(
+                        repository.operational_snapshot()
+                    ),
+                ),
+            )
+        )
+        for name, code in (
+            ("private-key", "authentication"),
+            ("private-access", "authorization"),
+            ("private-tls", "tls"),
+            ("private-other", "tls"),
+            ("private-away", "unavailable"),
+        ):
+            repository.hold_target_connection(name, code, 1)
+        incidents = aggregate_incidents(repository.operational_snapshot()["signals"])
+        assert {item.connection: item.category for item in incidents} == {
+            "private-key": "authentication",
+            "private-access": "authorization",
+            "private-tls": "tls",
+            "private-other": "tls",
+            "private-away": None,
+        }
+        assert needs_owner(incidents)
+        preview = bundle.preview()["payload"]
+        assert preview == json.loads(bundle.export())
+        assert preview["sections"]["operational_incidents"]["target_refusals"] == [
+            "authentication",
+            "authorization",
+            "tls",
+        ]
+        assert b"private-" not in bundle.export()
+        for item in incidents:
+            if item.category is not None:
+                assert item.connection is not None
+                check = repository.begin_target_connection_check(item.connection, 2)
+                assert check is not None
+                assert repository.finish_target_connection_check(
+                    item.connection, check.epoch, None, 3
+                )
+        assert not needs_owner(
+            aggregate_incidents(repository.operational_snapshot()["signals"])
+        )
+        assert b"target_refusals" not in bundle.export()
+    finally:
+        repository.close()
+
+
+def test_support_only_names_closed_target_refusals() -> None:
+    signal = {
+        "scope": "connection",
+        "cause": "target_connection",
+        "kind": "authentication_failure",
+        "category": "/private/refusal",
+    }
+    signals = [
+        signal,
+        {**signal, "cause": "provider_recovery", "category": "authentication"},
+        {**signal, "scope": "field", "category": "authorization"},
+        {**signal, "kind": "automatic_recovery", "category": "tls"},
+    ]
+    assert "target_refusals" not in support_preparation_incidents({"signals": signals})
+
+
 def test_support_preparation_incidents_match_status_and_exclude_private_values() -> (
     None
 ):

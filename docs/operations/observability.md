@@ -49,7 +49,10 @@ a currentness conflict stays with its work item and field.
 
 A failed book that is tried again by itself is automatic recovery; one in a
 library you removed is not listed. A refused
-or unavailable connection is `target_connection`. A refused write permission
+or unavailable connection is `target_connection`. For a refusal, `category` is
+`authentication` (key), `authorization` (permission) or `tls` (certificate
+verification or another TLS handshake failure). An unavailable connection
+has no category and is checked again automatically. A refused write permission
 is `write_permission`; an unavailable field, a lost connection and a held
 field are `write_field_unavailable`, `write_connection` and `write_hold`, which
 clear by themselves. A write that stopped and is tried again on the hold's
@@ -299,8 +302,9 @@ again with fresh redaction. The JSON is at most 64 KiB. It excludes secrets,
 authentication state, environment data, databases, metadata values, excerpts,
 paths, media, covers and the private recovery store. When a browse read fails
 on a SQLite storage or resource error, the bundle keeps only the exception
-class, never its message, query, row or path. Review the preview before sharing
-an export.
+class, never its message, query, row or path. When connections are refused,
+`operational_incidents.target_refusals` lists each refusal category once
+without naming the connections. Review the preview before sharing an export.
 
 ## Unavailable reads
 

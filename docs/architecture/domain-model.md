@@ -300,6 +300,9 @@ and each meets every guard again before anything is sent:
   `planned` when that decision is planned again with current authority, unless
   a request of the plan may have been sent or one of its cleanups is still
   pending.
+- A plan of an automatic decision that ended as `stale` with `authority`,
+  `dependency` or `target_changed`, before any request, returns to `planned`
+  once the work has come back to the same case (#2944). A cover does not.
 
 A plan kept for read-back is reconciled with its authority withdrawn, or with
 its consent ended (#2812): its read alone decides it, and a lost connection

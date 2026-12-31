@@ -115,6 +115,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _RETRIED_STALE_SQL,
     _RETRY_ROOM_SQL,
     _RETRY_ROUNDS_SQL,
+    _RETURNED_CHANGE_SQL,
     _STOPPED_FOR_OWNER_SQL,
     _STOPPED_WRITE_BLOCKED_SQL,
     _STOPPED_WRITE_COMPANION_CURRENT_SQL,
@@ -158,7 +159,7 @@ from mechanical_librarian.application.genre_answers import (
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.operation_admission import AdmissionClosedError
-from mechanical_librarian.application.operations import NEEDS_OWNER
+from mechanical_librarian.application.operations import NEEDS_OWNER, TARGET_REFUSALS
 from mechanical_librarian.application.review_pipeline import (
     preparation_failure_reference,
 )
@@ -314,13 +315,15 @@ _RECORDED_ONLY_EXCLUDED_SQL = (
 # once the connection is observed healthy (#1402), or by a write permission
 # withdrawn before its claim, which a later grant plans again under its own
 # consent (#2245). So does one whose read failed after its permission ended:
-# alone among failed reads, its decision keeps its authority (#2812).
+# alone among failed reads, its decision keeps its authority (#2812). So does
+# an automatic change that ended unsent, once its work is back on its case (#2944).
 _FIELD_EFFECT_HOLDS_DECISION_SQL = (
     "state NOT IN ('superseded','abandoned') AND NOT (state='stale' "
     "AND (json_extract(document,'$.failure') IN ('connection','consent') "
     "OR (json_extract(document,'$.failure')='restart_readback' "
     "AND EXISTS (SELECT 1 FROM field_effect_authorities held "
-    "WHERE held.decision_id=field_effects.decision_id AND held.current=1))))"
+    "WHERE held.decision_id=field_effects.decision_id AND held.current=1)))) "
+    "AND NOT " + _RETURNED_CHANGE_SQL
 )
 
 # What a waiting decision's evaluation reads while no write permission is given
@@ -8416,6 +8419,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     "target_connection",
                     "connection",
                     connection=connection,
+                    category=code if code in TARGET_REFUSALS else None,
                 )
             )
         for retry in (False, True):

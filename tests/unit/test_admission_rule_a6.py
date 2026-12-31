@@ -188,7 +188,7 @@ def test_the_checkout_engine_is_mirrored_by_the_v40_table() -> None:
     assert a6.table_for("deterministic-shadow-decision-policy-v12") is None
     # Outside the mirrored range: a later engine is never read as v22.
     assert a6.table_for("deterministic-shadow-decision-policy-v21") is None
-    assert a6.table_for("deterministic-shadow-decision-policy-v48") is None
+    assert a6.table_for("deterministic-shadow-decision-policy-v49") is None
 
 
 def test_the_v38_table_passes_a_two_source_fill_of_an_empty_language() -> None:

@@ -14,11 +14,12 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
+import pytest
 from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
@@ -31,14 +32,22 @@ from mechanical_librarian.adapters.operational_evidence import (
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
+    open_repository,
+)
+from mechanical_librarian.adapters.persistence.regeneration import (
+    SQLiteRegenerationStore,
 )
 from mechanical_librarian.application.configuration import ReviewWebConfiguration
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
+from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.operations import support_preparation_incidents
+from mechanical_librarian.application.regenerate_derived import regenerate_derived
 from mechanical_librarian.application.review_pipeline import ReviewPreparationSupervisor
 from mechanical_librarian.domain.field_effect import FIELD_EFFECT_RETRY_ROUNDS
+from mechanical_librarian.domain.metadata_report import MetadataReport
+from mechanical_librarian.interfaces.cli import regenerate as regenerate_cli
 from tests.support.field_effects import (
     _current_case,
     _EffectEnvironment,
@@ -46,12 +55,21 @@ from tests.support.field_effects import (
     _stop_rounds,
 )
 from tests.support.field_effects import effects as effects  # noqa: F401
+from tests.support.ledger_partition import rewrite
+from tests.support.level_offer_books import (
+    activate_policy,
+    admit,
+    kite_recording,
+    match_at,
+    settled_recording,
+)
 from tests.support.preparation_pipeline import PRODUCER, entry
 from tests.support.prepared_library import Library, current_proposal
 from tests.support.prepared_library import (
     preview_library as preview_library,  # noqa: F401
 )
 from tests.support.proposal_evidence import _report, consensus_provider_title
+from tests.support.question_outcomes import _not_configured
 from tests.support.review_cases import _at
 from tests.support.review_cases import _report as _unmatched_report
 from tests.support.review_web_doubles import idle_preparation
@@ -459,3 +477,307 @@ def test_the_masthead_says_preparation_needs_you_for_a_book_waiting_on_you(
     summary = cast("dict[str, object]", status["summary"])
     assert summary["needs_owner"] is True
     assert preparation["actionable"] is True, preparation
+
+
+# --- Fields only the widest Book matching offers (ADR-0096) -----------------
+# At "Same title and any author" the case's level offer substitutes the
+# title, subtitle and series of `level_offer_books.kite_recording`, and the
+# book's page asks about its title and series.
+
+_BOTH = frozenset({"series", "title"})
+
+
+def _pages(client: TestClient, path: str, **params: str | int) -> list[object]:
+    """Every item of a cursor-paged read, one item a page, so each item
+    crosses a page boundary."""
+    items: list[object] = []
+    cursor: str | None = None
+    for _ in range(50):
+        page = _get(
+            client, path, limit=1, **params, **({"cursor": cursor} if cursor else {})
+        )
+        items.extend(cast("list[object]", page["items"]))
+        cursor = cast("str | None", page["next_cursor"])
+        if cursor is None:
+            return items
+    raise AssertionError("the pages did not end")
+
+
+def _asked_everywhere(client: TestClient) -> dict[str, set[str]]:
+    """The fields each work's page asks about, after checking field by field
+    that Library, its lenses, Library progress and the Attention queue count
+    the same ones."""
+    page = _get(client, "/api/v1/library", lens="all", limit=50)
+    progress = _get(client, "/api/v1/library/progress")
+    counts = cast("dict[str, int]", page["counts"])
+    assert counts == progress["totals"]
+    works = cast("list[dict[str, object]]", page["items"])
+    assert [row["item"] for row in works] == [
+        cast("dict[str, object]", row)["item"]
+        for row in _pages(client, "/api/v1/library", lens="all")
+    ]
+    asked = {
+        str(row["review_case_id"]): {
+            str(field["destination"])
+            for field in cast(
+                "list[dict[str, object]]",
+                _get(client, f"/api/v1/review-cases/{row['review_case_id']}")["fields"],
+            )
+            if field["needs_attention"]
+        }
+        for row in works
+        if row.get("review_case_id") is not None
+    }
+    rows = cast("list[dict[str, object]]", _pages(client, "/api/v1/attention"))
+    queued = [(str(row["review_case_id"]), str(row["destination"])) for row in rows]
+    assert len(queued) == len(set(queued))
+    assert sorted(queued) == sorted(
+        (case, field) for case, fields in asked.items() for field in fields
+    )
+    assert _get(client, "/api/v1/attention", limit=50)["total"] == len(queued)
+    for row in rows:
+        assert row["work_attention_count"] == len(asked[str(row["review_case_id"])])
+    for row in works:
+        if row.get("review_case_id") is not None:
+            assert row["attention_count"] == len(asked[str(row["review_case_id"])])
+    needing = {case for case, fields in asked.items() if fields}
+    assert counts["needs_attention"] == len(needing)
+    assert {
+        row["review_case_id"]
+        for row in cast(
+            "list[dict[str, object]]",
+            _get(client, "/api/v1/library", lens="needs_attention", limit=50)["items"],
+        )
+    } == needing
+    need_you = {
+        str(field["destination"]): field["need_you"]
+        for field in cast("list[dict[str, object]]", progress["fields"])
+        if field["need_you"]
+    }
+    assert need_you == {
+        field: sum(1 for _, queued_field in queued if queued_field == field)
+        for _, field in queued
+    }
+    return asked
+
+
+def _decide(client: TestClient, case_id: str, destination: str, outcome: str) -> None:
+    """Answer one field from what its page offers now."""
+    field = next(
+        field
+        for field in cast(
+            "list[dict[str, object]]",
+            _get(client, f"/api/v1/review-cases/{case_id}")["fields"],
+        )
+        if field["destination"] == destination
+    )
+    answer = client.post(
+        f"/api/v1/review-cases/{case_id}/decisions",
+        json={
+            "proposal_id": field["proposal_id"],
+            "target_fingerprint": field["target_fingerprint"],
+            "offered_alternatives_digest": field["offer_digest"],
+            "destination": destination,
+            "outcome": outcome,
+            "selected_value": None,
+        },
+        headers={"Idempotency-Key": f"owner-{outcome}-{destination}-{case_id[-12:]}"},
+    )
+    assert answer.status_code == 200, answer.text
+
+
+def _kite_store(
+    path: Path,
+    *reports: MetadataReport,
+    mode: Literal["preview", "automatic"] = "preview",
+    ask_series: bool = False,
+) -> list[str]:
+    """A store at `path` holding `reports` at the widest Book matching level.
+    Returns their cases' ids."""
+    with closing(open_repository(path)) as repository:
+        match_at(repository)
+        activate_policy(repository, mode, ask_series=ask_series)
+        return [admit(repository, report) for report in reports]
+
+
+@contextmanager
+def _reopened(path: Path, root: Path) -> Iterator[TestClient]:
+    """The store started again, as after a restart, and served."""
+    with closing(open_repository(path, cross_thread=True)) as repository:
+        match_at(repository)
+        with _served(repository, root) as client:
+            yield client
+
+
+@pytest.mark.parametrize("mode", ["preview", "automatic"])
+@pytest.mark.parametrize(
+    "order",
+    [("series", "title"), ("title", "series")],
+    ids=["series_then_title", "title_then_series"],
+)
+def test_fields_only_the_wider_match_offers_count_as_their_page_asks(
+    tmp_path: Path,
+    mode: Literal["preview", "automatic"],
+    order: tuple[str, str],
+) -> None:
+    """The page asks about the title and the series; Library, progress and
+    Attention count both, and each answer clears its own field there after
+    a restart, in either order."""
+    path = tmp_path / "store.sqlite3"
+    (case_id,) = _kite_store(path, kite_recording(), mode=mode)
+    expected = set(_BOTH)
+    for answered in (*order, None):
+        with _reopened(path, tmp_path) as client:
+            assert _asked_everywhere(client) == {case_id: expected}
+            if answered is not None:
+                _decide(client, case_id, answered, "keep_current")
+                expected = expected - {answered}
+    assert expected == set()
+
+
+def test_regeneration_counts_the_fields_its_predecessor_left_out(
+    tmp_path: Path,
+) -> None:
+    """A store whose ledger names DERIVED_VERSION 89 is refused at the start until
+    `regenerate-derived` runs; once the start's scan prepares the book
+    again, every screen counts both fields its page asks about."""
+    database = tmp_path / "store.sqlite3"
+    _kite_store(database, kite_recording())
+    assert rewrite(database, "UPDATE ledger_meta SET derived_version=89") == 1
+    with pytest.raises(MetadataReportError):
+        open_repository(database)
+    lines: list[str] = []
+    outcome = regenerate_derived(
+        SQLiteRegenerationStore(database, lambda: 1_700_000_000),
+        retire_pending=False,
+        configuration=_not_configured,
+    )
+    assert regenerate_cli.render(outcome, lines.append) == 0, lines
+    # The start's scan prepares the library's books again (contract S6).
+    with closing(open_repository(database)) as repository:
+        match_at(repository)
+        case_id = admit(repository, kite_recording())
+    with _reopened(database, tmp_path) as client:
+        assert _asked_everywhere(client) == {case_id: set(_BOTH)}
+
+
+def test_a_book_prepared_twice_counts_once(tmp_path: Path) -> None:
+    """The same book read again after an edit to its publisher: only its
+    current case is a work, and its fields count once."""
+    path = tmp_path / "store.sqlite3"
+    first, current = _kite_store(
+        path, kite_recording(), kite_recording(publisher="Harbour Lights Audio")
+    )
+    assert first != current
+    with _reopened(path, tmp_path) as client:
+        assert _asked_everywhere(client) == {current: set(_BOTH)}
+
+
+def test_unaffected_works_beside_it_keep_their_counts(tmp_path: Path) -> None:
+    """Two recordings that ask only about their ASIN and an ebook the
+    sources settle sit beside it in the same library: every read pages one
+    item at a time, and the other works keep their own counts."""
+    path = tmp_path / "store.sqlite3"
+    kite, morning, winter = _kite_store(
+        path,
+        kite_recording(),
+        settled_recording("first", "A Morning Harbour"),
+        settled_recording("last", "Winter Rain"),
+    )
+    with closing(open_repository(path)) as repository:
+        ebook = _at(
+            _report(
+                providers=(consensus_provider_title("hardcover", "Current title"),)
+            ),
+            "audio",
+            "settled-ebook",
+        )
+        repository.publish(ebook, lambda: True)
+        proposal = current_proposal(repository, ebook)
+        repository.publish_proposal(proposal)
+        repository.admit_review_case(proposal)
+    with _reopened(path, tmp_path) as client:
+        assert _asked_everywhere(client) == {
+            kite: set(_BOTH),
+            morning: {"asin"},
+            winter: {"asin"},
+        }
+        counts = _get(client, "/api/v1/library", lens="all")["counts"]
+    assert counts == {
+        **cast("dict[str, int]", counts),
+        "all": 4,
+        "needs_attention": 3,
+        "no_attention_needed": 1,
+    }
+
+
+def test_a_substituted_field_with_nothing_to_change_is_not_counted(
+    tmp_path: Path,
+) -> None:
+    """The offer substitutes the subtitle too, but offers nothing that
+    changes it: its page does not ask, and neither does any other screen."""
+    path = tmp_path / "store.sqlite3"
+    (case_id,) = _kite_store(path, kite_recording())
+    with closing(open_repository(path)) as repository:
+        facts = repository._connection.execute(
+            "SELECT manual_bibliographic_attention,has_owner_decision_actions "
+            "FROM review_case_field_facts WHERE review_case_id=? "
+            "AND destination='subtitle'",
+            (case_id,),
+        ).fetchall()
+        (offer,) = repository._connection.execute(
+            "SELECT document FROM review_case_level_offers WHERE review_case_id=?",
+            (case_id,),
+        ).fetchall()
+    assert facts == [(1, 0)]
+    offered = {
+        field["destination"]: [
+            alternative["assessment"] for alternative in field["alternatives"]
+        ]
+        for field in json.loads(offer[0])["fields"]
+    }
+    assert offered["subtitle"] == []
+    assert "replaces_target" in offered["title"]
+    with _reopened(path, tmp_path) as client:
+        assert _asked_everywhere(client) == {case_id: set(_BOTH)}
+
+
+@pytest.mark.parametrize(
+    ("hardcover", "expected"),
+    [(True, _BOTH), (False, frozenset({"series"}))],
+    ids=["wider_match", "audible_only"],
+)
+def test_the_policys_ask_counts_beside_the_wider_offer(
+    tmp_path: Path, hardcover: bool, expected: frozenset[str]
+) -> None:
+    """Series on Ask me asks with or without the wider offer; without it
+    the title has nothing to ask (the control)."""
+    path = tmp_path / "store.sqlite3"
+    (case_id,) = _kite_store(path, kite_recording(hardcover=hardcover), ask_series=True)
+    with closing(open_repository(path)) as repository:
+        offers = repository._connection.execute(
+            "SELECT count(*) FROM review_case_level_offers"
+        ).fetchone()
+    assert offers == ((1,) if hardcover else (0,))
+    with _reopened(path, tmp_path) as client:
+        assert _asked_everywhere(client) == {case_id: set(expected)}
+
+
+def test_pinned_and_withdrawn_fields_count_as_their_page_asks(
+    tmp_path: Path,
+) -> None:
+    """A pinned series stops asking until it is unpinned, and a withdrawn
+    answer asks again, on every screen."""
+    path = tmp_path / "store.sqlite3"
+    (case_id,) = _kite_store(path, kite_recording())
+    steps: tuple[tuple[str, str, set[str]], ...] = (
+        ("series", "pin", {"title"}),
+        ("title", "keep_current", set()),
+        ("title", "withdraw", {"title"}),
+        ("series", "unpin", set(_BOTH)),
+    )
+    with _reopened(path, tmp_path) as client:
+        assert _asked_everywhere(client) == {case_id: set(_BOTH)}
+        for destination, outcome, expected in steps:
+            _decide(client, case_id, destination, outcome)
+            assert _asked_everywhere(client) == {case_id: expected}, outcome
