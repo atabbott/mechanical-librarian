@@ -39,7 +39,9 @@ const RecoveryLine = ({
       {' · '}
       {needsYou(entry, now.getTime()) ? 'Needs you' : 'Automatic retry'}
       <br />
-      {throttleLine(entry, now)}
+      {throttleLine(entry, now)
+        .replace(' Otherwise fix the source, then retry.', '')
+        .replace('Fix the source, then retry.', '')}
       {entry.remedy ? <> {remedyLabel(entry.remedy)}.</> : null}
     </p>
   )
@@ -52,18 +54,28 @@ export const SourceRecovery = ({
   source: Document['providers'][number]
   document: SettingsView['document']
 }) => {
-  const entries = usePreparation().data?.provider_throttling?.entries ?? []
+  const throttling = usePreparation().data?.provider_throttling
+  const entries = throttling?.entries ?? []
   const own = entries.filter((entry) => {
     const candidates = sourceCandidates(entry, document)
     return candidates.length === 1 && candidates[0]?.name === source.name
   })
   return own.length ? (
-    <div role="group" className="settings-source-recovery" aria-label={`${source.name} recovery`}>
+    <div
+      role="group"
+      className="settings-source-recovery"
+      aria-label={`${providerLabels[source.adapter] ?? source.adapter}${document.providers.filter((item) => item.adapter === source.adapter).length > 1 ? ` · ${source.name}` : ''} recovery`}
+    >
       {own.map((entry) => (
         <RecoveryLine key={entryKey(entry)} entry={entry} document={document} />
       ))}
       {own.some((entry) => entry.remedy !== null) ? (
-        <p>Saving a key does not retry waiting lookups. After fixing the source, use Retry now.</p>
+        <p>
+          Saving a key does not retry waiting lookups.
+          {throttling?.retry === 'available' && own.some((entry) => entry.deferred > 0)
+            ? ' Use Retry now after saving.'
+            : ''}
+        </p>
       ) : null}
     </div>
   ) : null

@@ -4052,7 +4052,7 @@ describe('settings provider throttling (#1282)', () => {
     renderRoute('/settings?group=connection', http)
     const notice = await screen.findByRole('region', { name: 'Source lookups waiting to retry' })
     expect(
-      within(notice).getByRole('link', { name: 'Metadata sources 1 need you · 0 retrying' }),
+      within(notice).getByRole('link', { name: 'Metadata sources 1 needs you · 0 retrying' }),
     ).toBeVisible()
   })
 
@@ -4108,7 +4108,7 @@ describe('settings provider throttling (#1282)', () => {
       const address = await screen.findByRole('textbox', { name: 'Browser address' })
       if (dirty) await user.type(address, 'https://changed.invalid')
       const link = await screen.findByRole('link', {
-        name: 'Metadata sources 1 need you · 0 retrying',
+        name: 'Metadata sources 1 needs you · 0 retrying',
       })
       expect(link.getAttribute('href')).toBe(
         count === 1
@@ -4121,19 +4121,19 @@ describe('settings provider throttling (#1282)', () => {
         await waitFor(() =>
           expect(window.document.getElementById('settings-source-google-0')).toHaveFocus(),
         )
-        expect(screen.getByLabelText('google-0 recovery')).toHaveTextContent(
+        expect(screen.getByLabelText('Google Books recovery')).toHaveTextContent(
           library.display_name ?? library.name,
         )
         expect(
           screen.getByText(
-            'Saving a key does not retry waiting lookups. After fixing the source, use Retry now.',
+            'Saving a key does not retry waiting lookups. Use Retry now after saving.',
           ),
         ).toBeVisible()
       } else {
         expect(
           screen.getByText(count === 2 ? /More than one account/u : /cannot be matched/u),
         ).toBeVisible()
-        expect(screen.queryByLabelText('google-0 recovery')).toBeNull()
+        expect(screen.queryByLabelText('Google Books recovery')).toBeNull()
       }
       if (dirty) {
         await user.click(
@@ -4184,18 +4184,18 @@ describe('settings provider throttling (#1282)', () => {
       renderRoute('/settings?group=providers', http)
       await vi.waitFor(
         () =>
-          expect(screen.getByLabelText('hardcover recovery')).toHaveTextContent('Automatic retry'),
+          expect(screen.getByLabelText('Hardcover recovery')).toHaveTextContent('Automatic retry'),
         { interval: 0 },
       )
       await act(async () => {
         await vi.advanceTimersByTimeAsync(999)
       })
-      expect(screen.getByLabelText('hardcover recovery')).not.toHaveTextContent('Retry due now.')
+      expect(screen.getByLabelText('Hardcover recovery')).not.toHaveTextContent('Retry due now.')
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1)
       })
-      expect(screen.getByLabelText('hardcover recovery')).toHaveTextContent('Needs you')
-      expect(screen.getByLabelText('hardcover recovery')).toHaveTextContent('Retry due now.')
+      expect(screen.getByLabelText('Hardcover recovery')).toHaveTextContent('Needs you')
+      expect(screen.getByLabelText('Hardcover recovery')).toHaveTextContent('Retry due now.')
     } finally {
       cleanup()
       vi.useRealTimers()
@@ -4228,6 +4228,38 @@ describe('settings provider throttling (#1282)', () => {
         await waitFor(() =>
           expect(screen.queryByText('Source recovery status is unavailable.')).toBeNull(),
         )
+      expect(screen.queryByRole('button', { name: 'Retry now' })).toBeNull()
+    },
+  )
+
+  it.each(['managed_by_file', 'available'] as const)(
+    'does not direct an owner to an absent retry (%s)',
+    async (retry) => {
+      const http = createHttp()
+      http.getSettings = vi.fn(async () => view(retry === 'managed_by_file' ? 'file' : 'store'))
+      const original = throttled(retry)
+      const throttling = original.provider_throttling
+      const library = document.libraries[0]
+      if (!throttling || !library) throw new Error('fixture requires source and library')
+      http.getPreparation = vi.fn(async () => ({
+        ...original,
+        provider_throttling: {
+          ...throttling,
+          entries: throttling.entries.map((entry) => ({
+            ...entry,
+            library: library.name,
+            adapter: 'hardcover' as const,
+            reasons: ['authentication' as const],
+            state: 'dormant' as const,
+            deferred: retry === 'available' ? 0 : 5,
+          })),
+        },
+      }))
+      renderRoute('/settings?group=providers', http)
+      const recovery = await screen.findByRole('group', { name: 'Hardcover recovery' })
+      expect(recovery).toHaveTextContent('Refused the API key.')
+      expect(recovery).toHaveTextContent('Saving a key does not retry waiting lookups.')
+      expect(recovery).not.toHaveTextContent('Use Retry now')
       expect(screen.queryByRole('button', { name: 'Retry now' })).toBeNull()
     },
   )

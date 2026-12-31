@@ -9891,7 +9891,7 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 # Each cover source shows its saved value read-only.
                 for heading in (
                     "Audible audible_catalog",
-                    "Inventaire inventaire",
+                    "Inventaire",
                 ):
                     expect(
                         page.locator(".settings-record")

@@ -61,7 +61,13 @@ export const SettingsProvider = ({
   return (
     <div ref={record} className="settings-record" id={sourceRecordId(provider.name)} tabIndex={-1}>
       <h3>
-        {label} <code>{provider.name}</code>
+        {label}
+        {draft.providers.filter((item) => item.adapter === provider.adapter).length > 1 ? (
+          <>
+            {' '}
+            <code>{provider.name}</code>
+          </>
+        ) : null}
       </h3>
       <SourceRecovery source={provider} document={view.document} />
       <FieldRow

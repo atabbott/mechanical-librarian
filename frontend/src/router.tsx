@@ -842,7 +842,8 @@ export const ProviderThrottleNotice = ({ settings }: { settings: SettingsView['d
         >
           <strong>Metadata sources</strong>{' '}
           <span>
-            {entries.length} need you · {throttling.entries.length - entries.length} retrying
+            {entries.length} {entries.length === 1 ? 'needs' : 'need'} you ·{' '}
+            {throttling.entries.length - entries.length} retrying
           </span>
         </Link>
       ) : null}
