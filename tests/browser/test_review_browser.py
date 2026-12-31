@@ -2775,9 +2775,16 @@ def test_load_more_attention_keeps_focus_on_the_first_row_it_added(
                     expect(rail).to_be_visible()
                     expect(page.locator(".field-filmstrip")).to_be_visible()
                     expect(page).to_have_url(re.compile(r"attentionField=isbn"))
+                    # One question leaves nowhere to navigate, only to skip it.
+                    questions = page.get_by_role(
+                        "navigation", name="Question navigation"
+                    )
                     expect(
-                        page.get_by_role("button", name="Next question", exact=True)
-                    ).to_be_disabled()
+                        questions.get_by_role("button", name="Skip for now")
+                    ).to_be_enabled()
+                    expect(
+                        questions.get_by_role("button", name="Next question")
+                    ).to_have_count(0)
                 context.close()
             browser.close()
 

@@ -270,19 +270,12 @@ Filters read bounded batches, including empty pages. Load more attention
 continues, focusing the first new row; further pages may introduce reasons.
 Empty scopes offer Clear filters without claiming global completion.
 
-Previous question and Next question only navigate. Skip for now sets aside just
-that question for this review, including the last one. Put back in this review
-restores the open question; Restore skipped questions restores the skipped
-questions in this view. Leaving Attention ends this review. Skips are not stored
-and change no policy; a refreshed case keeps a skip only when the same field
-is still outstanding on its confirmed successor.
-
-This review counts confirmed answers and outstanding skips in the current view.
+Previous question and Next question only navigate. Skip for now sets one
+question aside, unanswered, until you put it back, restore skipped questions or
+leave Attention. The review counts confirmed answers and skips in this view.
 Answers advance within scope only after exact confirmation; failures stay put.
-Review last answer opens the recorded choice with its existing change and
-withdraw controls; Return to review restores the open place and filters.
+Review last answer reopens the recorded choice, and Return to review goes back.
 The final answer stays inspectable. The full ribbon and editor remain available.
-Asked-again fields and covers show why, with the earlier answer and date.
 
 ## Deciding a field
 
@@ -307,13 +300,10 @@ Field tabs remain after decisions and show status:
 Empty fields with no proposal sit behind one `Show N more fields` tab, and
 fields with nothing to decide in one closed panel headed `No change:` and their
 names. The heading counts any field waiting, unavailable or pinned; each row
-gives its value and reason, unchanged rows a pin. An unchanged, nonempty
-Subtitle or Publisher with no alternative and with owner entry available adds
-Edit beside the pin. Its single-field dialog leaves the ribbon selected where
-it was. Close keeps the draft in this tab; Discard draft removes it. If the
-field changes, the dialog compares the original, current value and draft and
-requires review before recording. Clearing asks for confirmation. Ignored,
-pinned, pending and unsupported fields offer no contextual editor.
+gives its value and reason, unchanged rows a pin. An unchanged Subtitle
+or Publisher with nothing else offered also has Edit. It opens over the selected
+field and keeps its draft in this tab. If the field changes meanwhile, you
+review the difference before recording.
 
 The canvas shows the question, its reason and choices under Keep current value
 and Choose a new value. Cards carry known sources, Evidence and a pin.
@@ -322,10 +312,8 @@ by your settings. Other source values appear when available or unreadable.
 Writing to your library appears only for a recorded change. Notices do not
 repeat reasons or write safeguards; disclosures never choose values.
 
-For a returning question, “Why again?” separates the earlier answer and day,
-the recorded cause and the available next action. An open text explanation
-replaces the short reason; a cover keeps its picture and reason. It names an
-unavailable cause honestly and closes when the field or its evidence changes.
+On a returning field or cover, Why again? shows the earlier answer and day,
+what changed or that the cause is unknown, and what you can do now.
 
 At a wider [Book matching](../reference/configuration.md#book-matching) value,
 a field needing you may offer "same title and author" values.
