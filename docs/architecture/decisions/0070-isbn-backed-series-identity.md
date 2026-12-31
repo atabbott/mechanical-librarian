@@ -185,15 +185,15 @@ label is read for what the paragraph above refuses, and these refuse too:
   book's title twice ("Tide Cycle: The Salt Road (Tide Cycle Book 2)" beside a
   record titled "Tide Cycle").
 
-Proposed 2026-12-31 (#3075), for the same own-ISBN ebook record. It also proves
-the book when both have one main title, in every title the record states, and
-the authors agree, whatever text stands around the title on either side
-(`main_title_isbn_proof`). The main title is what is left without a series and
-number in front, text in brackets, text after the first colon, and an ISBN or
-source tag; a leading "The", "A" or "An" that only one side gives, capitals,
-accents and punctuation are not compared. The text around it, and each side's
-subtitle, decides only against the record.
-These refuse, on either side:
+Accepted 2026-12-31 by the owner (#3075), for the same own-ISBN ebook record.
+It also proves the book when both have one main title, in every title the
+record states, and the authors agree, whatever text stands around the title on
+either side (`main_title_isbn_proof`). The main title is what is left without a
+series and number in front, text in brackets, text after the first colon, and
+an ISBN or source tag; a leading "The", "A" or "An" that only one side gives,
+capitals, accents and punctuation are not compared. The text around it, and
+each side's subtitle, decides only against the record. These refuse, on either
+side:
 
 - a word for a part, season, preview, collection, count of works ("Two
   Thrillers"), short story, study guide, summary, companion, graphic or
