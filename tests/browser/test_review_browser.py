@@ -11857,6 +11857,9 @@ def test_keyboard_only_triage_journey(width):
         expect(page).not_to_have_url(re.compile(r"[?&]q="))
         expect(row).to_be_visible()
         page.keyboard.press("Tab")
+        if width <= 760:
+            expect(page.get_by_role("combobox", name="Filter works")).to_be_focused()
+            page.keyboard.press("Tab")
         expect(row).to_be_focused()
         if not opened:
             # A compact window lists the works first: J opens the first one.

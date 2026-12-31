@@ -2331,6 +2331,8 @@ dialog.first-review-guide::backdrop { background:rgb(23 32 30 / .42); }
   .cm-library-handoff.is-compact.is-off .cm-library-handoff-action > a { display:inline-flex; min-height:44px; padding:0; border:0; color:var(--accent-strong); align-items:center; background:none; }
   .cm-library-handoff.is-compact.is-off .cm-library-handoff-action > a:hover { background:var(--surface); }
   .variant-m-workspace .library-workspace:not(.covers-frame) .library-works { padding:.5rem 0; }
+  /* Phone Works has no internal scroller; its focus rings use the page margin. */
+  .library-works:has(> .library-search-filters) { overflow:visible; }
   .library-works .preparation-summary-box { margin-bottom:.65rem; }
   .preparation-summary-box > .state-completed_clean { min-height:44px; padding:.45rem .6rem; gap:.45rem; }
   .preparation-summary.state-completed_clean > span:last-child { display:flex; align-items:baseline; flex-wrap:wrap; gap:.15rem .45rem; }
