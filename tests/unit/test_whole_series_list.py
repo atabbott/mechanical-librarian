@@ -306,6 +306,10 @@ def _record(
             id="description-single-volume",
         ),
         pytest.param(
+            {"description": "This single volume book holds both of the novels."},
+            id="description-single-volume-book",
+        ),
+        pytest.param(
             {"description": "All three novels are gathered in this one volume."},
             id="description-this-one-volume",
         ),

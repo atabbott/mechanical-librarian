@@ -220,7 +220,7 @@ _SEVERAL_BOOKS_TITLE: Final = re.compile(
 # In a description the words count only beside the books they join, in one
 # sentence: "the first two books of the quartet in one volume".
 _ONE_VOLUME: Final = re.compile(
-    rf"{_ONE_VOLUME_WORDS}|\bsingle\s+volume\b(?!\s+(?:novel|novella|story|book)\b)"
+    rf"{_ONE_VOLUME_WORDS}|\bsingle\s+volume\b(?!\s+(?:novel|novella|story)\b)"
     r"|\b(?:one|single)-volume\s+(?:edition|collection)\b",
     re.IGNORECASE,
 )
