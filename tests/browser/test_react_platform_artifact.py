@@ -7380,6 +7380,9 @@ def test_mobile_works_keeps_search_status_and_books_in_reach(
             filter_box = filters.bounding_box()
             assert search_box and filter_box
             assert abs(search_box["y"] - filter_box["y"]) <= 1
+            # Below 16px a phone zooms into a control it gives focus.
+            for control in (search, filters):
+                expect(control).to_have_css("font-size", "16px")
             expect(
                 page.get_by_role("button", name=re.compile("^Attention"))
             ).to_be_visible()
