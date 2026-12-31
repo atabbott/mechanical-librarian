@@ -570,6 +570,34 @@ it('sets aside only the current question, restores the last skip and preserves o
   expect(http.recordDecision).not.toHaveBeenCalled()
 })
 
+it('does not call the questions passed with Next skipped when the last page is empty', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ cursor }) =>
+    cursor
+      ? { total: 3, items: [] }
+      : {
+          total: 3,
+          items: ['case-1', 'case-2', 'case-3'].map((id) => attentionItem({ id })),
+          nextCursor: 'later',
+        },
+  )
+  http.getCaseDetail = vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({ ...detail, id }))
+  const { router } = renderRoute(
+    '/library?attention=open&attentionDetail=open&preview=case-1&field=title',
+    http,
+  )
+  await user.click(await screen.findByRole('button', { name: 'Skip for now' }))
+  await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'))
+  // The work was already open, so no list gave way to it.
+  expect(document.querySelector('[data-step-to]')).toBeNull()
+  await user.click(await screen.findByRole('button', { name: 'Next question' }))
+  await waitFor(() => expect(router.state.location.search.preview).toBe('case-3'))
+  await user.click(await screen.findByRole('button', { name: 'Next question' }))
+  expect(await screen.findByText('Last question in this view.')).toBeVisible()
+  expect(screen.queryByText('Only skipped questions remain in this view.')).toBeNull()
+})
+
 it('keeps skips through failed reads and retires them only when a complete read removes that question', async () => {
   const user = userEvent.setup()
   const http = createHttp()

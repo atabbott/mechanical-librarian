@@ -1041,7 +1041,8 @@ export default function LibraryPage({
   ) {
     if (attention.isPlaceholderData) return
     attentionFocus.cancelOpeningReveal()
-    setStep('work')
+    // Moving between questions stays in the work; only the queue steps to it.
+    if (!queueDetailOpen) setStep('work')
     revealWorkspace.current = compactWidth()
     revealQueueChoice.current = true
     advanceFocus.current =
