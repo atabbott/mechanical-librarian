@@ -7700,7 +7700,7 @@ def _titles_number_two_volumes(left: str, right: str) -> bool:
     "The Glass Harbour (Harbour Saga, #2)" and "The Glass Harbour: Book 3"."""
 
     def labels(title: str) -> dict[tuple[str, str], None]:
-        read = {}
+        read: dict[tuple[str, str], None] = {}
         for label, rest in volume_labels(title):
             try:
                 read[title_article_key(rest), label] = None
