@@ -21,6 +21,7 @@ the reads are the cohort's, answered by the real read model
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 from contextlib import ExitStack
 from typing import Any, cast
@@ -277,8 +278,11 @@ def test_the_wide_view_lists_groups_opens_one_and_pages_a_forms_works(
         links.nth(at).click()
         page.wait_for_url(lambda url: "work=library_work_" in url)
         expect(page.locator(".library-works")).to_be_visible()
+        deadline = time.monotonic() + 30
+        while not searches and time.monotonic() < deadline:
+            page.wait_for_timeout(50)
+        assert searches, "Library did not read the search"
         assert _search(page.url) == row
-        assert searches
         answer = rich_payload(searches[0].request.url)
         answer["items"] = [_listed(row["work"][0], title)]
         for search_read in searches:
