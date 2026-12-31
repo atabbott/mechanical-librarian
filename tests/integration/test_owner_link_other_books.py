@@ -233,13 +233,15 @@ def test_labels_of_one_series_number_two_volumes(other: str, two_volumes: bool) 
     assert labels_number_two_volumes(other, "Harbour Saga, #2") is two_volumes
 
 
-def test_a_label_is_read_on_either_side_of_a_colon() -> None:
-    assert list(volume_labels(f"Harbour Saga 3: {LINKED_TITLE}")) == [
-        ("Harbour Saga 3", LINKED_TITLE)
-    ]
-    assert list(volume_labels(f"{LINKED_TITLE}: Harbour Saga 3")) == [
-        ("Harbour Saga 3", LINKED_TITLE)
-    ]
+@pytest.mark.parametrize(
+    "title",
+    [
+        pytest.param(f"Harbour Saga 3: {LINKED_TITLE}", id="label-first"),
+        pytest.param(f"{LINKED_TITLE}: Harbour Saga 3", id="label-last"),
+    ],
+)
+def test_a_label_is_read_on_either_side_of_a_colon(title: str) -> None:
+    assert list(volume_labels(title)) == [("Harbour Saga 3", LINKED_TITLE)]
 
 
 def test_a_files_names_without_a_role_do_not_decide_a_links_own(
