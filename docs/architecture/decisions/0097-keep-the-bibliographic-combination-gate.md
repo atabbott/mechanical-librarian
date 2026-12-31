@@ -364,7 +364,7 @@ here, and ADR-0092's body is unchanged.
 
 ## Amendment: proven records that give different series (#3014)
 
-- Status: proposed
+- Status: accepted (2026-12-30, by the owner)
 
 An empty series asks when two records proven to be this book give different
 series, whichever of them the title allows. It does not matter that one of the
