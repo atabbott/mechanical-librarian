@@ -57,6 +57,13 @@ _VOLUME: Final = re.compile(
     rf"|{_COUNT}(?!\w)|[ivxl]{{1,7}}(?!\w))"
     r"(?:(?: (?:of|von|van|de|di) |/| ?[-–&] ?)[0-9]{1,3}(?!\w))?"
 )
+# One anywhere in a label. Chinese, Japanese and Korean set it against a name.
+_LABELLED_VOLUME: Final = re.compile(
+    rf"(?<![^\W\u3000-\u9fff\uac00-\ud7af])(?:{_VOLUME.pattern})"
+)
+_LABEL_START: Final = re.compile(
+    r"\s*[:;,(\[\u2014\uff08\uff1a]\s*|\s[-\u2010-\u2013]\s"
+)
 # Closing words that only say a name is a series, in the languages of the volume
 # words and as `_loose` reads them.
 _SERIES_WORDS: Final = frozenset(
@@ -94,6 +101,7 @@ _SET_WORDS: Final = frozenset(
     "integrales komplett komplette krimi novela novelle roman sammelband".split()
 )
 _ARTICLES: Final = frozenset({"a", "an", "the"})
+_LABEL_WORDS: Final = _ARTICLES | {"of", "in", "from"}
 _SEASON_WORDS: Final = frozenset({"episode", "saison", "season", "staffel"})
 # The number inside one, and the forms of a first volume's.
 _NUMBER: Final = re.compile(
@@ -101,6 +109,18 @@ _NUMBER: Final = re.compile(
     r"|[一二三四五六七八九十百〇零两]+|上"
 )
 _FIRST: Final = frozenset({"1", "i", "one", "一", "上"})
+_NUMBER_WORDS: Final = {
+    word: index
+    for words in (
+        (
+            "one two three four five six seven eight nine ten eleven twelve"
+            " thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty"
+        ),
+        "first second third fourth fifth sixth seventh eighth ninth tenth",
+    )
+    for index, word in enumerate(words.split(), 1)
+}
+_ROMAN: Final = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
 
 
 def _comparable(title: str) -> str:
@@ -235,11 +255,77 @@ def series_name_in_own_title(title: str, name: str) -> bool:
     return False
 
 
-def label_numbers(label: str) -> tuple[str, ...]:
-    """Every number a series label holds: "Harbour Saga, #02" gives "2"."""
-    return tuple(
-        number.lstrip("0") or "0" for number in _NUMBER.findall(_comparable(label))
+def stated_number(text: str) -> float | None:
+    """The number a word states: digits, a number word or a roman numeral."""
+    word = text.casefold()
+    if word.isdecimal():
+        return float(word)
+    if word in _NUMBER_WORDS:
+        return float(_NUMBER_WORDS[word])
+    if not word or any(letter not in _ROMAN for letter in word):
+        return None
+    values = [_ROMAN[letter] for letter in word]
+    return float(
+        sum(
+            -value if index + 1 < len(values) and value < values[index + 1] else value
+            for index, value in enumerate(values)
+        )
     )
+
+
+def _value(number: str) -> str:
+    """A number by value: "2" for "02", "2.0", "ii" and "two"."""
+    if re.fullmatch(r"[0-9]+[.,][0-9]+", number):
+        return f"{float(number.replace(',', '.')):g}"
+    stated = stated_number(number)
+    return number if stated is None else f"{stated:g}"
+
+
+def label_numbers(label: str) -> frozenset[str]:
+    """Every number a series label holds, by value: "2" for "Harbour Saga, #02"
+    and for "Book Two of the Harbour Saga"."""
+    return frozenset(map(_value, _NUMBER.findall(_comparable(label))))
+
+
+def volume_labels(title: str) -> Iterator[tuple[str, str]]:
+    """Each label beside a title that holds a volume number, with the title
+    without it: "The Glass Harbour, Book 3" and "Harbour Saga 3: The Glass
+    Harbour"."""
+    for divider in _LABEL_START.finditer(title):
+        before, after = title[: divider.start()], title[divider.end() :]
+        if _volumes(after):
+            yield after, before
+        if ":" in divider[0] and _volumes(before):
+            yield before, after
+
+
+def labels_number_two_volumes(one: str, other: str) -> bool:
+    """Whether two labels give different volume numbers in one series.
+
+    "Harbour Saga, #2" and "Book 3" do. "Harbour Saga, #2" and "Tide Cycle,
+    #3" name two series, and one book can be in both.
+    """
+    volumes, others = _volumes(one), _volumes(other)
+    names, other_names = _series_words(one), _series_words(other)
+    return bool(volumes - others and others - volumes) and (
+        names <= other_names or other_names <= names
+    )
+
+
+def _volumes(label: str) -> frozenset[str]:
+    """The volume numbers a label holds: "2" for "Book 2 of 5"."""
+    return frozenset(
+        _value(number[0])
+        for volume in _LABELLED_VOLUME.finditer(_comparable(label))
+        if (number := _NUMBER.search(volume[0])) is not None
+    )
+
+
+def _series_words(label: str) -> frozenset[str]:
+    """The words of the series a label names, none for "Book 2"."""
+    return frozenset(
+        re.findall(r"[^\W\d_]+", _LABELLED_VOLUME.sub(" ", _comparable(label)))
+    ) - (_SERIES_WORDS | _LABEL_WORDS)
 
 
 def only_numbers_a_volume(label: str) -> bool:

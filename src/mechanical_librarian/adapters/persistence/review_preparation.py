@@ -467,6 +467,19 @@ _FINISHED_AT_ANOTHER_LEVEL_SQL = (
 )
 
 
+def forget_checked_levels(connection: sqlite3.Connection) -> None:
+    """Have each finished work with no case checked at any level again.
+
+    What a level could fill follows the policy, so a changed policy makes
+    `no_case_level` say nothing (#2927). The next save, scan or start checks
+    them. Runs in the caller's transaction.
+    """
+    connection.execute(
+        "UPDATE review_preparation_work SET no_case_level=NULL "
+        "WHERE no_case_level IS NOT NULL"
+    )
+
+
 def _propose_unfilled_again(
     connection: sqlite3.Connection,
     updated_at: int,

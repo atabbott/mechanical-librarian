@@ -6,6 +6,7 @@ to find. Its stored report holds a refused answer that the wide level admits.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
@@ -14,6 +15,10 @@ from typing import Any
 import pytest
 
 from mechanical_librarian.adapters.persistence import review_preparation
+from mechanical_librarian.domain.metadata_policy import (
+    MetadataPolicyProfile,
+    resolve_policy,
+)
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.proposal_set import ProposalSet
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
@@ -164,6 +169,46 @@ def test_a_field_automatic_may_not_write_leaves_the_book_finished(
         assert _state(library) == ("complete", "complete", "no_case", _WIDE)
         _settle(library, 41)
         assert len(library.evaluations) == evaluated
+
+
+def test_a_changed_policy_has_the_finished_book_checked_again(
+    finished: Prepared,
+) -> None:
+    """Checked at the wide level while descriptions asked, the book had nothing
+    Automatic could fill. Turned to Automatic, it has at the same level."""
+    with finished(also_automatic=()) as library:
+        _save(library, _WIDE, at=40)
+        assert _state(library) == ("complete", "complete", "no_case", _WIDE)
+
+        root = library.root
+        active, generation = root._connection.execute(
+            "SELECT active_policy_id,generation FROM metadata_policy_state"
+        ).fetchone()
+        (document,) = root._connection.execute(
+            "SELECT document FROM metadata_policy_drafts WHERE policy_id=?", (active,)
+        ).fetchone()
+        before = MetadataPolicyProfile.from_data(json.loads(document))
+        profile = MetadataPolicyProfile.create(
+            "Fill descriptions",
+            dict(before.options),
+            {**dict(before.destinations), "description_fill": "automatic"},
+        )
+        resolved = resolve_policy(profile, "ebooks")
+        root.create_metadata_policy_draft(profile.canonical_json)
+        root.activate_metadata_policy(
+            profile.policy_id,
+            active,
+            (("ebooks", resolved.resolved_id, resolved.canonical_json),),
+            50,
+            expected_active_generation=generation,
+        )
+        _settle(library, 51)
+        assert _work(library) == ("complete", "complete")
+
+        _save(library, _WIDE, at=60)
+        assert _work(library) == ("proposal", "queued")
+        _settle(library, 61)
+        assert _state(library)[:3] == ("complete", "complete", "case")
 
 
 def test_a_library_not_listed_waits_for_its_next_scan(finished: Prepared) -> None:

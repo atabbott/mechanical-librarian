@@ -16,6 +16,9 @@ These seams cross this aggregate's boundary, and each is resolved differently:
   transaction. Those writes travel with it until the aggregates that own those
   tables are extracted; the transaction is this method's own, so they stay
   atomic with the activation either way.
+- `forget_checked_levels` clears a mark in `review_preparation_work`, so review
+  preparation owns it and a changed policy calls it inside this transaction
+  (#2927).
 - `_carry_field_effect_consents` writes `field_effect_consents`, which the
   field-effect aggregate owns, so activation hands it each library's incoming
   resolved policy inside this transaction rather than writing consent SQL here
@@ -68,6 +71,9 @@ from mechanical_librarian.adapters.persistence.preparation_presentation import (
 )
 from mechanical_librarian.adapters.persistence.proposal_sets import (
     _validate_proposal_row,
+)
+from mechanical_librarian.adapters.persistence.review_preparation import (
+    forget_checked_levels,
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
     _CURRENT_REVIEW_FROM_SQL,
@@ -1047,6 +1053,8 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 raise PolicyContentionError(
                     "stale", "metadata policy activation is stale"
                 )
+            if policy_id != state[0]:
+                forget_checked_levels(self._connection)
             self._follow_transition_works(transition_id, activated_at)
             self._refresh_metadata_policy_transition(transition_id, activated_at)
             result = self.metadata_policy_transition()

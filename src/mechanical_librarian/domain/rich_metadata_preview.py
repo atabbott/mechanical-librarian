@@ -1104,6 +1104,7 @@ def _project_at(
             report,
             level,
             None if reason is not None else candidate,
+            retained_claims,
         )
         if agreed is not None:
             return agreed
@@ -1197,6 +1198,7 @@ def _agreed_series_fill(
     report: MetadataReport,
     level: LevelEvidence | None,
     chosen: ProposalAlternative | None,
+    retained_claims: dict[str, _RetainedClaim],
 ) -> RichFieldPreview | None:
     """The empty series the evidence agrees on, unless ``chosen`` starts with it
     already (ADR-0097, the agreed series amendment).
@@ -1241,6 +1243,16 @@ def _agreed_series_fill(
         offers,
         key=lambda value: (-len(value.correlations), value.alternative_id),
     )
+    # Two records proven to be this book that give different series ask,
+    # however many sources agree on one of them (#3014).
+    if _proven_series_disagrees(report, result, offer, retained_claims, level):
+        return _abstain(
+            field,
+            option,
+            target,
+            _data_value(target.value),
+            "series_conflicting_membership",
+        )
     return RichFieldPreview(
         field,
         option,

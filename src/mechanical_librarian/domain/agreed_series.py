@@ -21,6 +21,7 @@ from decimal import Decimal
 from math import isfinite
 from typing import Final, Literal
 
+from mechanical_librarian.domain.dropped_volume import stated_number
 from mechanical_librarian.domain.field_value_comparison import (
     without_format_characters,
 )
@@ -50,7 +51,6 @@ from mechanical_librarian.domain.proven_record import (
     names_collection,
     proven_record_refusal,
     record_contradicts_book,
-    stated_number,
 )
 
 _APOSTROPHES: Final = str.maketrans("", "", "'\u2018\u2019\u02bc`")

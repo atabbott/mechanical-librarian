@@ -792,7 +792,7 @@ _VARIANT = re.compile(
 )
 # Where a title says how its edition differs, beside a bracket (#3004): after a
 # colon or a spaced dash, or in closing words that only an edition uses.
-_LABEL_DIVIDER = re.compile(r":|—|\s[-–]\s")
+_LABEL_DIVIDER = re.compile(r":|—|\s[-\u2010-\u2013]\s")
 _CLOSING_EDITION_WORDS = re.compile(
     r"\b(?:abridged|adapted|translated)(?:\s+and(?:\s+\w+)?)?\s+"
     r"(?:by|for|from|into|with)\b.*"
@@ -800,7 +800,7 @@ _CLOSING_EDITION_WORDS = re.compile(
     r"|\b(?:contemporary|literal|modern|new|prose|revised|verse)\s+(?:english\s+)?"
     r"(?:abridge?ment|adaptation|translation)\W*\Z"
     r"|,\s*(?![^,]*(?:&|\b(?:and|or)\b))[^,]*\w\s+(?:abridge?ment|adaptation|translation)\W*\Z"
-    r"|\w[-–](?:adaptation|translation|variant)\W*\Z"
+    r"|\w[-\u2010-\u2013](?:adaptation|translation|variant)\W*\Z"
     r"|\b(?:abridge?ment|abridged|adapted|translated)\W*\Z",
     re.IGNORECASE | re.DOTALL,
 )

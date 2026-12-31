@@ -350,9 +350,10 @@ def test_the_agreed_series_fills_where_the_lists_differ(option: str) -> None:
     assert _cited(report, field) == {"catalogue", "other-0"}
 
 
-def test_the_agreed_series_replaces_another_choice_of_the_offered_lists() -> None:
-    """The title names the agreed series, so no title combination offers it, and
-    the one that is left holds another proven record's own series."""
+def test_an_agreed_series_asks_beside_another_proven_records_series() -> None:
+    """The title names the agreed series, so no title combination offers it,
+    and more sources give it. The other proven record still says otherwise
+    (#3014)."""
     report = _also_proven(
         _ebook(
             _candidate(
@@ -364,10 +365,13 @@ def test_the_agreed_series_replaces_another_choice_of_the_offered_lists() -> Non
         _candidate("second", title=_NAMED_TITLE),
     )
 
+    assert _agreed(report) is not None
     field = _series(report, "primary_narrative")
 
-    assert field.desired_value == ({"name": "Slough House", "sequence": "3"},)
-    assert _cited(report, field) == {"second", "other-0"}
+    assert (field.outcome, field.reason) == (
+        "abstain",
+        "series_conflicting_membership",
+    )
 
 
 @pytest.mark.parametrize(
