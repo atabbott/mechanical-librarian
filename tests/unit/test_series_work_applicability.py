@@ -790,20 +790,26 @@ _FILLS = pytest.mark.parametrize(
 _TWO = (("Reading Order", "2"), ("Wider World", "8"))
 
 
+@pytest.mark.parametrize("ask", [False, True], ids=["automatic", "ask-me"])
 @_FILLS
-def test_an_empty_ebook_gets_every_series_of_the_one_list(option: str) -> None:
+def test_an_empty_ebook_gets_every_series_of_the_one_list(
+    option: str, ask: bool
+) -> None:
     report = _isbn_series_report(series=(*_TWO, ("Unnumbered Tales", None)))
     whole = (
         {"name": "Reading Order", "sequence": "2"},
         {"name": "Wider World", "sequence": "8"},
         {"name": "Unnumbered Tales", "sequence": None},
     )
-    for field in (
-        _automatic_series_preview(report, option),
-        _preview_field(report, "series", option),
-    ):
-        assert (field.outcome, field.desired_value) == ("projected", whole)
-        assert not field.narrowed_for_target
+
+    field = (
+        _preview_field(report, "series", option)
+        if ask
+        else _automatic_series_preview(report, option)
+    )
+
+    assert (field.outcome, field.desired_value) == ("projected", whole)
+    assert not field.narrowed_for_target
 
 
 @_FILLS

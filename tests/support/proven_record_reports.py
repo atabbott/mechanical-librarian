@@ -229,9 +229,14 @@ def _with_series(
     kinds = {ClaimKind.SERIES, ClaimKind.SERIES_SEQUENCE}
     return replace(
         candidate,
-        claims=(
-            *(claim for claim in candidate.claims if claim.kind not in kinds),
-            *claims,
+        claims=tuple(
+            sorted(
+                (
+                    *(claim for claim in candidate.claims if claim.kind not in kinds),
+                    *claims,
+                ),
+                key=lambda claim: claim.raw_order,
+            )
         ),
     )
 

@@ -481,54 +481,52 @@ is read back and settled like any interrupted write.
 
 ## Series
 
-Automatic series fills empty fields only. One metadata source can tie the series
-to the work. A missing number stays missing. Malformed chosen evidence, or a
-failed lookup it depends on, makes Automatic abstain. Unrelated sources cannot
-veto. When exactly one source's list contains each other proposal as a
-compatible subset, it may be chosen unchanged, also in Ask me. Sources that list
-the same series and numbers in different orders give one list, in the order most
-give; a tie keeps one order on every read. A list that only reorders the current
-series changes nothing. Other lists are never merged. A leading `The` and a
-trailing `Series` or `Trilogy` are ignored in comparing names. Known positions
-must agree exactly or as unsigned decimals. Names are never fuzzy-matched,
-sources ranked or numbers guessed.
+Automatic fills an empty series only. One source can tie a series to the work. A
+missing number stays missing. Malformed chosen evidence, or a failed lookup it
+depends on, makes Automatic abstain. Unrelated sources cannot veto. When exactly
+one source's list contains each other proposal as a compatible subset, it may be
+chosen unchanged, also in Ask me. Sources that order the same series and numbers
+differently give one list, in the order most give. A list that only reorders the
+current series changes nothing. Other lists are never merged. A leading `The`
+and a trailing `Series` or `Trilogy` are ignored in comparing names. Known
+positions must agree exactly or as unsigned decimals. Names are never
+fuzzy-matched, sources ranked or numbers guessed.
 
 Under `primary_narrative`, `source_order` and `all_qualified`, an ebook with no
 series gets the whole chosen list, and an audiobook its first series
 ([ADR-0119](../architecture/decisions/0119-one-identity-for-each-series.md)).
 The choice is yours when:
 
-- another list, or another record proven to be this book, gives a series the
-  list lacks;
-- the title numbers one differently;
+- another list, or another record of this book, gives a series the list lacks;
+- the title or a source numbers one differently;
 - one holds an author's whole name, or is a word of it with "verse" or
-  "universe" in a list only one source gives;
+  "universe" from one source alone;
+- one lists a dramatised, adapted or split edition;
+- the book is several in one volume, or number 1 of a series with its own name;
 - Audiobookshelf would keep two as one.
 
 Audiobookshelf's own order and capitals are not your change.
 
 Otherwise, `primary_narrative` and `source_order` first fill an empty series
 with the one the evidence agrees on. Two independent sources give its name and
-whole number, and more sources than give any other series; or one does, and
-the book's title names the series beside its own title, as in "Title: Saga
-Book 3" but not "Children of Saga". Audible and Audnexus count as one. Another
-number for it in a source, the title or the subtitle, a source title naming a
-collection, a name ending in "verse" or "universe", and the refusals under
-[Empty fields](#empty-fields) stop this rule. An ebook offered it only with
-others gets that whole list
+whole number, and more sources than give any other series; or one does, and the
+book's title names the series beside its own, as in "Title: Saga Book 3".
+Audible and Audnexus count as one. Another number for it in a source, the title
+or the subtitle, a source title naming a collection, a name ending in "verse" or
+"universe", and the refusals under [Empty fields](#empty-fields) stop this rule.
+An ebook offered it only with others gets that whole list
 ([ADR-0097](../architecture/decisions/0097-keep-the-bibliographic-combination-gate.md)).
 
 A series source must describe this work. A record already admitted as this work
 or recording qualifies. Any other needs a successful lookup by the book's own
 ISBN and the same complete, ordered authors. The book's title must also equal
-the source's work title, equal its only edition title, or be that work title
-plus one parenthesised series name that the same record states
+the source's work title or only edition title, or add to the work title one
+parenthesised series name the same record states
 ([ADR-0070](../architecture/decisions/0070-isbn-backed-series-identity.md)).
 Every record that lookup returned must qualify, except for an empty field
 offered one series ([Empty fields](#empty-fields)).
 
-Audiobook Add keeps current memberships. Replace is a separate option and
-refuses conflicting numbers.
+Audiobook Add keeps current memberships; Replace refuses conflicting numbers.
 
 ## Publication date and publisher
 

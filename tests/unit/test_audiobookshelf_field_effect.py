@@ -263,6 +263,41 @@ def test_a_change_of_order_or_capitals_alone_never_landed_by_itself(
     assert case.target.read(plan).matches(plan, desired=True, check_version=True)
 
 
+@pytest.mark.parametrize(
+    ("held", "desired", "kept"),
+    (
+        pytest.param(_SENT[::-1], _SENT[:1], True, id="order"),
+        pytest.param(
+            [{"name": "example SAGA", "sequence": "3"}, *_SENT[1:]],
+            _SENT[:1],
+            True,
+            id="capitals",
+        ),
+        pytest.param(_SENT[1:], _SENT[:1], False, id="one-taken-out"),
+        pytest.param(
+            [{"name": "Example Saga", "sequence": "9"}, *_SENT[1:]],
+            _SENT[:1],
+            False,
+            id="another-number",
+        ),
+        pytest.param(_SENT[::-1], _SENT, False, id="nothing-to-change"),
+    ),
+)
+def test_the_next_write_finds_the_list_audiobookshelf_kept(
+    case: _Case,
+    held: list[dict[str, object]],
+    desired: list[dict[str, object]],
+    kept: bool,
+) -> None:
+    """The owner's correction replaces the list just written, in the order and
+    capitals it was kept in; a list anybody changed stops it."""
+    case.detail["media"]["metadata"]["series"] = held
+    plan = _plan("series", _SENT, desired)
+    before = case.target.read(plan)
+    assert before.matches(plan, desired=False, check_version=True) is kept
+    assert not before.matches(plan, desired=True, check_version=True)
+
+
 def test_as_many_series_as_a_fill_may_hold_write_and_read_back(case: _Case) -> None:
     desired = [
         {"name": f"Series {index}", "sequence": str(index)} for index in range(16)

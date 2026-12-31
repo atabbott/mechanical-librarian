@@ -28,6 +28,7 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectError,
     field_value_version,
     project_decision_value,
+    series_landed,
 )
 from mechanical_librarian.domain.field_value_comparison import (
     audiobookshelf_author_order,
@@ -760,7 +761,7 @@ def _validate_owner_command(
         raise HumanDecisionError("owner_value_invalid")
 
 
-def _target_field(case: ReviewCase, destination: str) -> dict[str, object] | None:
+def target_field(case: ReviewCase, destination: str) -> dict[str, object] | None:
     """The case's recorded target field for one destination, if it has one."""
     fields = case.target.get("fields")
     return next(
@@ -778,18 +779,18 @@ def case_question(
 ) -> DecisionQuestion | None:
     """The field's question on ``case`` in ``offer``, its current offer: what
     an answer recorded now is given against (ADR-0108)."""
-    return decision_question(offer, _target_field(case, destination), destination)
+    return decision_question(offer, target_field(case, destination), destination)
 
 
 def case_target_part(case: ReviewCase, destination: str) -> str:
     """The target half of the field's question on ``case``: its recorded
     target field, as the owner saw it there (ADR-0108)."""
-    return target_part(destination, _target_field(case, destination))
+    return target_part(destination, target_field(case, destination))
 
 
 def target_value(case: ReviewCase, destination: str) -> object:
     """The case's recorded target value for one destination; ``None`` if empty."""
-    field = _target_field(case, destination)
+    field = target_field(case, destination)
     if field is None or field.get("state") != "value":
         return None
     return field.get("value")
@@ -803,7 +804,7 @@ def description_unrestorable(case: ReviewCase) -> bool:
     (#1424). Store refusal, the case detail and the planned restore all ask
     this one question.
     """
-    field = _target_field(case, "description")
+    field = target_field(case, "description")
     return (
         field is not None
         and field.get("state") == "value"
@@ -818,7 +819,7 @@ def pinned_field_fingerprint(case: ReviewCase, destination: str) -> str | None:
     stays pinned however the library stores nothing; ``restorable`` and other
     metadata are left out (ADR-0085, Amendment 2).
     """
-    return field_fingerprint(destination, _target_field(case, destination))
+    return field_fingerprint(destination, target_field(case, destination))
 
 
 def field_fingerprint(
@@ -852,6 +853,24 @@ def chosen_value_fingerprint(destination: str, selected_value: object) -> str:
     return _sha256(
         _canonical({"destination": destination, "state": state, "value": value})
     )
+
+
+def kept_value_fingerprint(
+    destination: str, selected_value: object, field: Mapping[str, object] | None
+) -> str:
+    """`chosen_value_fingerprint`, or the digest of the target ``field`` where
+    it shows the chosen series in Audiobookshelf's own order and capitals:
+    a write never reads back as sent there, so the pin keeps what is (#3074)."""
+    if (
+        destination == "series"
+        and field is not None
+        and series_landed(
+            project_decision_value(destination, selected_value), field.get("value")
+        )
+        and (shown := field_fingerprint(destination, field)) is not None
+    ):
+        return shown
+    return chosen_value_fingerprint(destination, selected_value)
 
 
 def _require_authors_read_back(

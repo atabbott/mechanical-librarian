@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from mechanical_librarian.domain.genre_list import starter_genre_list
@@ -9,7 +11,10 @@ from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
     resolve_policy,
 )
-from mechanical_librarian.domain.metadata_report import MetadataReport
+from mechanical_librarian.domain.metadata_report import (
+    MetadataReport,
+    ProviderCandidate,
+)
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.rich_metadata_preview import (
     RichFieldPreview,
@@ -66,7 +71,11 @@ def _pairs(field: RichFieldPreview) -> tuple[_Pair, ...] | None:
 @pytest.mark.parametrize(
     "offered",
     [
-        pytest.param((_HOUSE, ("Real Tigers", "1")), id="named-after-the-book"),
+        pytest.param(
+            (_HOUSE, ("Real Tigers", "2")), id="a-later-number-in-its-own-name"
+        ),
+        pytest.param((_HOUSE, ("The Split Worlds", "7")), id="split-is-no-label"),
+        pytest.param((_HOUSE, ("Adaptation", "7")), id="adaptation-is-the-name"),
         pytest.param(
             (_HOUSE, ("Slough House (Chronological)", "5")), id="reading-order-list"
         ),
@@ -97,6 +106,22 @@ def test_every_series_of_the_list_is_written(offered: tuple[_Pair, ...]) -> None
         pytest.param("The Herronverse", "series_author_grouping", id="verse"),
         pytest.param("Herron's Universe", "series_author_grouping", id="universe"),
         pytest.param("SLOUGH HOUSE", "series_several_offered", id="one-name-twice"),
+        *(
+            pytest.param(name, "series_other_edition", id=name)
+            for name in (
+                "Slough House (Dramatized) [5 Parts]",
+                "Slough House Dramatisations",
+                "Slough House [GraphicAudio]",
+                "Slough House - Dramatised Adaptation",
+                "Slough House (Adapted)",
+                "Slough House, Full Cast",
+                "Slough House: Audio Drama",
+                "Slough House (Hörspiel)",
+                "Slough House (Alternate Split)",
+                "Slough House (Split-Volume Edition)",
+                "Slough House (UK split volumes)",
+            )
+        ),
     ],
 )
 def test_a_list_with_one_series_to_hold_is_asked_whole(
@@ -208,6 +233,116 @@ def test_an_audiobook_list_that_names_one_series_twice_still_asks(second: str) -
     )
 
     field = _series(report)
+
+    assert (field.outcome, field.reason) == (
+        "abstain",
+        "series_conflicting_membership",
+    )
+
+
+def test_one_dramatised_series_alone_asks_on_an_ebook_only() -> None:
+    name = "Slough House (Dramatized)"
+    field = _series(_listed((name, "3")))
+
+    assert (field.outcome, field.reason) == ("abstain", "series_other_edition")
+    audio = _audiobook(
+        product=_audio_product(seriesPrimary={"name": name, "position": "3"})
+    )
+    assert _pairs(_series(audio)) == ((name, "3"),)
+
+
+@pytest.mark.parametrize("option", _FILLS)
+@pytest.mark.parametrize("name", ["Real Tigers", "The Real Tigers Trilogy"])
+def test_number_one_of_a_series_named_as_the_book_asks(name: str, option: str) -> None:
+    """A volume of three parts is listed as its own first part."""
+    field = _series(_listed(_HOUSE, (name, "1")), option)
+
+    assert (field.outcome, field.reason) == ("abstain", "series_several_books")
+
+
+def test_a_series_named_as_the_book_alone_is_written() -> None:
+    assert _pairs(_series(_listed(("Real Tigers", "1")))) == (("Real Tigers", "1"),)
+
+
+_BOTH = (_HOUSE, ("Spook Street", "2"))
+
+
+def _record(
+    provider: str, said: dict[str, str], series: _Pair | None = _HOUSE
+) -> ProviderCandidate:
+    given: dict[str, Any] = {"series": series, **said}
+    return _candidate(provider, **given)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        pytest.param({"subtitle": "The First Half of Slough"}, id="half"),
+        pytest.param({"subtitle": "Books One and Two of the Slough Tales"}, id="books"),
+        pytest.param({"subtitle": "Two Novels in One Volume"}, id="one-volume"),
+        pytest.param({"subtitle": "A Slough House Omnibus"}, id="omnibus"),
+        pytest.param(
+            {
+                "description": "A caper. This brings together the first two books of "
+                "the tetralogy in one volume. Out now."
+            },
+            id="description-in-one-volume",
+        ),
+        pytest.param(
+            {"description": "Real Tigers is an omnibus of the first two books."},
+            id="description-omnibus",
+        ),
+    ],
+)
+@pytest.mark.parametrize("cited", [True, False], ids=["cited", "another-proven"])
+def test_a_volume_a_source_says_holds_several_books_asks(
+    said: dict[str, str], cited: bool
+) -> None:
+    record = _with_series(_record("catalogue", said if cited else {}), *_BOTH)
+    report = _ebook(record)
+    if not cited:
+        report = _also_proven(report, _record("second", said, series=None))
+
+    field = _series(report)
+
+    assert (field.outcome, field.reason) == ("abstain", "series_several_books")
+
+
+@pytest.mark.parametrize(
+    ("said", "offered"),
+    [
+        pytest.param({"subtitle": "Book Two of the Slough Trilogy"}, _BOTH, id="two"),
+        pytest.param(
+            {"description": "All three books are out. An omnibus follows."},
+            _BOTH,
+            id="two-sentences",
+        ),
+        pytest.param(
+            {"subtitle": "A Slough House Omnibus"},
+            (("Slough House", None), ("Spook Street", None)),
+            id="no-number",
+        ),
+    ],
+)
+def test_one_book_beside_its_series_words_is_written(
+    said: dict[str, str], offered: tuple[_Pair, ...]
+) -> None:
+    record = _with_series(_record("catalogue", said), *offered)
+
+    assert _pairs(_series(_ebook(record))) == offered
+
+
+@pytest.mark.parametrize("option", _FILLS)
+def test_two_records_that_swap_the_numbers_of_joined_names_ask(option: str) -> None:
+    """The names differ by "Trilogy" alone, so both lists are one offer."""
+    report = _also_proven(
+        _listed(_HOUSE, ("Slough House Trilogy", "1")),
+        _with_series(
+            _candidate("second"), ("Slough House", "1"), ("Slough House Trilogy", "3")
+        ),
+    )
+
+    field = _series(report, option)
 
     assert (field.outcome, field.reason) == (
         "abstain",

@@ -321,7 +321,7 @@ PINNED: dict[int, tuple[str, int]] = {
     # An ebook with no series gets every series of the one list, and a series
     # one source names after an author's universe asks (#3074;
     # deterministic-shadow-decision-policy-v50).
-    92: ("fd34ea335169b4ac620f1faed123f2937bd2209e05c5bc2eac82d69de177ef3c", 3074),
+    92: ("9c1bd10eb85a25b3cdc0e596c50f460a6020515aceaf331ef28e87958a9024c6", 3074),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

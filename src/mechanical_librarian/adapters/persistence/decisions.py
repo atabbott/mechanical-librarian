@@ -125,10 +125,11 @@ from mechanical_librarian.domain.human_decision import (
     HumanDecisionError,
     case_question,
     case_target_part,
-    chosen_value_fingerprint,
     description_unrestorable,
+    kept_value_fingerprint,
     offers_choice,
     pinned_field_fingerprint,
+    target_field,
     target_value,
 )
 from mechanical_librarian.domain.owner_link import OwnerLinkAction, OwnerLinkScope
@@ -1467,7 +1468,11 @@ class SQLiteDecisionRepository(ConnectionScoped):
                 raise HumanDecisionError("pin_change_waiting")
         shown = pinned_field_fingerprint(case, decision.destination)
         fingerprint = (
-            chosen_value_fingerprint(decision.destination, json.loads(selected))
+            kept_value_fingerprint(
+                decision.destination,
+                json.loads(selected),
+                target_field(case, decision.destination),
+            )
             if outcome in {"accept", "owner_entered"}
             else shown
         )

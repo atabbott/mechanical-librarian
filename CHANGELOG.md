@@ -23,8 +23,9 @@ brackets are GitHub issues.
 
 - **Derived regeneration required.** An ebook with no series now gets every
   series a source lists for it, with their numbers, where it used to ask. It
-  still asks when sources list different series or one is named after the
-  author. An audiobook still gets the first (#3074).
+  still asks when their lists conflict, when a series is named after the author
+  or lists a dramatised, adapted or split edition, or when the book may be
+  several in one volume. An audiobook still gets the first (#3074).
 - **Derived regeneration required.** A new install fills an audiobook's empty
   ASIN by itself once the recording is confirmed. Automatic leaves the ASIN to
   you when the file's narrators share no name with the record's, or when the

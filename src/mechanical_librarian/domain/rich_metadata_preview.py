@@ -18,6 +18,9 @@ from typing import Final, Literal, TypeGuard, cast
 
 from mechanical_librarian.domain.agreed_series import (
     agreed_series,
+    lists_numbered_apart,
+    names_other_edition,
+    numbers_book_within_itself,
     title_gives_another_number,
 )
 from mechanical_librarian.domain.audiobook_decision_qualification import (
@@ -122,6 +125,7 @@ from mechanical_librarian.domain.proven_record import (
     author_grouping,
     failed_lookup_kind,
     first_refusal,
+    holds_several_books,
     item_language_values,
     item_languages,
     language_classes,
@@ -1117,7 +1121,9 @@ def _project_at(
             and proposal.media_kind != "audiobook"
             and target.state in EMPTY_TARGET_STATES
         ):
-            reason = _whole_list_refusal(report, result, candidate, retained_claims)
+            reason = _whole_list_refusal(
+                report, result, candidate, retained_claims, level
+            )
         if reason is not None:
             return _abstain(field, option, target, current, reason)
     if field == "subtitle" and destination == "automatic":
@@ -1236,7 +1242,7 @@ def _agreed_series_fill(
                 _automatic_series_abstention(
                     report, result, offer, retained_claims, target, level
                 )
-                or _whole_list_refusal(report, result, offer, retained_claims)
+                or _whole_list_refusal(report, result, offer, retained_claims, level)
             ) is not None:
                 return _abstain(
                     field,
@@ -1268,14 +1274,15 @@ def _agreed_series_fill(
     )
     # Two records proven to be this book that give different series ask,
     # however many sources agree on one of them (#3014).
-    if _proven_series_disagrees(report, result, offer, retained_claims, level):
-        return _abstain(
-            field,
-            option,
-            target,
-            _data_value(target.value),
-            "series_conflicting_membership",
-        )
+    reason = (
+        "series_conflicting_membership"
+        if _proven_series_disagrees(report, result, offer, retained_claims, level)
+        else None
+        if proposal.media_kind == "audiobook"
+        else _whole_list_refusal(report, result, offer, retained_claims, level)
+    )
+    if reason is not None:
+        return _abstain(field, option, target, _data_value(target.value), reason)
     return RichFieldPreview(
         field,
         option,
@@ -2034,27 +2041,38 @@ def _whole_list_refusal(
     result: ProposalResult,
     candidate: ProposalAlternative,
     retained_claims: dict[str, _RetainedClaim],
+    level: LevelEvidence | None,
 ) -> str | None:
     """Why an ebook's offered list may not be written whole, or None (#3074).
 
-    One series alone is always whole. Several are written only where no other
-    offer holds a series they lack, none of them groups an author's books, the
-    title gives none another number, and Audiobookshelf keeps each apart by
-    its name.
+    No series of it may list a dramatised, adapted or split edition. One
+    series alone is otherwise whole. Several are written only where no other
+    offer holds a series they lack, no cited record or title gives one another
+    number, none groups an author's books, nothing says the book is a volume of
+    several, and Audiobookshelf keeps each apart by its name.
     """
     offered = cast("tuple[TargetSeries, ...]", candidate.value.value)
+    if any(names_other_edition(series.name) for series in offered):
+        return "series_other_edition"
     if len(offered) == 1:
         return None
+    records = _cited_records(candidate.evidence_references, retained_claims)
     if any(
         not series_bundle_dominates(candidate.value, other.value)
         for other in result.alternatives
         # A list naming a series and its trilogy is no dispute with itself.
         if other.alternative_id != candidate.alternative_id
-    ) or any(title_gives_another_number(report, series) for series in offered):
+    ) or (
+        any(title_gives_another_number(report, series) for series in offered)
+        or lists_numbered_apart(records, offered)
+    ):
         return "series_conflicting_membership"
-    records = _cited_records(candidate.evidence_references, retained_claims)
     if any(author_grouping(report, records, series.name) for series in offered):
         return "series_author_grouping"
+    if numbers_book_within_itself(report, records, offered) or holds_several_books(
+        report, records, offered, level
+    ):
+        return "series_several_books"
     names = {canonical_text(TargetDestination.SERIES, item.name) for item in offered}
     return None if len(names) == len(offered) else "series_several_offered"
 

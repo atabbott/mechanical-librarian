@@ -170,9 +170,20 @@ the spelling read back, and the write bound of 16.
   now also asks when such a series stands in a list that one source alone
   gives, and a word of the author's name is enough. A series that holds the
   author's whole name asks as before, however many sources give it (ADR-0070).
+- **Other editions.** Beside decision 11's patterns, a list asks when a series
+  name says it lists another edition of the books: "dramatised" or "Graphic
+  Audio" in it, or a label such as "(Adapted)", "(Full Cast)" or "(Alternate
+  Split)". The words are a fixed list. This holds for one series alone too.
+- **Several books in one volume.** A list of several that gives the book one
+  number asks when its title or subtitle, or that of a record proven to be it,
+  says "omnibus", "the first half of", "Books 1 and 2" or "in one volume", or
+  when a description joins several books that way in one sentence. It also asks
+  when the book is number 1 of a series with its own name, because a volume of
+  several parts is listed the same way. That costs some right lists.
 - **Reading it back.** Decision 12's match applies to every series write, on
   both media: any order, names ignoring case, exact numbers. A list that comes
-  back this way is not read as the owner's change. A write that would change
+  back this way is not read as the owner's change, stays pinned, and may be
+  replaced by the owner's next answer. A write that would change
   only order or capitals is not called written, because Audiobookshelf ignores
   it.
 - **Checking it.** For this rule only, a replay over a full library copy, with

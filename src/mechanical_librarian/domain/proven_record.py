@@ -184,6 +184,28 @@ _COLLECTION: Final = re.compile(
     r"|[0-9]{1,3}[\t\n\r\f\v ]*[-\u2013\u2014][\t\n\r\f\v ]*[0-9]{1,3}",
     re.IGNORECASE,
 )
+# The closed words a source says "one volume of several books" by (ADR-0119,
+# #3074). A trilogy's or a collection's name is no such word here: "Book Two
+# of the Tide Trilogy" is one book.
+_COUNT: Final = "two|three|four|five|six|seven|eight|nine|ten|[1-9][0-9]?"
+_SEVERAL_BOOKS_TITLE: Final = re.compile(
+    r"\bomnibus\b|\b(?:first|second|last|final)\s+half\s+of\b"
+    rf"|\bbooks\s+(?:one|{_COUNT})\s*(?:[-\u2013\u2014&,]|and\b|to\b)"
+    rf"\s*(?:{_COUNT})\b|\b(?:in|into)\s+(?:one|a\s+single)\s+volume\b",
+    re.IGNORECASE,
+)
+# In a description the words count only beside the books they join, in one
+# sentence: "the first two books of the quartet in one volume".
+_ONE_VOLUME: Final = re.compile(
+    r"\bomnibus\b|\b(?:in|into)\s+(?:one|a\s+single)\s+volume\b", re.IGNORECASE
+)
+_ITS_BOOKS: Final = re.compile(
+    rf"\b(?:both|all|{_COUNT})\s+(?:[\w'\u2019-]+\s+){{0,3}}"
+    r"(?:books|novels|novellas|volumes|parts)\b"
+    r"|\b(?:duology|trilogy|quartet|tetralogy)\b",
+    re.IGNORECASE,
+)
+_SENTENCE_END: Final = re.compile(r"[.!?]\s|\n")
 # One book's position: one unsigned number, never a range or a list.
 _ONE_POSITION: Final = re.compile(r"^[0-9]{1,4}(?:\.[0-9]{1,2})?$")
 
@@ -503,6 +525,44 @@ def _states_another_position(label: str, candidate: ProviderCandidate) -> bool:
 def names_collection(text: str) -> bool:
     """Whether a title or subtitle names several books."""
     return _COLLECTION.search(text) is not None
+
+
+def holds_several_books(
+    report: MetadataReport,
+    records: tuple[Record, ...],
+    offered: tuple[TargetSeries, ...],
+    level: LevelEvidence | None,
+) -> bool:
+    """Whether the evidence says this book is one volume of several, while the
+    offered series give it one book's number (ADR-0119, #3074).
+
+    The book, the cited records and every other record proven to be this book
+    are read, because the source that says so need not list the series.
+    """
+    if not any(
+        _ONE_POSITION.fullmatch((member.sequence or "").strip()) for member in offered
+    ):
+        return False
+    proven = (
+        (provider, candidate)
+        for provider in field_evidence_providers(report)
+        for candidate in (
+            provider.candidates if level is None else level.candidates(provider)
+        )
+        if record_proves_book(report, provider, candidate, level)
+    )
+    titles = [*book_titles(report)]
+    descriptions = [_target_text(report, TargetDestination.DESCRIPTION)]
+    for _, candidate in dict.fromkeys((*records, *proven)):
+        titles.extend(_record_texts(candidate, _TITLE_KINDS))
+        descriptions.extend(
+            _record_texts(candidate, frozenset({ClaimKind.DESCRIPTION}))
+        )
+    return any(_SEVERAL_BOOKS_TITLE.search(title) for title in titles) or any(
+        _ONE_VOLUME.search(sentence) and _ITS_BOOKS.search(sentence)
+        for text in descriptions
+        for sentence in _SENTENCE_END.split(text or "")
+    )
 
 
 def failed_lookup_kind(
@@ -1217,6 +1277,7 @@ __all__ = [
     "decorated_isbn_proof",
     "failed_lookup_kind",
     "first_refusal",
+    "holds_several_books",
     "item_languages",
     "names_collection",
     "own_identifier_lookup",

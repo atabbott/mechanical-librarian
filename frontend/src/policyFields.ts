@@ -325,7 +325,7 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
     effect:
       'Automatic fills an empty Series field only. An ebook gets every series a source lists, and an audiobook gets only the first',
     fallback:
-      'asks you when sources list different series or one is named after the author, and makes no change when no series is confirmed',
+      'asks you when sources disagree or a series may not fit this book, and makes no change when no series is confirmed',
   },
   'series:source_order': {
     admitted: 'provider-backed memberships for this work',
@@ -333,7 +333,7 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
     effect:
       'Automatic fills an empty Series field only. An ebook gets every series a source lists, and an audiobook gets only the first',
     fallback:
-      'asks you when sources list different series or one is named after the author, and makes no change when no series is confirmed',
+      'asks you when sources disagree or a series may not fit this book, and makes no change when no series is confirmed',
   },
   'series:all_qualified': {
     admitted: 'all provider-backed qualified memberships for this work',
@@ -341,7 +341,7 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
     effect:
       'shows every series. Automatic fills an empty Series field only. An ebook gets every series a source lists, and an audiobook gets only the first',
     fallback:
-      'asks you when sources list different series or one is named after the author, and makes no change when no series is confirmed',
+      'asks you when sources disagree or a series may not fit this book, and makes no change when no series is confirmed',
   },
   'series:add_qualified': {
     admitted: 'supported series and sequence associations for this work',
