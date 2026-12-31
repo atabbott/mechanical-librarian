@@ -10,7 +10,7 @@ import { useLibraryName } from '../libraryNames'
 import { fields, fieldDefaults } from '../policyFields'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { useReviewContext } from '../router'
-import { writesOffSentence } from '../writeConsent'
+import { writesEnabled, writesOffSentence } from '../writeConsent'
 import { PolicySafety } from './PolicySafety'
 
 export const PolicyAutomatic = ({
@@ -48,7 +48,31 @@ export const PolicyAutomatic = ({
           .map((item) => item.library),
         libraryName,
         current.paused,
-      )
+      ) +
+      current.capabilities
+        .filter((library) => library.destinations.some(writesEnabled))
+        .flatMap((library) => {
+          const waiting = library.destinations.filter(
+            (entry) =>
+              !entry.consented && (entry.state === 'allowed' || entry.state === 'not_ready'),
+          )
+          const held = library.destinations.filter(
+            (entry) => entry.state !== 'allowed' && entry.state !== 'not_ready',
+          )
+          return [
+            ...(waiting.length
+              ? [
+                  ` ${libraryName(library.library)}: ${waiting.map((entry) => destinationLabel(entry.destination)).join(', ')} ${waiting.length === 1 ? 'needs' : 'need'} write permission.`,
+                ]
+              : []),
+            ...(held.length
+              ? [
+                  ` ${libraryName(library.library)}: writes to ${held.map((entry) => destinationLabel(entry.destination)).join(', ')} are held.`,
+                ]
+              : []),
+          ]
+        })
+        .join('')
     : consent.isPending
       ? 'Loading write status…'
       : 'Write status is unavailable.'

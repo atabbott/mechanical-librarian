@@ -4984,3 +4984,57 @@ it('starts Policy at its heading and keeps chapter navigation explicit (#3057)',
   )
   await waitFor(() => expect(document.getElementById('policy-publication')).toHaveFocus())
 })
+
+it.each(['allowed', 'field_unavailable'] as const)(
+  'names partial field permission in summary and Automatic review: %s (#3057)',
+  async (state) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getPreviewPosture).mockResolvedValue({
+      schema_version: 'preview-posture-v1',
+      posture: 'preview',
+      authority: 'none',
+      can_leave_preview: false,
+    })
+    vi.mocked(http.getActivityConsent).mockResolvedValue(
+      consentOf(
+        activity({
+          paused: true,
+          configured_libraries: [
+            {
+              connection: 'abs',
+              library: 'books',
+              prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
+            },
+          ],
+          capabilities: [
+            {
+              connection: 'abs',
+              library: 'books',
+              state: 'partially_allowed',
+              destinations: [
+                { destination: 'title', state: 'allowed', consented: true, prepared: 1 },
+                { destination: 'cover', state, consented: false, prepared: 1 },
+              ],
+            },
+          ],
+        }),
+      ),
+    )
+    renderRoute('/policy', http)
+    const copy =
+      state === 'allowed'
+        ? 'Writes are paused for books. books: Cover needs write permission.'
+        : 'Writes are paused for books. books: writes to Cover are held.'
+    expect(await screen.findByText(copy)).toBeVisible()
+    const summary = screen.getByText('Preview mode is on').closest('summary')
+    if (!summary) throw new Error('Missing summary')
+    await user.click(summary)
+    await user.click(screen.getByRole('button', { name: 'Review return to Automatic' }))
+    expect(
+      within(screen.getByRole('region', { name: 'Review return to Automatic' })).getByText((text) =>
+        text.startsWith(copy),
+      ),
+    ).toBeVisible()
+  },
+)
