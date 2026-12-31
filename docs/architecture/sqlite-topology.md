@@ -421,10 +421,13 @@ authority and feeds no write.
   table that changes in place where triggers stamped it in the derived
   `change_numbers`. A lower mark or number, a reused key, a missing trigger or
   an unexplained count re-witnesses the table whole.
-- Each read re-verifies the next 256 witnessed rows in a rolling sweep,
-  finding an in-place edit that keeps mark and count; a clean step also
-  renders the next 16 events its witnesses or order rows name again, so an
-  event changed or removed in the file is found.
+- Each read stands for one slice of a rolling sweep. A slice re-verifies the
+  next 256 witnessed rows, finding an in-place edit that keeps mark and
+  count; a clean one also renders the next 16 events its witnesses or order
+  rows name again, so an event changed or removed in the file is found. An
+  unchanged read does not wait for its slice: the projector takes it
+  afterwards, rendering for about 0.1 seconds a step. A read takes its own
+  slice only when no projector is running (#3069).
 - One refresh projects at most 512 affected candidates and later bounded
   reads the rest; a state with any pending is never served, and a third
   attempt serves the canonical query.
