@@ -310,6 +310,10 @@ def _record(
             id="description-this-one-volume",
         ),
         pytest.param(
+            {"description": "A caper.\nBoth novels,\nin this single\nvolume."},
+            id="description-wrapped",
+        ),
+        pytest.param(
             {"description": "This one-volume edition collects all three novels."},
             id="description-one-volume-edition",
         ),
@@ -343,6 +347,21 @@ def test_a_volume_a_source_says_holds_several_books_asks(
             {"description": "A single-volume novel by the author of the Tide trilogy."},
             _BOTH,
             id="a-standalone",
+        ),
+        pytest.param(
+            {"description": "A single volume novel by the author of the Tide trilogy."},
+            _BOTH,
+            id="a-standalone-without-a-hyphen",
+        ),
+        pytest.param(
+            {"description": '"Like all three books."\nNow in one volume'},
+            _BOTH,
+            id="a-quotation-above",
+        ),
+        pytest.param(
+            {"description": "By the author of the Tide trilogy\n\nIn one volume"},
+            _BOTH,
+            id="two-paragraphs",
         ),
         pytest.param(
             {"description": "All three books are out. An omnibus follows."},

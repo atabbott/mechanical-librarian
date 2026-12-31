@@ -499,7 +499,10 @@ The choice is yours when:
 - another list, or another record of this book, gives a series the list lacks;
 - the title or a source numbers one differently;
 - one holds an author's whole name, or is a word of it with "verse" or
-  "universe" from one source alone;
+  "universe" from one source alone.
+
+For an ebook, it is also yours when:
+
 - one lists a dramatised, adapted or split edition;
 - the list has several, and the book is number 1 of a series with its own name
   or is several books in one volume;

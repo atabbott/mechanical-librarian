@@ -220,7 +220,7 @@ _SEVERAL_BOOKS_TITLE: Final = re.compile(
 # In a description the words count only beside the books they join, in one
 # sentence: "the first two books of the quartet in one volume".
 _ONE_VOLUME: Final = re.compile(
-    rf"{_ONE_VOLUME_WORDS}|\bsingle volume\b"
+    rf"{_ONE_VOLUME_WORDS}|\bsingle\s+volume\b(?!\s+(?:novel|novella|story|book)\b)"
     r"|\b(?:one|single)-volume\s+(?:edition|collection)\b",
     re.IGNORECASE,
 )
@@ -230,7 +230,8 @@ _ITS_BOOKS: Final = re.compile(
     r"|\b(?:duology|trilogy|quartet|tetralogy)\b",
     re.IGNORECASE,
 )
-_SENTENCE_END: Final = re.compile(r"[.!?]\s|\n")
+# A source may wrap a sentence over lines, so only an empty line ends one alone.
+_SENTENCE_END: Final = re.compile(r"[.!?][\"'\u2019\u201d)]*\s|\n\s*\n")
 # Where an ISBN claim is the file's own statement about itself, not text a page
 # of the book prints (#3075).
 _METADATA_BASES: Final = frozenset({"package_metadata", "kindle_header"})
