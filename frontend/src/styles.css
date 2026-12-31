@@ -2941,9 +2941,8 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .decision-question-row { display:flex; flex-wrap:wrap; align-items:center; gap:0 .75rem; }
 .decision-question-row h3 { flex:1 1 auto; }
 .asked-again-toggle { min-height:2.75rem; padding:0; border:0; background:transparent; font-size:.78rem; cursor:pointer; color:var(--soft); text-decoration:underline; text-underline-offset:.2em; }
-.decision-canvas dl.asked-again-explanation { display:block; flex-basis:100%; max-width:68ch; margin:0 0 .75rem; padding:.75rem; border-inline-start:2px solid var(--line); overflow-wrap:anywhere; }
-.decision-canvas dl.asked-again-explanation[hidden] { display:none; }
-.asked-again-explanation dt { font-weight:700; }
-.asked-again-explanation dd { margin:.25rem 0 .75rem; font-weight:400; }
-.asked-again-explanation dd:last-child { margin-bottom:0; }
+.decision-canvas .asked-again-explanation { display:block; flex-basis:100%; max-width:68ch; margin:0 0 .75rem; padding:.75rem; border-inline-start:2px solid var(--line); overflow-wrap:anywhere; }
+.decision-canvas .asked-again-explanation[hidden] { display:none; }
+.decision-canvas > header .asked-again-explanation p { margin:0 0 .5rem; font-weight:400; }
+.decision-canvas > header .asked-again-explanation p:last-child { margin-bottom:0; }
 .decision-canvas > header:has(.asked-again-toggle[aria-expanded="true"]) .asked-again-short-reason { display:none; }

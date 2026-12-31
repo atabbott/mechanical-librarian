@@ -280,7 +280,7 @@ def test_an_answer_asked_again_says_why_under_the_question_and_in_attention(
             )
             expect(reason).to_have_count(1)
             expect(reason).to_have_text(_ASKED_AGAIN)
-            disclosure = page.locator("dl.asked-again-explanation")
+            disclosure = page.locator(".asked-again-explanation")
             summary = page.get_by_role("button", name="Why again?", exact=True)
             expect(summary).to_have_text("Why again?")
             expect(summary).to_have_attribute("aria-expanded", "false")
@@ -295,16 +295,13 @@ def test_an_answer_asked_again_says_why_under_the_question_and_in_attention(
             assert summary.bounding_box() == button_position
             expect(summary).to_have_attribute("aria-expanded", "true")
             expect(reason.locator(".asked-again-short-reason")).to_be_hidden()
-            expect(disclosure.locator("dt")).to_have_text(
-                ["Earlier", "Now", "What now"]
-            )
-            expect(disclosure.locator("dd").nth(0)).to_have_text(
+            expect(disclosure.locator("p").nth(0)).to_have_text(
                 f"You chose “Birch Title” on {_EARLIER_DAY}."
             )
-            expect(disclosure.locator("dd").nth(1)).to_have_text(
+            expect(disclosure.locator("p").nth(1)).to_have_text(
                 "The choices offered for this field changed."
             )
-            expect(disclosure.locator("dd").nth(2)).to_have_text(
+            expect(disclosure.locator("p").nth(2)).to_have_text(
                 "Keep the current title or choose another one."
             )
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), width

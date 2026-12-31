@@ -119,14 +119,15 @@ function AskedAgainDisclosure({
       >
         Why again?
       </button>
-      <dl id={id} className="asked-again-explanation" hidden={!open}>
-        <dt>Earlier</dt>
-        <dd>{explanation.earlier}</dd>
-        <dt>Now</dt>
-        <dd>{explanation.now}</dd>
-        <dt>What now</dt>
-        <dd>{next}</dd>
-      </dl>
+      <div id={id} className="asked-again-explanation" hidden={!open}>
+        {open ? (
+          <>
+            <p>{explanation.earlier}</p>
+            <p>{explanation.now}</p>
+            <p>{next}</p>
+          </>
+        ) : null}
+      </div>
     </>
   )
 }
@@ -551,14 +552,14 @@ export function FieldDecisionCanvas({
       ) : null}
       <header>
         <div>
-          <div className="decision-question-row">
-            {/* Takes focus when a retry below it leaves nothing in its place. */}
-            <h3 className="decision-question" tabIndex={-1}>
-              {selectedActionable && selectedChoiceMode
-                ? decisionQuestion(selected.destination)
-                : destinationLabel(selected.destination)}
-            </h3>
-            {selectedActionable && returningExplanation ? (
+          {selectedActionable && returningExplanation ? (
+            <div className="decision-question-row">
+              {/* Takes focus when a retry below it leaves nothing in its place. */}
+              <h3 className="decision-question" tabIndex={-1}>
+                {selectedChoiceMode
+                  ? decisionQuestion(selected.destination)
+                  : destinationLabel(selected.destination)}
+              </h3>
               <AskedAgainDisclosure
                 key={JSON.stringify([
                   selectedReviewCaseId,
@@ -585,8 +586,14 @@ export function FieldDecisionCanvas({
                       )
                 }
               />
-            ) : null}
-          </div>
+            </div>
+          ) : (
+            <h3 className="decision-question" tabIndex={-1}>
+              {selectedActionable && selectedChoiceMode
+                ? decisionQuestion(selected.destination)
+                : destinationLabel(selected.destination)}
+            </h3>
+          )}
           {selectedActionable ? (
             // One line under the question: this field's own reason (#1519),
             // and why a field this case wrote has no way back (#1523, #1424).

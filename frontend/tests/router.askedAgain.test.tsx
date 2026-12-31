@@ -36,13 +36,13 @@ it('keeps Why again beside the selected question and closes it on navigation and
   expect(summary).toHaveAttribute('aria-expanded', 'false')
   await user.click(summary)
   expect(summary).toHaveAttribute('aria-expanded', 'true')
-  expect(screen.getByText('Earlier', { selector: 'dt' }).nextElementSibling).toHaveTextContent(
+  expect(document.querySelector('.asked-again-explanation p:nth-child(1)')).toHaveTextContent(
     'You chose “Earlier title” on',
   )
-  expect(screen.getByText('Now', { selector: 'dt' }).nextElementSibling).toHaveTextContent(
+  expect(document.querySelector('.asked-again-explanation p:nth-child(2)')).toHaveTextContent(
     'The record does not say why',
   )
-  expect(screen.getByText('What now', { selector: 'dt' }).nextElementSibling).toHaveTextContent(
+  expect(document.querySelector('.asked-again-explanation p:nth-child(3)')).toHaveTextContent(
     'Keep the current title or choose another one.',
   )
   expect(http.recordDecision).not.toHaveBeenCalled()
@@ -74,7 +74,8 @@ it('keeps Why again beside the selected question and closes it on navigation and
       'false',
     ),
   )
-  expect(screen.getByText('Now', { selector: 'dt' }).nextElementSibling).toHaveTextContent(
+  await user.click(screen.getByRole('button', { name: 'Why again?' }))
+  expect(document.querySelector('.asked-again-explanation p:nth-child(2)')).toHaveTextContent(
     'Book matching changed what this field offers.',
   )
   expect(http.recordDecision).not.toHaveBeenCalled()
@@ -102,10 +103,10 @@ it('does not promise a choice when a returning field offers none', async () => {
     })),
   })
   await userEvent.setup().click(await screen.findByText('Why again?', { selector: 'button' }))
-  expect(screen.getByText('Now', { selector: 'dt' }).nextElementSibling).toHaveTextContent(
+  expect(document.querySelector('.asked-again-explanation p:nth-child(2)')).toHaveTextContent(
     'Resume automatic handling did not finish.',
   )
-  expect(screen.getByText('What now', { selector: 'dt' }).nextElementSibling).toHaveTextContent(
+  expect(document.querySelector('.asked-again-explanation p:nth-child(3)')).toHaveTextContent(
     'There are no choices to record right now.',
   )
   expect(screen.queryByRole('radiogroup')).toBeNull()
@@ -132,7 +133,7 @@ it('does not offer a replacement just because accept remains in the action list'
     })),
   })
   await userEvent.setup().click(await screen.findByRole('button', { name: 'Why again?' }))
-  expect(screen.getByText('What now', { selector: 'dt' }).nextElementSibling).toHaveTextContent(
+  expect(document.querySelector('.asked-again-explanation p:nth-child(3)')).toHaveTextContent(
     'Keep the current title using the choice below.',
   )
 })
