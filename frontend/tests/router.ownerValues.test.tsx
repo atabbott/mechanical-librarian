@@ -3018,3 +3018,76 @@ it('retains a contextual draft when recording and the detail reload fail', async
   expect(screen.getByRole('textbox', { name: 'Your value for Publisher' })).toHaveValue('New House')
   expect(sent(http)).toHaveLength(1)
 })
+
+it.each([false, true])(
+  'records after a silent offer-check refusal without closing (changed binding: %s)',
+  async (changed) => {
+    let publisher = contextualPublisher
+    let attempts = 0
+    const http = owner(
+      () => [contextTitle, publisher],
+      async (caseId, command) => {
+        attempts += 1
+        if (attempts === 1) {
+          if (changed) publisher = { ...publisher, offerDigest: 'refreshed-offer' }
+          throw new ApiError(409, 'offer_changed')
+        }
+        const answer = {
+          ...decision('owner_entered', command.selectedValue ?? null),
+          destination: 'publisher',
+          application: 'apply' as const,
+          target_fingerprint: publisher.targetFingerprint,
+          proposal_id: publisher.proposalId,
+        }
+        publisher = {
+          ...publisher,
+          inventoryRole: 'primary',
+          classification: 'human_recorded',
+          classificationCause: 'human_decided',
+          humanDecision: answer,
+        }
+        return {
+          ...recordedAcknowledgement(
+            { ...detail, id: caseId },
+            {
+              ...answer,
+              schema_version: 'human-decision-ack-v2',
+              invalidation_sequences: [],
+            },
+          ),
+          confirmation: {
+            status: 'confirmed',
+            case: { ...detail, fields: [contextTitle, publisher] },
+          },
+        }
+      },
+    )
+    await open(http)
+    await userEvent.click(screen.getByText('No change: Publisher'))
+    await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+    const dialog = screen.getByRole('dialog')
+    const input = within(dialog).getByRole('textbox')
+    await userEvent.clear(input)
+    await userEvent.type(input, 'New House')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Record this value' }))
+    await waitFor(() => expect(sent(http)).toHaveLength(1))
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Close' })).toBeEnabled())
+    expect(within(dialog).getByRole('alert')).toBeEmptyDOMElement()
+    expect(input).toHaveValue('New House')
+    if (changed) {
+      expect(within(dialog).getByRole('button', { name: 'Record this value' })).toBeDisabled()
+      await userEvent.click(
+        within(dialog).getByRole('button', { name: 'I reviewed the current value' }),
+      )
+      expect(sent(http)).toHaveLength(1)
+    }
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Record this value' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(sent(http)).toHaveLength(2)
+    expect(sent(http)[1]?.idempotencyKey).not.toBe(sent(http)[0]?.idempotencyKey)
+    expect(sent(http)[1]?.selectedValue).toEqual({ kind: 'text', value: 'New House' })
+    expect(sent(http)[1]?.offerDigest).toBe(
+      changed ? 'refreshed-offer' : contextualPublisher.offerDigest,
+    )
+  },
+)

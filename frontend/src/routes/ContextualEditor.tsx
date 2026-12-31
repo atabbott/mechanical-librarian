@@ -82,8 +82,10 @@ export function ContextualEditor({
   const busy = blocked || recording
   const retryPending = progress?.phase === 'failed'
   useEffect(() => {
-    if (failed && progress === null && !blocked) sent.current = false
-  }, [failed, progress, blocked])
+    // A released attempt may be silent (for example, an offer check). The
+    // controller's progress, not its alert wording, owns the submission lock.
+    if (progress === null && !blocked) sent.current = false
+  }, [progress, blocked])
   useEffect(() => {
     if (!sent.current || progress?.phase !== 'confirmed') return
     sent.current = false

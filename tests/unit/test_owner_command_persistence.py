@@ -2907,7 +2907,8 @@ def test_contextual_entry_clear_and_stale_guard(
     try:
         field = _field(store, destination)
         case_id = store.case.review_case_id
-        command = dict(
+        RecordHumanDecision(store.repository, clock=store.clock).run(
+            case_id,
             proposal_id=str(field["proposal_id"]),
             target_fingerprint=str(field["target_fingerprint"]),
             destination=destination,
@@ -2916,7 +2917,6 @@ def test_contextual_entry_clear_and_stale_guard(
             selected_value={"kind": "empty", "value": None},
             idempotency_key="clear-contextual-field",
         )
-        RecordHumanDecision(store.repository, clock=store.clock).run(case_id, **command)
         assert _field(store, destination)["human_decision"]["selected_value"] == {
             "kind": "empty",
             "value": None,
@@ -2926,7 +2926,14 @@ def test_contextual_entry_clear_and_stale_guard(
         before = _rows(store)
         with pytest.raises(ReviewWebError) as error:
             RecordHumanDecision(store.repository, clock=store.clock).run(
-                case_id, **(command | {"idempotency_key": "stale-contextual-field"})
+                case_id,
+                proposal_id=str(field["proposal_id"]),
+                target_fingerprint=str(field["target_fingerprint"]),
+                destination=destination,
+                actor="owner",
+                outcome="owner_entered",
+                selected_value={"kind": "empty", "value": None},
+                idempotency_key="stale-contextual-field",
             )
         assert error.value.code == "stale"
         assert _rows(store) == before
