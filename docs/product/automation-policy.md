@@ -287,14 +287,15 @@ record giving the value proves it is about this book and none describes another
 work. The proof is the work match or, for a record from a lookup by the book's
 own ISBN, the series rule of
 [ADR-0070](../architecture/decisions/0070-isbn-backed-series-identity.md). Such
-a record also proves an ebook when only the writing differs: up to four labels
-on the book's title ("A Novel", a series the record does not contradict), or an
-author's initials, accents, word order or middle name (#2900, #2998). A record
-that agrees but proves nothing neither helps nor blocks, and one the book's own
-ISBN or ASIN lookup returned never counts as another work (for empty genres,
-one that names another work competes only if it proves the book). "Culture Book
-8" agrees with a record naming that series and position. A failed lookup the
-value depends on leaves the field to you, and so does:
+a record also proves an ebook with the same main title and authors, however
+names are written and whatever subtitle, series or kind of book either gives,
+unless it names a volume, part, collection, guide or adaptation (#2900, #2998,
+#3075). Another series in the title leaves Series to you. A record that agrees
+but proves nothing neither helps nor blocks, and one the book's own ISBN or
+ASIN lookup returned never counts as another work (for empty genres, one naming
+another work competes only if it proves the book). "Culture Book 8" agrees with
+a record of that series and position. A failed lookup the value depends on
+leaves the field to you, and so does:
 
 - one book's place in a series for a title naming several books ("Books 1-3")
 - a book or record named as a prologue, excerpt, sample or part, except a
@@ -307,8 +308,8 @@ value depends on leaves the field to you, and so does:
   stated language outranks the store
 - a single series holding an author's name
 
-Fixed words in titles, subtitles, edition statements and contributor roles mark
-a part, translation or collection, and one they do not name is not refused.
+Only fixed words in titles, subtitles, edition statements and contributor roles
+mark a part, translation or collection.
 "Translation" and similar words in a title count only as an edition label, not
 in a name such as "Lost in Adaptation".
 
@@ -676,9 +677,8 @@ audiobook
 Audiobook ASIN and ISBN operations need a confirmed link to the recording and
 valid canonical values. ASIN fills only under `preserve_exact`. Automatic
 leaves it to you when file and record narrators share no name, or the record's
-title says Booktrack Edition. An audiobook
-ISBN is not publisher-verified. Identifiers Evidence lists as not voting never
-confirm a value.
+title says Booktrack. An audiobook ISBN is not publisher-verified. Identifiers
+Evidence lists as not voting never confirm a value.
 
 An empty ebook ISBN does not ask when sources offer two or more editions'
 ISBNs and the file does not single one out. An audiobook ASIN that a source
