@@ -877,6 +877,7 @@ html[data-masthead='static'] .cm-policy-sidebar { position:relative; top:auto; m
 .settings-tray .cm-finish-summary { grid-template-columns:minmax(0,1fr) auto; align-items:center; column-gap:.75rem; }
 .settings-tray .cm-finish-summary > span,.settings-tray .cm-finish-summary > p { grid-column:1; }
 .settings-tray .cm-finish-summary > span { white-space:normal; }
+.settings-tray .cm-finish-summary > .settings-source-notes { grid-column:1 / -1; }
 .settings-review-toggle { grid-column:2; grid-row:1 / span 2; min-height:44px; padding:.45rem .7rem; border-color:var(--line-strong); color:var(--accent-strong); background:var(--surface); white-space:nowrap; }
 .settings-tray-status { margin:0; color:var(--soft); font-size:.75rem; line-height:1.4; outline:none; }
 .settings-tray-status.is-problem { color:var(--danger); font-weight:650; }

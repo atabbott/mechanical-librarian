@@ -9487,11 +9487,18 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                     source_libraries.get_by_role("checkbox", checked=True)
                 ).to_have_count(128)
                 saving_scans = page.get_by_text(
-                    "Saving scans each newly covered library once. A large library "
-                    "takes hours or days.",
+                    "Saving scans 128 newly covered libraries once. Large libraries "
+                    "take hours or days.",
                     exact=True,
                 )
                 expect(saving_scans).to_be_visible()
+                page.get_by_role("button", name="Review changes").click()
+                expect(
+                    page.get_by_role(
+                        "list", name="Newly covered libraries"
+                    ).get_by_role("listitem")
+                ).to_have_count(128)
+                page.get_by_role("button", name="Hide changes").click()
                 segment("Use Inventaire", "Off").click()
                 expect(segment("Use Inventaire", "Off")).to_have_attribute(
                     "aria-pressed", "true"

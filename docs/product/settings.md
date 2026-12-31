@@ -39,8 +39,9 @@ characters shows none of them. Turning a source off keeps its key and
 removes its covers and library assignments. Adding or enabling a source
 turns on covers and selects every library it serves. Change those selections
 under the source or under Libraries. Saving scans each library that gained a
-source once, or waits for preparation to resume if paused. The save tray lists
-those libraries once across all added sources, from either editor. Removing an
+source once, or waits for preparation to resume if paused. The save tray counts
+those libraries once across all added sources, from either editor, and Review
+changes names each one. Removing an
 assignment does not add a scan to that summary. Known cover-review use appears
 there without estimating a total.
 

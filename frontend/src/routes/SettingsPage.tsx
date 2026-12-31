@@ -1322,6 +1322,7 @@ const SettingsEditor = ({
                   {statusCopy}
                 </p>
               ) : null}
+              <SourceGainSummary draft={draft} saved={base} expanded={reviewing} />
               {changed ? (
                 <button
                   type="button"
@@ -1355,7 +1356,6 @@ const SettingsEditor = ({
             </>
           }
         >
-          <SourceGainSummary draft={draft} saved={base} />
           {reviewing && changed ? (
             <ul id="settings-change-review" className="settings-change-review">
               {changes.map((item) => (

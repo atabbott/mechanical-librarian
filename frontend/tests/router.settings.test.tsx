@@ -5170,12 +5170,10 @@ describe('the libraries a metadata source is used for (#1495)', () => {
     },
     provider_capabilities: [inventaire, google, audible, openLibrary],
   })
-  const scanLine =
-    'Saving scans each newly covered library once. A large library takes hours or days.'
+  const scanLine = 'Saving scans 1 newly covered library once. Large libraries take hours or days.'
   const pausedLine =
-    'Each newly covered library is scanned once when you resume preparation. A large library takes hours or days.'
-  const costLine =
-    'Each ebook that gains a cover uses one question to the cover reviewer. The total is unknown.'
+    'Resuming preparation scans 1 newly covered library once. Large libraries take hours or days.'
+  const costLine = 'Each ebook gaining a cover uses one reviewer question. Total unknown.'
   const coverReviewer = labsAt(3, {
     keys_configured: { anthropic: true, openai: false, openrouter: false },
     mappings: {
@@ -5345,7 +5343,10 @@ describe('the libraries a metadata source is used for (#1495)', () => {
     })
     await user.click(await screen.findByRole('button', { name: 'Add Inventaire' }))
     expect(sourceLibraries('Inventaire')).toEqual({ [ebooksTitle]: true })
-    expect(screen.queryByText(/newly ticked library/u)).toBeNull()
+    expect(
+      screen.getByText(/Preparation status is unavailable; scan timing is unknown/u),
+    ).toBeVisible()
+    expect(screen.queryByText(scanLine)).toBeNull()
   })
 
   it('summarizes libraries once across sources and both editors, with conditional reviewer use', async () => {
@@ -5359,6 +5360,8 @@ describe('the libraries a metadata source is used for (#1495)', () => {
     await user.click(screen.getByRole('button', { name: 'Add Google Books' }))
     expect(await screen.findByText(costLine)).toBeVisible()
     expect(screen.getAllByText(scanLine)).toHaveLength(1)
+    expect(screen.queryByRole('list', { name: 'Newly covered libraries' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Review changes' }))
     const summary = screen.getByLabelText('Source assignment changes')
     expect(within(summary).getByText(ebooksTitle)).toBeVisible()
     await user.click(segment('Inventaire cover evidence', 'Off'))

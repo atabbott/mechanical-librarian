@@ -10,7 +10,15 @@ type Library = Document['libraries'][number]
 
 // A library gained through several sources is scanned once. Both editors use
 // this summary of the same draft, rather than repeating consequences per source.
-export const SourceGainSummary = ({ draft, saved }: { draft: Document; saved: Document }) => {
+export const SourceGainSummary = ({
+  draft,
+  saved,
+  expanded,
+}: {
+  draft: Document
+  saved: Document
+  expanded: boolean
+}) => {
   const gained = draft.libraries.filter((library) =>
     library.provider_connections.some(
       (name) =>
@@ -19,17 +27,21 @@ export const SourceGainSummary = ({ draft, saved }: { draft: Document; saved: Do
           ?.provider_connections.includes(name),
     ),
   )
-  return gained.length ? <GainedNotes draft={draft} saved={saved} gained={gained} /> : null
+  return gained.length ? (
+    <GainedNotes draft={draft} saved={saved} gained={gained} expanded={expanded} />
+  ) : null
 }
 
 const GainedNotes = ({
   draft,
   saved,
   gained,
+  expanded,
 }: {
   draft: Document
   saved: Document
   gained: readonly Library[]
+  expanded: boolean
 }) => {
   const { http } = useReviewContext()
   const paused = usePreparation().data?.paused
@@ -52,32 +64,26 @@ const GainedNotes = ({
     )
   return (
     <div role="group" className="settings-source-notes" aria-label="Source assignment changes">
-      {gained.length <= 3 ? (
-        <p>{gained.map((library) => library.display_name ?? library.name).join(', ')}</p>
-      ) : (
-        <details>
-          <summary>{gained.length} newly covered libraries</summary>
-          <ul>
-            {gained.map((library) => (
-              <li key={library.name}>{library.display_name ?? library.name}</li>
-            ))}
-          </ul>
-        </details>
-      )}
       {paused === undefined ? (
-        <p>Preparation status is unavailable. Scan timing will be known when it answers.</p>
+        <p>
+          {gained.length} newly covered {gained.length === 1 ? 'library' : 'libraries'}. Preparation
+          status is unavailable; scan timing is unknown.
+        </p>
       ) : (
         <p>
-          {paused
-            ? 'Each newly covered library is scanned once when you resume preparation. A large library takes hours or days.'
-            : 'Saving scans each newly covered library once. A large library takes hours or days.'}
+          {paused ? 'Resuming preparation scans' : 'Saving scans'} {gained.length} newly covered{' '}
+          {gained.length === 1 ? 'library' : 'libraries'} once. Large libraries take hours or days.
         </p>
       )}
       {asksReviewer ? (
-        <p>
-          Each ebook that gains a cover uses one question to the cover reviewer. The total is
-          unknown.
-        </p>
+        <p>Each ebook gaining a cover uses one reviewer question. Total unknown.</p>
+      ) : null}
+      {expanded ? (
+        <ul aria-label="Newly covered libraries">
+          {gained.map((library) => (
+            <li key={library.name}>{library.display_name ?? library.name}</li>
+          ))}
+        </ul>
       ) : null}
     </div>
   )
