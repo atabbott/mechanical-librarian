@@ -9580,15 +9580,17 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
 
                 # #967: the audiobook sources that state a cover asset of
                 # their own carry an owner-visible switch; the two that restate
-                # Audible's carry none, and the heading names the provider
-                # while the instance name stays beside it. #2014, #1495: a
+                # Audible's carry none. Sole-account headings name only the
+                # provider. #2014, #1495: a
                 # cover source starts on with its cover evidence on, and the
                 # owner can still turn it off.
                 page.get_by_role("button", name="Add Audible").click()
                 page.get_by_role("button", name="Add Audnexus").click()
-                expect(page.get_by_role("heading", name="Audible")).to_be_visible()
                 expect(
-                    page.get_by_role("heading", name="Audnexus audnexus")
+                    page.get_by_role("heading", name="Audible", exact=True)
+                ).to_be_visible()
+                expect(
+                    page.get_by_role("heading", name="Audnexus", exact=True)
                 ).to_be_visible()
                 expect(
                     page.get_by_role("group", name="Audnexus cover evidence")
@@ -9883,7 +9885,9 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 assert page.locator(".settings-sheet input").count() == 0
                 assert page.get_by_role("button", name="Save settings").count() == 0
                 choose_section("Metadata sources")
-                expect(page.get_by_role("heading", name="Audible")).to_be_visible()
+                expect(
+                    page.get_by_role("heading", name="Audible", exact=True)
+                ).to_be_visible()
                 # Each cover source shows its saved value read-only.
                 for heading in (
                     "Audible",
@@ -9891,7 +9895,9 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 ):
                     expect(
                         page.locator(".settings-record")
-                        .filter(has=page.get_by_role("heading", name=heading))
+                        .filter(
+                            has=page.get_by_role("heading", name=heading, exact=True)
+                        )
                         .locator(".settings-field-row")
                         .filter(has_text="Cover evidence")
                     ).to_contain_text("On")
