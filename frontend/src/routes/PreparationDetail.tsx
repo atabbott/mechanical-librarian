@@ -1,5 +1,6 @@
 // The Library's preparation run: its row above the works and its detail in the
 // workspace. Moved out of the Library route under the route-size rule (#1571).
+import { useReducedMotion } from '../motion'
 import { Link } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 
@@ -117,18 +118,14 @@ const preparationPassage = [
 // width, so the bar stays a native <progress> with no style attribute, which
 // the page's `style-src 'self'` policy would refuse in markup.
 const GLIDE_MS = 300
-const reducedMotion = () =>
-  document.documentElement.dataset.reducedMotion === 'always-reduced' ||
-  (typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-
 const GlidingProgress = ({ label, value, max }: { label: string; value: number; max: number }) => {
+  const reduced = useReducedMotion()
   const [shown, setShown] = useState(value)
   const shownValue = useRef(value)
   useEffect(() => {
     const from = shownValue.current
     if (from === value) return
-    if (reducedMotion()) {
+    if (reduced) {
       shownValue.current = value
       setShown(value)
       return
@@ -145,9 +142,9 @@ const GlidingProgress = ({ label, value, max }: { label: string; value: number; 
     })
     // A count arriving mid-glide starts from where the bar is.
     return () => cancelAnimationFrame(frame)
-  }, [value])
+  }, [value, reduced])
   // The label always states the real count, wherever the bar is.
-  return <progress aria-label={label} max={max} value={shown} />
+  return <progress aria-label={label} max={max} value={reduced ? value : shown} />
 }
 
 export const PreparationSummary = ({

@@ -553,9 +553,21 @@ export default function LibraryPage({
     selectedDestination: selected?.destination,
     selectedNeedsAttention: selected?.needsAttention === true,
   })
+  // Names the last confirmed answer on this work until another replaces it or
+  // the owner leaves the work.
+  const [receipt, setReceipt] = useState<{
+    caseId: string
+    key: string
+    field: ReviewField['destination']
+  } | null>(null)
+  if (receipt && receipt.caseId !== selectedReviewCaseId) setReceipt(null)
   const controller = useReviewDecisionController({
     onAnswered: queueNavigation.answered,
-    onConfirmed: queueNavigation.confirmed,
+    onConfirmed: (caseId, command) => {
+      queueNavigation.confirmed(caseId, command)
+      const field = detail.data?.fields.find((item) => item.destination === command.destination)
+      if (field) setReceipt({ caseId, key: command.idempotencyKey, field: field.destination })
+    },
     reviewCaseId: selectedReviewCaseId,
     linkNotice,
     linkPending: linkPending !== null,
@@ -1052,6 +1064,12 @@ export default function LibraryPage({
       return { work: selectedReviewCaseId, keys: next }
     })
 
+  // Which way the last step between a list and its work went, so compact widths
+  // can show it. Arriving at either is not a step.
+  const workShown = search.attention === 'open' ? search.attentionDetail === 'open' : hasSelection
+  const [step, setStep] = useState<{ workShown: boolean; to?: 'work' | 'list' }>({ workShown })
+  if (step.workShown !== workShown) setStep({ workShown, to: workShown ? 'work' : 'list' })
+
   const selectedMode = fieldDecisionMode(selected)
   const writesActive = detail.data?.writesConsented === true
 
@@ -1104,6 +1122,7 @@ export default function LibraryPage({
         onOpen={(id, field, cursor) => void selectFromQueue(id, field, cursor)}
       />
       <div
+        data-step-to={step.to}
         className={`library-workspace${hasSelection ? ' has-selection' : ''}${search.attention === 'open' ? ' attention-open' : ''}${queueDetailOpen ? ' attention-detail' : ''}`}
       >
         {hasSelection && (search.attention !== 'open' || queueDetailOpen) ? (
@@ -1318,6 +1337,7 @@ export default function LibraryPage({
                 <QuestionNavigation navigation={queueNavigation} recording={controller.recording} />
               ) : null}
               <FieldFilmstrip
+                receipt={receipt?.caseId === selectedReviewCaseId ? receipt : null}
                 title={displayedIdentity.title}
                 fields={renderedRailFields}
                 omittedCount={omittedFields.length}

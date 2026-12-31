@@ -1,6 +1,7 @@
 // The selected work's field rail: one tab per field saying where it stands, and
 // the control that shows the empty fields left out of it. Moved out of the
 // Library route under the route-size rule (#1903).
+import { reducedMotion, useReducedMotion } from '../motion'
 import { useEffect, useRef } from 'react'
 import { useWorkDrafts } from '../sessionDraft'
 import type { RefObject } from 'react'
@@ -37,9 +38,6 @@ const fieldStatus = (field: ReviewField, pending: string | null) =>
   pending !== null && !ownerAnswered(field) ? (['pending', pending] as const) : decidedStatus(field)
 
 const centreFieldRail = (rail: HTMLElement, button: HTMLButtonElement) => {
-  const reducedMotion =
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
   // This is a horizontal rail adjustment, not a request to reposition the
   // document. `scrollIntoView` can pull the selected work back to the top
   // when the owner records a middle field.
@@ -53,10 +51,11 @@ const centreFieldRail = (rail: HTMLElement, button: HTMLButtonElement) => {
       (rail.clientWidth - buttonBounds.width) / 2,
   )
   if (typeof rail.scrollTo === 'function')
-    rail.scrollTo({ left, behavior: reducedMotion ? 'auto' : 'smooth' })
+    rail.scrollTo({ left, behavior: reducedMotion() ? 'auto' : 'smooth' })
 }
 
 export function FieldFilmstrip({
+  receipt = null,
   title,
   fields,
   omittedCount,
@@ -69,6 +68,7 @@ export function FieldFilmstrip({
   onSelectField,
   onShowMore,
 }: {
+  receipt?: { key: string; field: ReviewField['destination'] } | null
   /** The selected work's title. */
   title: string
   /** The fields the rail shows, in its order. */
@@ -86,6 +86,7 @@ export function FieldFilmstrip({
   onSelectField: (destination: string) => void
   onShowMore: () => void
 }) {
+  const reduced = useReducedMotion()
   const drafts = useWorkDrafts(reviewCaseId)
   const otherDrafts = fields.filter(
     ({ destination }) => destination !== selectedDestination && drafts.includes(destination),
@@ -114,7 +115,7 @@ export function FieldFilmstrip({
         : Math.max(0, bounds.bottom - window.innerHeight)
     if (reveal) window.scrollBy({ top: reveal })
     // A case that replaces this one in place can have other tabs (#2219).
-  }, [advanceFocusRef, selectedDestination, reviewCaseId])
+  }, [advanceFocusRef, selectedDestination, reviewCaseId, reduced])
   return (
     <section className="field-map" aria-label={`Fields in ${title}`}>
       <nav
@@ -174,6 +175,11 @@ export function FieldFilmstrip({
           </button>
         ) : null}
       </nav>
+      <p className="field-receipt" role="status">
+        {receipt ? (
+          <span key={receipt.key}>{destinationLabel(receipt.field)} recorded.</span>
+        ) : null}
+      </p>
       {otherDrafts.length > 0 ? (
         <div className="field-drafts">
           {otherDrafts.map(({ destination }) => (

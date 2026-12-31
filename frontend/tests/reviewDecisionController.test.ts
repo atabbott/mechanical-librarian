@@ -262,7 +262,12 @@ describe('a pin after a value command', () => {
     context.value = { http, queryClient }
     // The page has read each case it shows before a command can leave it.
     for (const id of ['case-1', 'case-2']) await queryClient.query(detailQuery(http, id))
-    const moves = { onAdvance: vi.fn(), onComplete: vi.fn(), onStale: vi.fn() }
+    const moves = {
+      onAdvance: vi.fn(),
+      onComplete: vi.fn(),
+      onStale: vi.fn(),
+      onConfirmed: vi.fn(),
+    }
     const hook = renderHook(
       ({ id }: { id: string }) =>
         useReviewDecisionController({
@@ -287,6 +292,70 @@ describe('a pin after a value command', () => {
       hook.result.current.submit(command(outcome, key))
       if (outcome === 'accept' || outcome === 'keep_current') hook.result.current.pinAfter(key)
     })
+  it('publishes one receipt only after a successful current confirmation', async () => {
+    const { http, record } = store(ordinary)
+    const { hook, moves } = await mount(http)
+    let answer: (() => void) | undefined
+    const original = record.getMockImplementation()
+    record.mockImplementation(async (...args) => {
+      await new Promise<void>((resolve) => {
+        answer = resolve
+      })
+      if (!original) throw new Error('missing fixture implementation')
+      return original(...args)
+    })
+    act(() => {
+      expect(hook.result.current.submit(command('accept', 'receipt-key'))).toBe(true)
+      expect(hook.result.current.submit(command('accept', 'duplicate-key'))).toBe(false)
+    })
+    await waitFor(() => expect(answer).toBeDefined())
+    expect(moves.onConfirmed).not.toHaveBeenCalled()
+    await act(async () => {
+      answer?.()
+    })
+    await waitFor(() =>
+      expect(moves.onConfirmed).toHaveBeenCalledExactlyOnceWith(
+        'case-1',
+        command('accept', 'receipt-key'),
+      ),
+    )
+    expect(record).toHaveBeenCalledOnce()
+  })
+
+  it.each(['unavailable', 'stale', 'refused', 'ambiguous'] as const)(
+    'does not publish a receipt for %s confirmation',
+    async (failure) => {
+      const { http, state } = store(ordinary, async () => {
+        if (failure === 'refused') return new ApiError(422, 'unsupported')
+        if (failure === 'ambiguous') return new AmbiguousMutationError()
+        return undefined
+      })
+      const { hook, moves } = await mount(http)
+      state.unavailable = failure === 'unavailable'
+      state.current = failure !== 'stale'
+      act(() => {
+        hook.result.current.submit(command('accept', 'receipt-failure'))
+      })
+      await waitFor(() => expect(hook.result.current.recording).toBe(false))
+      expect(moves.onConfirmed).not.toHaveBeenCalled()
+    },
+  )
+
+  it('publishes a receipt under its own case once the owner has moved on', async () => {
+    const { http } = store(ordinary)
+    const { hook, moves } = await mount(http)
+    act(() => {
+      hook.result.current.submit(command('accept', 'receipt-departed'))
+    })
+    hook.rerender({ id: 'case-2' })
+    await waitFor(() =>
+      expect(moves.onConfirmed).toHaveBeenCalledExactlyOnceWith(
+        'case-1',
+        command('accept', 'receipt-departed'),
+      ),
+    )
+  })
+
   const sent = (record: ReturnType<typeof store>['record']) =>
     record.mock.calls.map(([, value]) => value)
 

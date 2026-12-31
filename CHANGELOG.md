@@ -40,6 +40,10 @@ brackets are GitHub issues.
   later. Restore skips, including the last question, or review the last answer
   and return to your place without undoing it (#3071).
 
+- Added brief transitions for confirmed answers, local detail, save feedback,
+  overlays and compact Library steps. Either reduced-motion setting keeps the
+  feedback without the movement (#1517).
+
 - **Derived regeneration required.** When two sources that are both this book
   give different series, Automatic now asks. It could write one of them when
   the title held the other's name, as "Tide Cycle and the Glass Harbour" holds

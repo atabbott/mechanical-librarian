@@ -109,10 +109,11 @@ none saved, on its first frame.
 
 Sign-in has Show password and says whether the password was wrong or the device
 must wait five minutes after too many attempts. The app has no password reset
-([Forgotten owner password](../operations/deployment.md#forgotten-owner-password)).
-Signing in returns to the page you opened, or to Library, and opening the
-address while signed in goes straight to Library. Attention has no page of its
-own: an old `/attention` address opens Library with Attention open.
+([Forgotten owner
+password](../operations/deployment.md#forgotten-owner-password)). Signing in
+returns to the page you opened, or to Library, and opening the address while
+signed in goes straight to Library. An old `/attention` address opens Library
+with Attention open.
 
 The masthead holds still while the live-update and preparation status change. It
 stays at the top unless taller than a sixth of the window, so it never covers
@@ -127,12 +128,11 @@ do. Its status and code are under Technical detail.
 
 An older response never replaces a newer selection. While a newer read is
 pending, the last content stays, marked busy with its controls inert. The page
-announces the new route only when the read settles. Your actions take priority
-over background refreshes. While preparation publishes works, an active tab
-refreshes Library and Attention at most once every 1.5 seconds. After 10
-seconds without input, a tab refreshes only the preparation panel. It reads
-Library again on your next input or when the tab returns to the foreground. An
-unknown review path shows a recovery state, not an error.
+announces the new route only when the read settles. While preparation publishes
+works, an active tab refreshes Library and Attention at most once every 1.5
+seconds. After 10 seconds without input, a tab refreshes only the preparation
+panel until your next input or its return to the foreground. An unknown review
+path shows a recovery state, not an error.
 
 ## Preparation and source status
 
@@ -142,20 +142,20 @@ progress", which reads "still to prepare" once preparation has stopped. Ready
 to browse and in progress always show. The others hide at zero; an unknown
 count reads `…`. Counts describe the run's books as they stand. Each stage bar
 counts books that first reached it in this run. A book that could not finish
-stops at its last stage. Bars glide to each new count. The status line's wipe
-plays only when the run's state changes. Recent completions record each book's
-first finish in one row: the title, linked into Library, then "Prepared" or
-"Couldn't finish". A rate in works a minute appears only while running.
+stops at its last stage. Bars glide to each new count. Recent completions
+record each book's first finish in one row: the title, linked into Library,
+then "Prepared" or "Couldn't finish". A rate in works a minute appears only
+while running.
 
 The masthead's background-work icon fills while libraries are prepared and
 marks what needs you. Its popover shows each library's scan state and works
-checked, or why it stopped and its next automatic scan, marks a library
-outside the run, and offers Scan now and Pause. Pause stops new scans. Waiting source lookups keep their schedule. The popover fits the window
-below the masthead and scrolls inside itself. `Escape` closes it
-and returns focus to its trigger. The popover disables a pending command
-instead of removing it, so focus stays put and a second press sends nothing.
-When no answer confirms a command's result, the popover shows the refreshed
-state, says no answer came back and offers no retry.
+checked, or why it stopped and its next automatic scan, marks a library outside
+the run, and offers Scan now and Pause. Pause stops new scans. Waiting source
+lookups keep their schedule. `Escape` closes it and returns focus to its
+trigger. The popover disables a pending command instead of removing it, so
+focus stays put and a second press sends nothing. When no answer confirms a
+command's result, the popover shows the refreshed state, says no answer came
+back and offers no retry.
 
 These controls retry different things:
 
@@ -266,16 +266,15 @@ Scope survives selection, Evidence, History and Back. All works restores the
 full list; progress links open matching queues.
 
 Counts distinguish questions and works, saying “loaded” until exhausted.
-Filters read bounded batches, including empty pages. Load more attention
-continues, focusing the first new row; further pages may introduce reasons.
-Empty scopes offer Clear filters without claiming global completion.
+Load more attention reads further pages, which may introduce reasons, and
+focuses the first new row. Empty scopes offer Clear filters.
 
 Previous question and Next question only navigate. Skip for now sets one
 question aside, unanswered, until you put it back, restore skipped questions or
 leave Attention. The review counts confirmed answers and skips in this view.
-Answers advance within scope only after exact confirmation; failures stay put.
-Review last answer reopens the recorded choice, and Return to review goes back.
-The final answer stays inspectable. The full ribbon and editor remain available.
+Confirmed answers advance within scope; failures stay put. Review last answer
+reopens the recorded choice, and Return to review goes back. After a confirmed
+answer the recorded field stays named above the next question.
 
 ## Deciding a field
 
@@ -704,12 +703,10 @@ of what is typed.
 ## Responsive and accessible behaviour
 
 - Above 1024 pixels Attention stays beside the work in the work-list position.
-  At compact widths, queue and work are separate steps. Back to Attention keeps
-  the filters and undecided questions. Tab follows the page without a drawer
-  trap; Escape in the queue returns to All works, or first clears a typed
-  search. The review keys move between questions while Attention is open and
-  between fields in the full work.
-  Choosing a work brings its return control just below the masthead.
+  At compact widths, queue and work are separate steps. Escape in the queue
+  returns to All works, or first clears a typed search. The review keys move
+  between questions while Attention is open and between fields in the full
+  work. Choosing a work brings its return control just below the masthead.
 - No page scrolls sideways at 1440, 884, 390 or 320 pixels in either theme. At
   200% text, Library, Policy, Activity and Settings keep every control
   reachable inside its container at every width, and Activity rows fold into

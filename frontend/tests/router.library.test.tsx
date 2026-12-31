@@ -11869,6 +11869,7 @@ describe('Library route', () => {
       await user.click(within(rail).getByRole('button', { name: 'All works' }))
       await railGone()
       await waitFor(() => expect(toggle).toHaveFocus())
+      vi.mocked(Element.prototype.scrollIntoView).mockClear()
 
       await user.click(toggle)
       rail = await screen.findByRole('complementary', { name: 'Attention queue' })
@@ -18567,7 +18568,7 @@ describe('library provider throttling notice (#1282)', () => {
     expect(within(region).getByRole('status')).toHaveFocus()
     await user.keyboard('{Escape}')
     expect(screen.getByRole('button', { name: 'Preparation idle' })).toHaveFocus()
-    expect(within(region).getByRole('status')).toHaveTextContent(
+    expect(within(region).getByRole('status', { hidden: true })).toHaveTextContent(
       'Every waiting lookup is retrying now.',
     )
   })

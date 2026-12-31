@@ -504,7 +504,7 @@ html[data-masthead='static'] .cm-policy-sidebar { position:relative; top:auto; m
 .cm-finish-tray > ol > li small { font-size:.75rem; line-height:1; white-space:nowrap; }
 .cm-finish-actions { display:flex; justify-content:flex-end; gap:.5rem; }
 .cm-finish-actions button { white-space:nowrap; }
-.cm-policy-validation, .cm-policy-result { grid-column:1 / -1; animation:cm-policy-result-reveal 260ms cubic-bezier(.16,1,.3,1) both; }
+.cm-policy-validation, .cm-policy-result { grid-column:1 / -1; animation:cm-policy-result-reveal 180ms cubic-bezier(.16,1,.3,1) both; }
 .cm-policy-validation { display:grid; grid-template-columns:minmax(190px,.7fr) minmax(0,1.3fr); gap:.85rem; padding-top:.7rem; border-top:1px solid var(--line); }
 .cm-policy-validation > header, .cm-policy-result aside > header { display:flex; align-items:center; gap:.65rem; }
 .cm-policy-validation > header > div, .cm-policy-result aside > header > div { display:grid; gap:.1rem; }
@@ -512,9 +512,7 @@ html[data-masthead='static'] .cm-policy-sidebar { position:relative; top:auto; m
 .cm-policy-validation-spinner { width:22px; height:22px; border:2px solid var(--line-strong); border-top-color:var(--accent-strong); border-radius:50%; animation:cm-policy-validation-spin .7s linear infinite; }
 .cm-policy-validation ul { display:grid; grid-template-columns:repeat(3,1fr); gap:.4rem; margin:0; padding:0; list-style:none; }
 .cm-policy-validation li { display:grid; grid-template-columns:8px minmax(0,1fr); align-items:start; gap:.4rem; padding:.48rem; background:var(--page); }
-.cm-policy-validation li > span { width:7px; height:7px; margin-top:.25rem; border-radius:50%; background:var(--notice); animation:cm-policy-validation-pulse .9s ease-in-out infinite alternate; }
-.cm-policy-validation li:nth-child(2) > span { animation-delay:150ms; }
-.cm-policy-validation li:nth-child(3) > span { animation-delay:300ms; }
+.cm-policy-validation li > span { width:7px; height:7px; margin-top:.25rem; border-radius:50%; background:var(--notice); }
 .cm-policy-validation li div { display:grid; gap:.08rem; }
 .cm-policy-validation li strong { font-size:.75rem; }
 .cm-policy-result { display:grid; grid-column:2; grid-template-columns:minmax(0,1fr); overflow:hidden; border-top:1px solid var(--line); background:var(--surface); }
@@ -540,7 +538,6 @@ html[data-masthead='static'] .cm-policy-sidebar { position:relative; top:auto; m
 .cm-policy-activation strong { font:700 .9rem/1.25 Georgia,serif; }
 .cm-policy-activation span { color:var(--soft); font-size:.75rem; }
 @keyframes cm-policy-validation-spin { to { transform:rotate(360deg); } }
-@keyframes cm-policy-validation-pulse { from { opacity:.35; transform:scale(.75); } to { opacity:1; transform:scale(1); } }
 @keyframes cm-policy-result-reveal { from { opacity:.35; clip-path:inset(0 0 100% 0); transform:translateY(-6px); } to { opacity:1; clip-path:inset(0); transform:translateY(0); } }
 .policy-workflow-actions { display:flex; grid-column:1 / -1; flex-wrap:wrap; justify-content:flex-end; gap:.4rem; }
 .policy-workflow-actions button { font-size:.78rem; font-weight:700; }
@@ -898,7 +895,7 @@ html { scroll-padding-bottom:calc(var(--finish-tray-height,0px) + 1rem); }
 html:has(.settings-saved) { scroll-padding-bottom:calc(var(--finish-tray-height,0px) + var(--settings-saved-height,0px) + 2rem); }
 main:has(.settings-saved) { padding-bottom:calc(clamp(1rem,3vw,2.6rem) + var(--settings-saved-height,0px) + 1rem); }
 /* Reduced motion applies every change at once: no property transitions, so a change such as enlarged text is final as soon as it is set. */
-html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; animation-duration:.001ms!important; animation-iteration-count:1!important; transition-property:none!important; transition-duration:.001ms!important; }
+html[data-reduced-motion='always-reduced'] *,html[data-reduced-motion='always-reduced'] *::before,html[data-reduced-motion='always-reduced'] *::after { animation:none!important; transition:none!important; scroll-behavior:auto!important; }
 @media (max-width:1024px) {
   /* The index takes at most 30% beside the sheet, so enlarged text leaves the sheet room for its headings. */
   .settings-editor { grid-template-columns:minmax(12rem,min(13rem,30%)) minmax(0,1fr); }
@@ -927,7 +924,7 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
   .settings-field-row { grid-template-columns:minmax(0,1fr); }
   .settings-field-row,.settings-sheet > header,.settings-record > h3,.settings-record-meta,.settings-immediate,.settings-reviewer-unavailable { padding-inline:.85rem; }
 }
-@media (prefers-reduced-motion:reduce) { *,*::before,*::after { scroll-behavior:auto!important; animation-duration:.01ms!important; transition-property:none!important; transition-duration:.01ms!important; }.cm-policy-validation-spinner,.cm-policy-validation li > span,.cm-policy-validation,.cm-policy-result,.cm-dropdown-menu { animation:none!important; }.cm-dropdown-trigger svg { transition:none!important; } }
+@media (prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important; transition:none!important; scroll-behavior:auto!important; } }
 /* Variant M workspace: regular widths keep work, decision and attention in one operating surface. */
 .variant-m-workspace .library-header { container-type:inline-size; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:1rem; max-width:1480px; margin-inline:auto; }
 .library-header .cm-library-handoff { flex:1 1 32rem; grid-template-columns:minmax(0,1fr) auto; margin:0; }
@@ -1268,7 +1265,7 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
 .library-cover-excluded summary { min-height: 44px; padding: 11px 0; color: var(--accent-strong); cursor: pointer; }
 .library-cover-excluded p { margin: 0 0 8px; }
 .library-no-action { justify-self: end; min-height: 40px; border: 0; color: var(--accent-strong); background: transparent; font-weight:650; }
-.review-complete { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px 18px; padding-top: 25px; animation: library-complete-arrive 340ms cubic-bezier(.16,1,.3,1); }
+.review-complete { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px 18px; padding-top: 25px; animation: library-complete-arrive 220ms cubic-bezier(.16,1,.3,1); }
 .review-complete-mark { display: grid; width: 48px; height: 48px; place-items: center; border-radius: 50%; color: var(--surface); background: var(--accent-strong); font-size: 1.3rem; font-weight: 900; }
 .review-complete h3, .review-complete p { margin: 2px 0; }.review-complete > div > p { color: var(--accent-strong); font-size: .75rem; font-weight:700; letter-spacing: .07em; text-transform: uppercase; }.review-complete > div > span, .review-complete > p { color: var(--soft); }
 .review-complete ol { grid-column: 1 / -1; display: grid; margin: 0; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; list-style: none; container: review-outcomes / inline-size; }
@@ -1573,7 +1570,7 @@ html[data-reduced-motion='always-reduced'] :is(.route-state, .settings-state, .d
 .preparation-detail > header p { max-width:65ch; margin:.35rem 0 0; color:var(--soft); }
 .preparation-detail > header > strong { color:var(--accent-strong); font:700 1.15rem/1.2 Georgia,'Times New Roman',serif; white-space:nowrap; }
 .preparation-run-state { margin:0; padding:.75rem .9rem; border-left:1px solid var(--accent); border-radius:.45rem; background:var(--accent-soft); font-weight:700; }
-.preparation-run-state.reported-change { animation:preparation-confirmed .34s cubic-bezier(.16,1,.3,1); }
+.preparation-run-state.reported-change { animation:preparation-confirmed .2s cubic-bezier(.16,1,.3,1); }
 .preparation-run-state.state-blocked,.preparation-run-state.state-completed_with_failures { border-color:var(--danger); background:color-mix(in srgb,var(--danger) 9%,var(--surface)); color:var(--danger); }
 .preparation-provenance { margin:-.75rem 0 0; color:var(--soft); font-size:.75rem; }
 .preparation-detail > section { display:grid; min-width:0; gap:.7rem; padding-top:1rem; border-top:1px solid var(--line); container-type:inline-size; }
@@ -3016,3 +3013,23 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .decision-canvas > header .asked-again-explanation p { margin:0 0 .5rem; font-weight:400; }
 .decision-canvas > header .asked-again-explanation p:last-child { margin-bottom:0; }
 .decision-canvas > header:has(.asked-again-toggle[aria-expanded="true"]) .asked-again-short-reason { display:none; }
+/* Purposeful motion follows mounted content and authoritative state, never polling. */
+@keyframes local-detail-in { from { opacity:0; transform:translateY(-5px); } to { opacity:1; transform:none; } }
+@keyframes finish-tray-in { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:none; } }
+@keyframes overlay-in { from { opacity:0; transform:translateY(-6px) scale(.98); } to { opacity:1; transform:none; } }
+@keyframes overlay-out { to { opacity:0; transform:translateY(-4px) scale(.99); } }
+@keyframes detail-in { from { opacity:.6; transform:translateX(12px); } to { opacity:1; transform:none; } }
+@keyframes list-in { from { opacity:.6; transform:translateX(-10px); } to { opacity:1; transform:none; } }
+.choice-evidence,.owner-entry,.automatic-resolution-details[open] > .automatic-resolution-list { animation:local-detail-in 180ms cubic-bezier(.16,1,.3,1); }
+.cm-finish-tray,.settings-saved { animation:finish-tray-in 200ms cubic-bezier(.16,1,.3,1); }
+.field-receipt { min-height:1.55em; margin:.25rem 0; color:var(--accent-strong); font-size:.75rem; }
+.field-receipt > span { display:block; animation:local-detail-in 180ms cubic-bezier(.16,1,.3,1); }
+.variant-m-workspace .field-filmstrip button { transition:background 180ms ease-out,color 180ms ease-out; }
+.preparation-popover { transform-origin:top right; animation:overlay-in 180ms cubic-bezier(.16,1,.3,1); }
+.preparation-popover[data-motion='closing'] { pointer-events:none; animation:overlay-out 120ms ease-out forwards; }
+/* The queue takes the works list's place; compact widths then show the question in its place. */
+.attention-rail { animation:list-in 180ms cubic-bezier(.16,1,.3,1); }
+@media (max-width:1024px) {
+  [data-step-to='work'] > .workspace-detail { animation:detail-in 200ms cubic-bezier(.16,1,.3,1); }
+  [data-step-to='list'] > .library-works { animation:list-in 180ms cubic-bezier(.16,1,.3,1); }
+}
