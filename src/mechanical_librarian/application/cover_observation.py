@@ -6,7 +6,8 @@ import hashlib
 import json
 import re
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 
 from .contained_reviewer_contract import (
@@ -531,6 +532,9 @@ class KeptCoverObservations:
     answer kept last for a whole set that describes it: read once per
     reviewer, on the first picture with no answer of its own, from the
     answers whose key is the one their pictures and that reviewer give.
+
+    It also remembers which pictures a reviewer is being asked about, so two
+    works prepared at once don't both pay for one picture (#3016).
     """
 
     def __init__(self, store: ReviewerAnswerStore) -> None:
@@ -539,6 +543,8 @@ class KeptCoverObservations:
         self._latest: dict[
             tuple[str, str, str, ObservationContract], dict[str, tuple[int, str]]
         ] = {}
+        self._asking: set[str] = set()
+        self._asked = threading.Condition()
 
     def set_answer_key(
         self,
@@ -599,6 +605,46 @@ class KeptCoverObservations:
                 ).items()
             }
         return found
+
+    @contextmanager
+    def turn(
+        self,
+        digests: tuple[str, ...],
+        engine: str,
+        model: str,
+        profile: bytes,
+        contract: ObservationContract,
+    ) -> Iterator[dict[str, tuple[dict[str, str], bool]]]:
+        """What `find` gives, with the turn to ask about every other picture.
+
+        It first waits while another caller asks this reviewer about any of
+        `digests`, holding nothing itself, and only then reads what is kept.
+        The turn ends with the block, whether the pictures were answered or
+        the request failed, so the next caller finds the answers or asks.
+        """
+        keys = {
+            digest: cover_observation_answer_key(
+                (digest,), engine, model, profile, contract
+            )
+            for digest in digests
+        }
+        held = set(keys.values())
+        with self._asked:
+            self._asked.wait_for(lambda: self._asking.isdisjoint(held))
+            self._asking |= held
+        try:
+            found = self.find(digests, engine, model, profile, contract)
+            answered = {keys[digest] for digest in found}
+            self._end_turn(answered)
+            held -= answered
+            yield found
+        finally:
+            self._end_turn(held)
+
+    def _end_turn(self, keys: set[str]) -> None:
+        with self._asked:
+            self._asking -= keys
+            self._asked.notify_all()
 
     def _answered(
         self,
@@ -704,11 +750,12 @@ def observe_cover_packet(
 
     ``kept`` is the kept observations with the engine and model answering
     (ADR-0112). One request holds only the pictures with no kept observation,
-    and none is sent when every picture has one. The kept and new
-    observations are joined into this packet's answer, admitted as a whole
-    exactly as a reply; then each new one, and each taken from an answer kept
-    for a whole set, is kept for its picture. Without ``kept`` every picture
-    is asked and nothing is kept.
+    and none is sent when every picture has one. A picture another caller is
+    asking about is waited for (#3016), so call this outside a database
+    transaction. The kept and new observations are joined into this packet's
+    answer, admitted as a whole exactly as a reply; then each new one, and
+    each taken from an answer kept for a whole set, is kept for its picture.
+    Without ``kept`` every picture is asked and nothing is kept.
     """
     if type(profile_payload) is not bytes or type(packet_payload) is not bytes:
         raise ValueError("cover observation input is invalid")
@@ -731,96 +778,72 @@ def observe_cover_packet(
         image_payloads,
     )
     digests = {value["reference"]: value["transport_sha256"] for value in candidates}
-    found = (
-        {}
-        if kept is None
-        else kept[0].find(
-            tuple(digests.values()), kept[1], kept[2], profile_payload, contract
-        )
-    )
-    asked = frozenset(digests.values()) - found.keys()
     live: dict[str, dict[str, str]] = {}
     attempt_evidence: object = None
-    if asked:
-        if len(asked) == len(image_payloads):
-            sent = AdmittedCoverPacket(packet_document, image_payloads)
-            sent_schema, sent_request = schema_document, request
-        else:
-            sent = subset_cover_packet(packet_document, image_payloads, asked)
-            reference_of = {digest: reference for reference, digest in digests.items()}
-            sent_schema = _output_schema(
-                tuple(reference_of[image[1]] for image in sent.images),
-                taxonomy=contract.taxonomy,
-                schema_version=contract.output_schema_version,
-            )
-            sent_request = admit_cover_review_request(
-                contract.instruction, sent.document, sent_schema, sent.images
-            )
-        reply = _load_object(
-            reviewer(
+    with (
+        nullcontext(dict[str, tuple[dict[str, str], bool]]())
+        if kept is None
+        else kept[0].turn(
+            tuple(digests.values()), kept[1], kept[2], profile_payload, contract
+        )
+    ) as found:
+        asked = frozenset(digests.values()) - found.keys()
+        if asked:
+            live, attempt_evidence = _ask_about(
+                asked,
+                digests,
                 profile_payload,
-                contract.instruction.encode("utf-8"),
-                sent.document.encode("utf-8"),
-                sent_schema.encode("utf-8"),
-                sent.images,
+                AdmittedCoverPacket(packet_document, image_payloads),
+                reviewer,
+                contract,
+            )
+        known = {digest: value for digest, (value, _from_set) in found.items()} | live
+        joined: dict[str, object] = {
+            "observations": [
+                {**known[digest], "candidate_reference": reference}
+                for reference, digest in digests.items()
+            ],
+            "schema_version": contract.output_schema_version,
+        }
+        envelope = _load_object(
+            cover_envelope(
+                profile_payload,
+                request.digest,
+                packet_payload,
+                image_payloads,
+                joined,
+                attempt_evidence=attempt_evidence,
             ),
             limit=MAX_RESULT_BYTES,
         )
-        result = _validate_envelope(
-            reply, profile_payload, sent_request.digest, sent.document, sent.images
-        )
-        for observation in _validate_observations(
-            result,
-            tuple(
-                reference for reference, digest in digests.items() if digest in asked
+        observations = _validate_observations(
+            _validate_envelope(
+                envelope,
+                profile_payload,
+                request.digest,
+                packet_document,
+                image_payloads,
             ),
+            references,
             contract,
-        ):
-            live[digests[observation["candidate_reference"]]] = observation
-        attempt_evidence = reply["attempt_evidence"]
-    known = {digest: value for digest, (value, _from_set) in found.items()} | live
-    joined: dict[str, object] = {
-        "observations": [
-            {**known[digest], "candidate_reference": reference}
-            for reference, digest in digests.items()
-        ],
-        "schema_version": contract.output_schema_version,
-    }
-    envelope = _load_object(
-        cover_envelope(
-            profile_payload,
-            request.digest,
-            packet_payload,
-            image_payloads,
-            joined,
-            attempt_evidence=attempt_evidence,
-        ),
-        limit=MAX_RESULT_BYTES,
-    )
-    observations = _validate_observations(
-        _validate_envelope(
-            envelope, profile_payload, request.digest, packet_document, image_payloads
-        ),
-        references,
-        contract,
-    )
-    if kept is not None:
-        for digest in digests.values():
-            if digest in live or found[digest][1]:
-                kept[0].store.put(
-                    "cover_observation",
-                    cover_observation_answer_key(
-                        (digest,), kept[1], kept[2], profile_payload, contract
-                    ),
-                    canonical_json(
-                        {
-                            "observations": [
-                                {**known[digest], "candidate_reference": digest}
-                            ],
-                            "schema_version": contract.output_schema_version,
-                        }
-                    ),
-                )
+        )
+        if kept is not None:
+            for digest in digests.values():
+                if digest in live or found[digest][1]:
+                    kept[0].store.put(
+                        "cover_observation",
+                        cover_observation_answer_key(
+                            (digest,), kept[1], kept[2], profile_payload, contract
+                        ),
+                        canonical_json(
+                            {
+                                "observations": [
+                                    {**known[digest], "candidate_reference": digest}
+                                ],
+                                "schema_version": contract.output_schema_version,
+                            }
+                        ),
+                    )
     observed()
     by_reference = {value["reference"]: value for value in candidates}
     rows = []
@@ -853,6 +876,55 @@ def observe_cover_packet(
         "taxonomy_reference": contract.taxonomy_reference,
     }
     return CoverObservationReport(canonical_json(report))
+
+
+def _ask_about(
+    asked: frozenset[str],
+    digests: dict[str, str],
+    profile_payload: bytes,
+    packet: AdmittedCoverPacket,
+    reviewer: Reviewer,
+    contract: ObservationContract,
+) -> tuple[dict[str, dict[str, str]], object]:
+    """One request about the packet's `asked` pictures: the admitted
+    observation of each by its digest, and the reply's attempt evidence.
+    ``digests`` is the packet's pictures by reference."""
+    sent = (
+        packet
+        if len(asked) == len(packet.images)
+        else subset_cover_packet(packet.document, packet.images, asked)
+    )
+    reference_of = {digest: reference for reference, digest in digests.items()}
+    schema_document = _output_schema(
+        tuple(reference_of[image[1]] for image in sent.images),
+        taxonomy=contract.taxonomy,
+        schema_version=contract.output_schema_version,
+    )
+    request = admit_cover_review_request(
+        contract.instruction, sent.document, schema_document, sent.images
+    )
+    reply = _load_object(
+        reviewer(
+            profile_payload,
+            contract.instruction.encode("utf-8"),
+            sent.document.encode("utf-8"),
+            schema_document.encode("utf-8"),
+            sent.images,
+        ),
+        limit=MAX_RESULT_BYTES,
+    )
+    result = _validate_envelope(
+        reply, profile_payload, request.digest, sent.document, sent.images
+    )
+    observations = _validate_observations(
+        result,
+        tuple(reference for reference, digest in digests.items() if digest in asked),
+        contract,
+    )
+    return {
+        digests[observation["candidate_reference"]]: observation
+        for observation in observations
+    }, reply["attempt_evidence"]
 
 
 def cover_envelope(
