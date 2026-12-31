@@ -409,7 +409,8 @@ export default function LibraryPage({
   const {
     activeLineageReconciliation,
     reconciledSuccessorIdentity,
-    setReconciledSuccessorIdentity,
+    caseMoves,
+    followSuccessor,
     movingFrom,
     setMovingFrom,
     successorPending,
@@ -430,7 +431,7 @@ export default function LibraryPage({
   })
   useDraftSuccessors(http, (predecessor, successor) => {
     if (router.latestLocation.pathname !== '/library' || search.preview !== predecessor) return
-    setReconciledSuccessorIdentity(successor)
+    followSuccessor(predecessor, successor)
     void navigate({
       replace: true,
       search: (current) =>
@@ -455,8 +456,13 @@ export default function LibraryPage({
       : undefined)
   const visibleFields = detail.data?.fields.filter(primaryField) ?? []
   const currentActionableDestinations = visibleFields.map((field) => field.destination)
-  const frozenDestinations =
-    frozenFieldOrders[selectedReviewCaseId] ?? currentActionableDestinations
+  // A field answered from the No change panel joins the held order at its end.
+  const frozenDestinations = [
+    ...new Set([
+      ...(frozenFieldOrders[selectedReviewCaseId] ?? []),
+      ...currentActionableDestinations,
+    ]),
+  ]
   const railFields = frozenDestinations
     .map((destination) => visibleFields.find((field) => field.destination === destination))
     .filter((field): field is ReviewField => field !== undefined)
@@ -548,6 +554,7 @@ export default function LibraryPage({
   const queueNavigation = useAttentionNavigation({
     search,
     queue,
+    caseMoves,
     select: selectFromQueue,
     selectedLibrary: detail.data?.target.library,
     selectedDestination: selected?.destination,
@@ -664,7 +671,7 @@ export default function LibraryPage({
         const successor = await http.getCaseSuccessor(predecessor).catch(() => null)
         if (successor !== null) {
           drafts?.forgetFieldDrafts(predecessor)
-          setReconciledSuccessorIdentity(successor)
+          followSuccessor(predecessor, successor)
           setOwnerNotice({
             caseId: successor,
             destination: command.destination,
@@ -711,7 +718,7 @@ export default function LibraryPage({
     settle: () => controller.settle(),
     navigate,
     selectedReviewCaseId,
-    setReconciledSuccessorIdentity,
+    followSuccessor,
     identityShown: Boolean(displayedIdentity),
     detailFailed: detail.isError,
   })

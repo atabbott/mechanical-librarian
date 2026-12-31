@@ -5,7 +5,7 @@
 // Moved out of the Library route under the route-size rule (#1903).
 import type { QueryClient } from '@tanstack/react-query'
 import type { UseNavigateResult } from '@tanstack/react-router'
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { DraftContext } from './sessionDraft'
 import type { RefObject } from 'react'
 
@@ -72,6 +72,16 @@ export const useCaseSuccessor = ({
   const [reconciledSuccessorIdentity, setReconciledSuccessorIdentity] = useState<string | null>(
     null,
   )
+  // Every move this visit, by the case left. The newest case has no entry of
+  // its own, so following entries always ends.
+  const [caseMoves, setCaseMoves] = useState<Readonly<Record<string, string>>>({})
+  const followSuccessor = useCallback((predecessor: string, successor: string) => {
+    setReconciledSuccessorIdentity(successor)
+    setCaseMoves((moves) => ({
+      ...Object.fromEntries(Object.entries(moves).filter(([left]) => left !== successor)),
+      [predecessor]: successor,
+    }))
+  }, [])
   const [activeLineageGeneration, setActiveLineageGeneration] = useState<number | null>(null)
   const [lineageReconciliation, setLineageReconciliation] = useState<{
     predecessor: string
@@ -280,7 +290,7 @@ export const useCaseSuccessor = ({
           )
             continue
           drafts?.forgetFieldDrafts(selectedTarget.caseId)
-          setReconciledSuccessorIdentity(successor.id)
+          followSuccessor(selectedTarget.caseId, successor.id)
           const destination = ownerField.current
           if (destination && ownerEngaged.current === selectedTarget.caseId) {
             ownerEngaged.current = null
@@ -324,11 +334,13 @@ export const useCaseSuccessor = ({
     ownerField,
     noticeMovedOwner,
     drafts,
+    followSuccessor,
   ])
   return {
     activeLineageReconciliation,
     reconciledSuccessorIdentity,
-    setReconciledSuccessorIdentity,
+    caseMoves,
+    followSuccessor,
     movingFrom,
     setMovingFrom,
     successorPending,

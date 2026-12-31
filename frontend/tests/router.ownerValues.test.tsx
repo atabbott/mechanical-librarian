@@ -3000,6 +3000,9 @@ it('edits a contextual Publisher without moving the selected ribbon field', asyn
   })
   expect(router.state.location.search.field).toBe('title')
   expect(title).toHaveAttribute('aria-current', 'true')
+  // Recorded, it leaves the No change panel, so its tab is the way back to it.
+  await userEvent.click(await within(rail).findByRole('button', { name: /^Publisher/u }))
+  expect(await screen.findByRole('region', { name: 'Your value for Publisher' })).toBeVisible()
 })
 
 it('allows a corrected contextual value after a definitive refusal', async () => {
@@ -3053,6 +3056,59 @@ it('retries an uncertain contextual command with its original key and value', as
   await userEvent.click(retry)
   await waitFor(() => expect(sent(http)).toHaveLength(2))
   expect(sent(http)[1]).toEqual(sent(http)[0])
+})
+
+it('records the value on screen, not the one that failed, once it is corrected', async () => {
+  const http = owner(
+    () => [contextTitle, contextualPublisher],
+    async () => {
+      throw new ApiError(503, 'persistence')
+    },
+  )
+  await open(http)
+  await userEvent.click(screen.getByText('No change: Publisher'))
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+  const input = screen.getByRole('textbox', { name: 'Your value for Publisher' })
+  await userEvent.clear(input)
+  await userEvent.type(input, 'First House')
+  await userEvent.click(screen.getByRole('button', { name: 'Record this value' }))
+  await screen.findByRole('button', { name: 'Try the same choice again' })
+  await userEvent.clear(input)
+  await userEvent.type(input, 'Second House')
+  expect(screen.queryByRole('button', { name: 'Try the same choice again' })).toBeNull()
+  expect(within(screen.getByRole('dialog')).getByRole('alert')).toBeEmptyDOMElement()
+  await userEvent.click(screen.getByRole('button', { name: 'Record this value' }))
+  await waitFor(() => expect(sent(http)).toHaveLength(2))
+  expect(sent(http)[1]?.selectedValue).toEqual({ kind: 'text', value: 'Second House' })
+  expect(sent(http)[1]?.idempotencyKey).not.toBe(sent(http)[0]?.idempotencyKey)
+  // The new command is the one to try again now.
+  await userEvent.click(await screen.findByRole('button', { name: 'Try the same choice again' }))
+  await waitFor(() => expect(sent(http)).toHaveLength(3))
+  expect(sent(http)[2]).toEqual(sent(http)[1])
+})
+
+it('offers a failed clear again only where the owner is clearing', async () => {
+  const http = owner(
+    () => [contextTitle, contextualPublisher],
+    async () => {
+      throw new ApiError(503, 'persistence')
+    },
+  )
+  await open(http)
+  await userEvent.click(screen.getByText('No change: Publisher'))
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+  await userEvent.type(screen.getByRole('textbox', { name: 'Your value for Publisher' }), ' Two')
+  await userEvent.click(screen.getByRole('button', { name: 'Clear publisher' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Clear publisher' }))
+  await screen.findByRole('button', { name: 'Try the same choice again' })
+  await userEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+  expect(screen.queryByRole('button', { name: 'Try the same choice again' })).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: 'Record this value' }))
+  await waitFor(() => expect(sent(http)).toHaveLength(2))
+  expect(sent(http).map((command) => command.selectedValue)).toEqual([
+    { kind: 'empty', value: null },
+    { kind: 'text', value: 'Example House Two' },
+  ])
 })
 
 it('retains a contextual draft when recording and the detail reload fail', async () => {

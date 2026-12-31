@@ -473,10 +473,19 @@ describe('the focused contextual editor', () => {
     const retry = vi.fn()
     const view = show([editablePublisher], {
       controller: { ...quiet, canRetry: true, retry },
-      entryProgress: () => ({ phase: 'failed' }) as never,
+      entryProgress: () =>
+        ({
+          phase: 'failed',
+          command: {
+            outcome: 'owner_entered',
+            selectedValue: { kind: 'text', value: 'New House' },
+          },
+        }) as never,
     })
     await openPanel(view.details)
     await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+    await userEvent.clear(screen.getByRole('textbox'))
+    await userEvent.type(screen.getByRole('textbox'), 'New House')
     await userEvent.click(screen.getByRole('button', { name: 'Try the same choice again' }))
     expect(retry).toHaveBeenCalledExactlyOnceWith('publisher')
   })

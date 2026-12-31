@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
 import type { DecisionCommand } from '../api/http'
-import { contextualEditable } from '../fieldDecision'
+import { contextualEditable, sameSelectedValue } from '../fieldDecision'
 import { displayValue } from '../api/http'
 import type { ChoiceProgress, ReviewField } from '../fieldDecision'
 import { destinationLabel } from '../labels'
@@ -81,11 +81,10 @@ export function ContextualEditor({
   const changed = currentField === undefined || draft.authority !== binding(currentField, caseId)
   const recording = progress?.phase === 'recording'
   const busy = blocked || recording
-  const retryPending = progress?.phase === 'failed'
   useEffect(() => {
     // A released attempt may be silent (for example, an offer check). The
     // controller's progress, not its alert wording, owns the submission lock.
-    if (progress === null && !blocked) sent.current = false
+    if ((progress === null || progress.phase === 'failed') && !blocked) sent.current = false
   }, [progress, blocked])
   useEffect(() => {
     if (!sent.current || progress?.phase !== 'confirmed') return
@@ -97,6 +96,15 @@ export function ContextualEditor({
   }, [progress, setSaved, close, store, key])
   const value = draft.value.normalize('NFC').replace(/\s+/gu, ' ').trim()
   const clearing = !value && currentField?.ownerControl?.clear === true
+  // Only the choice on screen is sent again: another one replaces the failed
+  // command, so an earlier value is never recorded in its place.
+  const choice: DecisionCommand['selectedValue'] =
+    confirmClear || !value ? { kind: 'empty', value: null } : { kind: 'text', value }
+  const retryPending =
+    progress?.phase === 'failed' &&
+    progress.command.outcome === 'owner_entered' &&
+    sameSelectedValue(progress.command.selectedValue, choice)
+  const told = progress?.phase === 'failed' && !retryPending ? '' : status
   const update = (value: string) => {
     setProblem('')
     // A reviewed change is the draft's base from then on, even when unedited.
@@ -181,7 +189,7 @@ export function ContextualEditor({
             {label} will be left empty when this choice is written. Automatic won’t fill it while
             your answer stands.
           </p>
-          <p role="alert">{failed ? status : ''}</p>
+          <p role="alert">{failed ? told : ''}</p>
           <div className="spending-dialog-actions contextual-actions">
             <button type="button" autoFocus disabled={busy} onClick={() => setConfirmClear(false)}>
               Keep editing
@@ -256,9 +264,9 @@ export function ContextualEditor({
               </button>
             ))}
           <p id={`${id}-problem`} role="alert">
-            {problem || (failed ? status : '')}
+            {problem || (failed ? told : '')}
           </p>
-          {!failed ? <p role="status">{status}</p> : null}
+          {!failed ? <p role="status">{told}</p> : null}
 
           <div className="spending-dialog-actions contextual-actions">
             {changed ? (
@@ -283,7 +291,7 @@ export function ContextualEditor({
             {!clearing && currentField?.ownerControl?.clear ? (
               <button
                 type="button"
-                disabled={busy || retryPending || changed || !eligible}
+                disabled={busy || changed || !eligible}
                 onClick={() => setConfirmClear(true)}
               >
                 Clear {label.toLowerCase()}

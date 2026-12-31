@@ -28,6 +28,7 @@ const setup = (refetch: () => Promise<unknown>, ids: readonly string[]) => {
       return useAttentionNavigation({
         search: { attention: 'open', preview, field: 'title' } as LibrarySearch,
         queue: { attention, attentionItems: items, loadedItems: items } as unknown as Queue,
+        caseMoves: {},
         select,
         selectedLibrary: 'Books',
         selectedDestination: 'title',

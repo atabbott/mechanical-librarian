@@ -18,6 +18,7 @@ interface Place {
 export const useReviewSession = (
   search: LibrarySearch,
   queue: ReturnType<typeof useAttentionQueue>,
+  caseMoves: Readonly<Record<string, string>>,
   selectedDestination: string | undefined,
   select: (id: string, field: string, cursor: string | undefined) => Promise<void>,
 ) => {
@@ -28,9 +29,10 @@ export const useReviewSession = (
   }, [search.attention])
   const [open, setOpen] = useState(search.attention === 'open')
   const [skips, setSkips] = useState<readonly Kept[]>([])
-  const [answers, setAnswers] = useState<readonly Kept[]>([])
+  const [given, setGiven] = useState<readonly Kept[]>([])
   const [returnPlace, setReturnPlace] = useState<
-    (Place & { scope: string; inspected: string }) | null
+    | (Place & { scope: string; inspected: Pick<Place, 'id' | 'destination'>; reached: boolean })
+    | null
   >(null)
   const scope = JSON.stringify([
     search.q,
@@ -39,31 +41,40 @@ export const useReviewSession = (
     search.attentionReason,
   ])
   const { attention, loadedItems, attentionItems } = queue
-  const selection = JSON.stringify([search.preview, selectedDestination])
-  const [previousSelection, setPreviousSelection] = useState(selection)
+  // An answer belongs to its work and field, so it follows the work to the case
+  // that replaced its own.
+  const now = (id: string): string => {
+    const next = caseMoves[id]
+    return next === undefined ? id : now(next)
+  }
+  const answers = given.map((item) => ({ ...item, id: now(item.id) }))
   // Only the server knows what a search matches, so under one a question counts
   // when it was met there. With no search, every question does.
   const inScope = (item: Kept) =>
     matchesAttention(item, search) && (!search.q || item.q === search.q)
   const scopedAnswers = answers.filter(inScope)
   const last = scopedAnswers.at(-1)
-  if (selection !== previousSelection) {
-    setPreviousSelection(selection)
-    if (returnPlace?.inspected === previousSelection) setReturnPlace(null)
-  }
-  if (returnPlace && returnPlace.scope !== scope) setReturnPlace(null)
+  // The way back stands until the owner leaves the answer it opened. A case
+  // still being read names no field yet, and has not been left.
+  const inspecting =
+    returnPlace !== null &&
+    search.preview === now(returnPlace.inspected.id) &&
+    (selectedDestination === undefined || selectedDestination === returnPlace.inspected.destination)
+  if (returnPlace && (returnPlace.scope !== scope || (returnPlace.reached && !inspecting)))
+    setReturnPlace(null)
+  else if (inspecting && !returnPlace.reached) setReturnPlace({ ...returnPlace, reached: true })
   if (open !== (search.attention === 'open')) {
     setOpen(search.attention === 'open')
     if (search.attention !== 'open') {
       setSkips([])
-      setAnswers([])
+      setGiven([])
       setReturnPlace(null)
     }
   }
   // Only a complete, successful current read can retire an absent skip. A
-  // partial/failed read cannot prove that an outstanding question disappeared.
-  const complete =
-    !search.q &&
+  // partial/failed read cannot prove that an outstanding question disappeared,
+  // nor can a search, which may only have stopped matching it.
+  const settled =
     attention.data !== undefined &&
     !attention.isFetching &&
     !attention.isError &&
@@ -71,7 +82,7 @@ export const useReviewSession = (
     !attention.hasNextPage
   const successorReads = useRef({ stamp: '', reads: new Map<string, Promise<string | null>>() })
   useEffect(() => {
-    if (!open || !complete) return
+    if (!open || !settled) return
     const cancellation = new AbortController()
     const active = () => !cancellation.signal.aborted
     const stamp = `${scope}:${String(attention.dataUpdatedAt)}`
@@ -80,6 +91,7 @@ export const useReviewSession = (
     const missing = skips.filter(
       (item) =>
         matchesAttention(item, search) &&
+        (!search.q || item.q === search.q) &&
         !loadedItems.some((row) => questionKey(row) === questionKey(item)),
     )
     void (async () => {
@@ -97,6 +109,7 @@ export const useReviewSession = (
           const replacement = loadedItems.find(
             (row) => row.id === successor && row.destination === item.destination,
           )
+          if (!replacement && search.q) continue
           setSkips((items) =>
             items.flatMap((row) =>
               questionKey(row) !== questionKey(item)
@@ -114,7 +127,7 @@ export const useReviewSession = (
     return () => {
       cancellation.abort()
     }
-  }, [attention.dataUpdatedAt, scope, complete, open, skips, loadedItems, search, http])
+  }, [attention.dataUpdatedAt, scope, settled, open, skips, loadedItems, search, http])
   const outstanding = skips
   const skipped = outstanding.filter((item) =>
     attentionItems.some((row) => questionKey(row) === questionKey(item)),
@@ -124,11 +137,25 @@ export const useReviewSession = (
   const putBack = (id: string | undefined, destination: string | undefined) =>
     setSkips((items) => items.filter((item) => item.id !== id || item.destination !== destination))
   const go = (place: Place) => select(place.id, place.destination, place.attentionCursor)
+  const view = JSON.stringify([search.preview, selectedDestination, scope])
+  const shown = useRef(view)
+  useLayoutEffect(() => {
+    shown.current = view
+  }, [view])
+  // A case replaced since the owner left it is refused when read, so a question
+  // no longer in the queue is opened on the case that has it now. Undefined when
+  // the owner went elsewhere meanwhile.
+  const currentCase = async (place: Place) => {
+    const id = now(place.id)
+    if (loadedItems.some((row) => row.id === id && row.destination === place.destination)) return id
+    const successor = await http.getCaseSuccessor(id).catch(() => null)
+    return shown.current === view ? (successor ?? id) : undefined
+  }
   const confirm = (item: Kept) => {
     const { id, destination } = item
     putBack(id, destination)
-    setAnswers((items) => [
-      ...items.filter((item) => item.id !== id || item.destination !== destination),
+    setGiven((items) => [
+      ...items.filter((item) => now(item.id) !== now(id) || item.destination !== destination),
       item,
     ])
   }
@@ -142,8 +169,10 @@ export const useReviewSession = (
     confirmed: (id: string, command: DecisionCommand) => {
       if (!open) return
       if (command.outcome === 'withdraw')
-        setAnswers((items) =>
-          items.filter((item) => item.id !== id || item.destination !== command.destination),
+        setGiven((items) =>
+          items.filter(
+            (item) => now(item.id) !== now(id) || item.destination !== command.destination,
+          ),
         )
       else {
         const item = commands.current.get(command.idempotencyKey)
@@ -173,18 +202,31 @@ export const useReviewSession = (
         : last,
     reviewLast: async () => {
       if (!last || !search.preview || !selectedDestination || attention.isPlaceholderData) return
+      const id = await currentCase(last)
+      if (id === undefined) return
+      const inspected = { ...last, id }
+      setGiven((items) =>
+        items.map((item) =>
+          now(item.id) === last.id && item.destination === last.destination
+            ? { ...item, id }
+            : item,
+        ),
+      )
       setReturnPlace({
         id: search.preview,
         destination: selectedDestination,
         attentionCursor: search.attentionCursor,
         scope,
-        inspected: JSON.stringify([last.id, last.destination]),
+        inspected,
+        reached: false,
       })
-      await go(last)
+      await go(inspected)
     },
     returnToReview: async () => {
       if (returnPlace?.scope !== scope || attention.isPlaceholderData) return
-      await go(returnPlace)
+      const id = await currentCase(returnPlace)
+      if (id === undefined) return
+      await go({ ...returnPlace, id })
       setReturnPlace(null)
     },
     restoreSkipped: async () => {

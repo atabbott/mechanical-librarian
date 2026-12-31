@@ -11,6 +11,7 @@ const pageBudget = 20
 export const useAttentionNavigation = ({
   search,
   queue,
+  caseMoves,
   select,
   selectedLibrary,
   selectedDestination,
@@ -21,6 +22,8 @@ export const useAttentionNavigation = ({
   selectedDestination: string | undefined
   selectedNeedsAttention: boolean
   queue: ReturnType<typeof useAttentionQueue>
+  /** The cases replaced while open this visit, each with the case that replaced it. */
+  caseMoves: Readonly<Record<string, string>>
   select: (id: string, field: string, cursor: string | undefined) => Promise<void>
 }) => {
   const identity = librarySearchIdentity(search)
@@ -45,7 +48,7 @@ export const useAttentionNavigation = ({
     search.attentionLibrary ?? search.attentionField ?? search.attentionReason,
   )
   const { attention, loadedItems } = queue
-  const session = useReviewSession(search, queue, selectedDestination, select)
+  const session = useReviewSession(search, queue, caseMoves, selectedDestination, select)
   const attentionItems = queue.attentionItems.filter(
     (item) =>
       !session.isSkipped(item) ||
