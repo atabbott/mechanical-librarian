@@ -270,8 +270,17 @@ Filters read bounded batches, including empty pages. Load more attention
 continues, focusing the first new row; further pages may introduce reasons.
 Empty scopes offer Clear filters without claiming global completion.
 
-Previous question, Next question and Skip for now leave fields undecided.
+Previous question and Next question only navigate. Skip for now sets aside just
+that question for this review, including the last one. Put back in this review
+restores the open question; Restore skipped questions restores the skipped
+questions in this view. Leaving Attention ends this review. Skips are not stored
+and change no policy; a refreshed case keeps a skip only when the same field
+is still outstanding on its confirmed successor.
+
+This review counts confirmed answers and outstanding skips in the current view.
 Answers advance within scope only after exact confirmation; failures stay put.
+Review last answer opens the recorded choice with its existing change and
+withdraw controls; Return to review restores the open place and filters.
 The final answer stays inspectable. The full ribbon and editor remain available.
 Asked-again fields and covers show why, with the earlier answer and date.
 

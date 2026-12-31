@@ -36,6 +36,10 @@ brackets are GitHub issues.
   until you turn them on, and Hide takes either line away (#3060).
 - Opening, searching and filtering Activity no longer runs the check of its
   stored history, which now runs between requests (#3069).
+- Attention counts answers confirmed in this review and questions skipped for
+  later. Restore skips, including the last question, or review the last answer
+  and return to your place without undoing it (#3071).
+
 - **Derived regeneration required.** When two sources that are both this book
   give different series, Automatic now asks. It could write one of them when
   the title held the other's name, as "Tide Cycle and the Glass Harbour" holds

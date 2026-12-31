@@ -126,7 +126,7 @@ it('advances only after a confirmed answer, keeps a failed answer in place and n
     return record(id, command)
   })
   const { router } = renderRoute(
-    '/library?attention=open&attentionField=title&preview=case-1&field=title',
+    '/library?attention=open&attentionField=title&preview=case-1',
     http,
   )
   const choice = await screen.findByRole('radio', { name: 'Choose proposed value: New title' })
@@ -134,8 +134,16 @@ it('advances only after a confirmed answer, keeps a failed answer in place and n
   await waitFor(() => expect(http.recordDecision).toHaveBeenCalledTimes(1))
   await screen.findByRole('button', { name: 'Try the same choice again' })
   expect(router.state.location.search.preview).toBe('case-1')
+  expect(screen.getByText('This review: 0 answered · 0 skipped')).toBeVisible()
   fail = false
   await user.click(screen.getByRole('button', { name: 'Try the same choice again' }))
+  await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'))
+  expect(screen.getByText('This review: 1 answered · 0 skipped')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Review last answer' }))
+  await waitFor(() => expect(router.state.location.search.preview).toBe('case-1'))
+  expect(document.querySelector('.decision-canvas')).toHaveTextContent('Your choice')
+  expect(http.recordDecision).toHaveBeenCalledTimes(2)
+  await user.click(screen.getByRole('button', { name: 'Return to review' }))
   await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'))
   expect(router.state.location.search.attentionField).toBe('title')
   expect(screen.queryByRole('heading', { name: 'Review complete' })).toBeNull()
@@ -202,7 +210,7 @@ it('keeps the final answered field available and reports only the exhausted scop
     attentionField: 'title',
   })
   expect(screen.queryByText('Review complete')).toBeNull()
-  expect(screen.getByRole('button', { name: 'Next question' })).toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'Next question' })).toBeNull()
   expect(screen.getByRole('button', { name: 'All works' })).toBeEnabled()
 })
 
@@ -516,4 +524,206 @@ it('puts focus on Reload when a refresh retry finds a newer build', async () => 
   failure = new BuildMismatchError()
   await user.click(retry)
   await waitFor(() => expect(within(rail).getByRole('button', { name: /Reload/u })).toHaveFocus())
+})
+
+it('sets aside only the current question, restores the last skip and preserves ordinary navigation', async () => {
+  const user = userEvent.setup()
+  const title = detail.fields[0]
+  if (!title) throw new Error('title fixture required')
+  const http = createHttp()
+  http.getAttention = vi.fn(async () => ({
+    total: 2,
+    items: [attentionItem(), attentionItem({ destination: 'description' })],
+  }))
+  http.getCaseDetail = vi.fn(async () => ({
+    ...detail,
+    fields: [title, { ...title, destination: 'description' as const }],
+  }))
+  const { router } = renderRoute('/library?attention=open&preview=case-1&field=title', http)
+  await user.click(await screen.findByRole('button', { name: 'Next question' }))
+  await waitFor(() => expect(router.state.location.search.field).toBe('description'))
+  expect(screen.getByText('This review: 0 answered · 0 skipped')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Skip for now' }))
+  await waitFor(() => expect(router.state.location.search.field).toBe('title'))
+  expect(screen.getByText('This review: 0 answered · 1 skipped')).toBeVisible()
+  const rail = screen.getByLabelText('Attention queue')
+  await user.click(within(rail).getByRole('button', { name: /Description/u }))
+  await waitFor(() => expect(router.state.location.search.field).toBe('description'))
+  expect(screen.getByRole('button', { name: 'Put back in this review' })).toBeEnabled()
+  await user.click(screen.getByRole('button', { name: 'Previous question' }))
+  await waitFor(() => expect(router.state.location.search.field).toBe('title'))
+  await user.click(screen.getByRole('button', { name: 'Skip for now' }))
+  expect(
+    await screen.findByText('You’ve reached the end of the questions not skipped in this view.'),
+  ).toBeVisible()
+  expect(screen.getByText('This review: 0 answered · 2 skipped')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Put back in this review' }))
+  expect(screen.getByText('This review: 0 answered · 1 skipped')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Restore skipped questions' }))
+  await waitFor(() => expect(router.state.location.search.field).toBe('description'))
+  expect(screen.getByText('This review: 0 answered · 0 skipped')).toBeVisible()
+  expect(http.recordDecision).not.toHaveBeenCalled()
+})
+
+it('keeps skips through failed reads and retires them only when a complete read removes that question', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  let fails = false
+  let rows = [attentionItem(), attentionItem({ id: 'case-2' })]
+  http.getAttention = vi.fn(async () => {
+    if (fails) throw new ApiError(503, 'unavailable')
+    return { total: rows.length, items: rows }
+  })
+  http.getCaseDetail = vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({ ...detail, id }))
+  const { queryClient, router } = renderRoute(
+    '/library?attention=open&preview=case-1&field=title',
+    http,
+  )
+  await user.click(await screen.findByRole('button', { name: 'Skip for now' }))
+  await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'))
+  fails = true
+  await act(async () => {
+    await queryClient.refetchQueries({ queryKey: ['attention'] })
+  })
+  expect(screen.getByText('This review: 0 answered · 1 skipped')).toBeVisible()
+  fails = false
+  rows = [attentionItem({ id: 'case-2' })]
+  await act(async () => {
+    await queryClient.refetchQueries({ queryKey: ['attention'] })
+  })
+  expect(screen.getByText('This review: 0 answered · 0 skipped')).toBeVisible()
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: 'Check skipped questions again' })).toBeNull(),
+  )
+  rows = [attentionItem(), attentionItem({ id: 'case-2' })]
+  await act(async () => {
+    await queryClient.refetchQueries({ queryKey: ['attention'] })
+  })
+  await user.click(await screen.findByRole('button', { name: 'Previous question' }))
+  await waitFor(() => expect(router.state.location.search.preview).toBe('case-1'))
+  expect(screen.getByRole('button', { name: 'Skip for now' })).toBeEnabled()
+})
+
+it('does not count or advance an acknowledged answer whose exact case cannot be read', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  const record = http.recordDecision
+  let recorded = false
+  http.getAttention = vi.fn(async () => ({
+    total: 2,
+    items: [attentionItem(), attentionItem({ id: 'case-2' })],
+  }))
+  http.getCaseDetail = vi.fn(async () => {
+    if (recorded) throw new ApiError(503, 'unavailable')
+    return detail
+  })
+  http.recordDecision = vi.fn<ReviewHttp['recordDecision']>(async (id, command) => {
+    recorded = true
+    return { ...(await record(id, command)), confirmation: { status: 'unavailable' as const } }
+  })
+  const { router } = renderRoute('/library?attention=open&preview=case-1&field=title', http)
+  await user.click(await screen.findByRole('radio', { name: 'Choose current value: Old title' }))
+  await screen.findByRole('button', { name: 'Reload this work' })
+  expect(screen.getByText('This review: 0 answered · 0 skipped')).toBeVisible()
+  expect(router.state.location.search.preview).toBe('case-1')
+  expect(screen.queryByRole('button', { name: 'Review last answer' })).toBeNull()
+})
+
+it('carries skipped fields to a proved successor across pages and filters, then restores them without writing', async () => {
+  const user = userEvent.setup()
+  const title = detail.fields[0]
+  if (!title) throw new Error('title fixture required')
+  let replaced = false
+  const http = createHttp()
+  http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ cursor }) =>
+    cursor
+      ? { total: 3, items: [attentionItem({ id: 'case-2' })] }
+      : {
+          total: 3,
+          items: [
+            attentionItem({ id: replaced ? 'case-new' : 'case-1' }),
+            attentionItem({ id: replaced ? 'case-new' : 'case-1', destination: 'description' }),
+          ],
+          nextCursor: 'later',
+        },
+  )
+  http.getCaseDetail = vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({
+    ...detail,
+    id,
+    fields: [title, { ...title, destination: 'description' }],
+  }))
+  http.getCaseSuccessor = vi.fn(async () => 'case-new')
+  const { queryClient, router } = renderRoute(
+    '/library?attention=open&preview=case-1&field=title',
+    http,
+  )
+  await user.click(await screen.findByRole('button', { name: 'Skip for now' }))
+  await waitFor(() => expect(router.state.location.search.field).toBe('description'))
+  await user.click(screen.getByRole('button', { name: 'Skip for now' }))
+  await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'))
+  expect(screen.getByText('This review: 0 answered · 2 skipped')).toBeVisible()
+  await user.click(screen.getByText('Filters', { exact: true }))
+  await user.selectOptions(screen.getByLabelText('Field', { exact: true }), 'title')
+  expect(screen.getByText('This review: 0 answered · 1 skipped')).toBeVisible()
+  replaced = true
+  await act(async () => {
+    await queryClient.refetchQueries({ queryKey: ['attention'] })
+  })
+  await waitFor(() => expect(http.getCaseSuccessor).toHaveBeenCalledWith('case-1'))
+  await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+  await waitFor(() => expect(screen.getByText('This review: 0 answered · 2 skipped')).toBeVisible())
+  await user.click(screen.getByRole('button', { name: 'Restore skipped questions' }))
+  await waitFor(() => expect(router.state.location.search.preview).toBe('case-new'))
+  expect(screen.getByText('This review: 0 answered · 0 skipped')).toBeVisible()
+  expect(http.recordDecision).not.toHaveBeenCalled()
+})
+
+it('counts the choice once when choosing and pinning the current value', async () => {
+  const user = userEvent.setup()
+  const title = detail.fields[0]
+  if (!title) throw new Error('title fixture required')
+  const http = createHttp()
+  const offered = {
+    ...detail,
+    fields: [{ ...title, pinControl: { pin: 'available' as const, unpin: false } }],
+  }
+  http.getCaseDetail = vi.fn(async () => offered)
+  const record = http.recordDecision
+  let confirmed = detail
+  http.recordDecision = vi.fn<ReviewHttp['recordDecision']>(async (id, command) => {
+    const result = await record(id, command)
+    if (command.outcome !== 'pin' && result.confirmation.status === 'confirmed')
+      confirmed = {
+        ...result.confirmation.case,
+        fields: result.confirmation.case.fields.map((field) => ({
+          ...field,
+          pinControl: { pin: 'available', unpin: false },
+        })),
+      }
+    if (command.outcome === 'pin')
+      confirmed = {
+        ...confirmed,
+        fields: confirmed.fields.map((field) => ({
+          ...field,
+          pin: {
+            state: 'in_force',
+            value: { destination: 'title', state: 'value', value: 'Old title', formatted: null },
+          },
+          pinControl: { pin: 'available', unpin: true },
+        })),
+      }
+    return { ...result, confirmation: { status: 'confirmed', case: confirmed } }
+  })
+  http.getAttention = vi.fn(async () => ({ total: 1, items: [attentionItem()] }))
+  const { router } = renderRoute('/library?attention=open&preview=case-1&field=title', http)
+  const pin = (await screen.findAllByRole('button', { name: 'Pin this value' }))[0]
+  if (!pin) throw new Error('current value pin required')
+  await user.click(pin)
+  expect(await screen.findByRole('button', { name: 'Unpin' })).toBeEnabled()
+  expect(vi.mocked(http.recordDecision).mock.calls.map(([, command]) => command.outcome)).toEqual([
+    'keep_current',
+    'pin',
+  ])
+  expect(screen.getByText('This review: 1 answered · 0 skipped')).toBeVisible()
+  expect(router.state.location.search.preview).toBe('case-1')
 })

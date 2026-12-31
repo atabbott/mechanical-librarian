@@ -288,6 +288,7 @@ interface ControllerPage {
   linkPending?: boolean
   active: (destination: string) => boolean
   onAdvance: (field: string) => Promise<void> | void
+  onConfirmed?: (caseId: string, command: DecisionCommand) => void
   onAnswered?: (destination: string, fields: CaseDetailView['fields']) => Promise<boolean>
   onComplete?: (fields: CaseDetailView['fields']) => Promise<void> | void
   onRecorded?: (
@@ -491,6 +492,7 @@ export const useReviewDecisionController = (page: ControllerPage) => {
         return
       }
       mark(caseId, command, 'confirmed')
+      page.onConfirmed?.(caseId, command)
       if (pin) {
         following.current.delete(command.idempotencyKey)
         const field = refreshed.fields.find((item) => item.destination === command.destination)
