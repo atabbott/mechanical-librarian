@@ -219,8 +219,7 @@ def titled_series_first(title: str, other: str, series: frozenset[str]) -> bool:
         and name_key(" ".join(one.main)) in series
         and series_key(one.labels[0].text) == series_key(" ".join(two.main))
         and all(
-            label.bracket and not volume_numbers_and_name(label.text)[0]
-            for label in two.labels
+            label.bracket and name_key(label.text) in series for label in two.labels
         )
     )
 

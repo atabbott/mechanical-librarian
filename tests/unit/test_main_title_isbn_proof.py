@@ -164,6 +164,31 @@ def test_a_series_the_books_own_title_names_is_no_dispute(
     assert main_title_isbn_proof(both, source, source.candidates[0])
 
 
+@pytest.mark.parametrize(
+    "label",
+    (
+        "The Complete Collection",
+        "Omnibus",
+        "Box Set",
+        "Two Thrillers",
+        "A Study Guide",
+        "Graphic Novel",
+    ),
+)
+def test_a_series_in_front_does_not_hide_another_kind_of_book(label: str) -> None:
+    book = f"Slough House: {_TITLE}"
+    report = _ebook(
+        _candidate("catalogue", title=f"{book}: A Thriller"),
+        title=book,
+        isbn_basis="package_metadata",
+    )
+    for stated, proves in ((_TITLE, True), (f"{_TITLE} ({label})", False)):
+        other = _candidate("second", "ol-1", title=stated)
+        both = _also_proven(report, other)
+        source = next(value for value in both.providers if value.provider != "second")
+        assert main_title_isbn_proof(both, source, source.candidates[0]) is proves
+
+
 def test_a_record_proven_only_by_its_main_title_never_displaces_another() -> None:
     """Hardcover's text comes first, but not from a record only this proves."""
     loose = _candidate(
