@@ -92,6 +92,40 @@ def test_a_record_with_the_books_main_title_and_author_fills(
     assert _filled(_preview(report)) == _ALL_FILLED
 
 
+@pytest.mark.parametrize(
+    ("work", "edition", "proves"),
+    (
+        ("Real Tigers: A Thriller of Spies", "Real Tigers: A Thriller of Spies", True),
+        (_TITLE, "Real Tigers: A Thriller of Spies", True),
+        ("Real Tigers: A Thriller of Spies", _TITLE, True),
+        ("Real Tigers: A Novel", "Dead Lions", False),
+        ("Dead Lions", "Real Tigers: A Novel", False),
+        ("Real Tigers: A Novel", "Real Tigers: The Complete Collection", False),
+    ),
+)
+def test_a_record_may_state_its_title_for_its_work_and_its_edition(
+    work: str, edition: str, proves: bool
+) -> None:
+    """Hardcover and Open Library do; each title must be this book's."""
+    record = _candidate("catalogue", title=work, edition_title=edition)
+    report = _ebook(record, isbn_basis="package_metadata")
+
+    assert _proof(report) is proves
+
+
+def test_a_second_source_stating_its_title_twice_agrees() -> None:
+    report = _ebook(
+        _candidate("catalogue", title="Real Tigers: A Thriller of Spies"),
+        isbn_basis="package_metadata",
+    )
+    for edition, proves in ((_TITLE, True), ("Dead Lions", False)):
+        both = _also_proven(report, _candidate("second", "ol-1", edition_title=edition))
+        source = next(
+            value for value in both.providers if value.provider == "catalogue"
+        )
+        assert main_title_isbn_proof(both, source, source.candidates[0]) is proves
+
+
 def test_a_series_in_the_records_title_leaves_only_the_series_asking() -> None:
     """The title and series combination check asks, as it did before #3075."""
     report = _ebook(_candidate("catalogue", title="Real Tigers (Slough House Book 3)"))

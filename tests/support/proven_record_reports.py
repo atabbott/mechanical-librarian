@@ -95,6 +95,7 @@ def _claims(
     language: str | None = None,
     subtitle: str | None = None,
     role: str | None = None,
+    edition_title: str | None = None,
 ) -> tuple[ProviderClaim, ...]:
     claims = [
         _claim(provider, identity, ClaimKind.TITLE, title, scope=ClaimScope.WORK),
@@ -193,6 +194,17 @@ def _claims(
                 scope=ClaimScope.WORK,
                 role=role,
                 order=32,
+            )
+        )
+    if edition_title is not None:
+        claims.append(
+            _claim(
+                provider,
+                identity,
+                ClaimKind.TITLE,
+                edition_title,
+                scope=ClaimScope.EDITION,
+                order=33,
             )
         )
     return tuple(claims)

@@ -250,7 +250,11 @@ def read_title(title: str, subtitles: tuple[str, ...] = ()) -> TitleReading:
     head, *tails = _BRACKET.sub("", text).split(":")
     labels.extend(Label(tail.strip(), False) for tail in tails if _key(tail))
     labels.extend(Label(value.strip(), False) for value in subtitles if _key(value))
-    labels = [Label(_numbered(label.text), label.bracket) for label in labels]
+    # A source may repeat its subtitle in the title.
+    once = {label.key: label for label in reversed(labels)}
+    labels = [
+        Label(_numbered(label.text), label.bracket) for label in reversed(once.values())
+    ]
     words = _key(head).split()
     article = words[0] if words[1:] and words[0] in _ARTICLES else None
     return TitleReading(

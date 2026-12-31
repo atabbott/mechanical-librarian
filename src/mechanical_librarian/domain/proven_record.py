@@ -488,9 +488,10 @@ def _names_another_book(report: MetadataReport, other: ProviderCandidate) -> boo
         report, other, printed=False, for_series=False
     ):
         series = frozenset(map(name_key, _stated_series(report)))
-        if len(titles) != 1 or not (
-            titled_series_first(titles[0], context[0], series)
-            or titled_series_first(context[0], titles[0], series)
+        if not all(
+            titled_series_first(title, context[0], series)
+            or titled_series_first(context[0], title, series)
+            for title in titles
         ):
             return True
     named = any(
@@ -532,34 +533,40 @@ def _main_title_agrees(
     printed: bool,
     for_series: bool,
 ) -> bool:
-    """Whether a record is an edition of a book with this one's main title."""
+    """Whether a record is an edition of a book with this one's main title,
+    by every title it states: a source may give its work and its edition one
+    each."""
     context = report_work_identity_context(report)
-    titles = _record_texts(candidate, frozenset({ClaimKind.TITLE}))
+    titles = frozenset(_record_texts(candidate, frozenset({ClaimKind.TITLE})))
     if (
         context is None
-        or len(titles) != 1
+        or not titles
         or _translation_or_adaptation(candidate, item_languages(report))
         or provider_candidate_has_work_identity_veto(_without_translators(candidate))
     ):
         return False
     book = read_title(context[0], book_titles(report)[1:])
-    record = read_title(
-        titles[0], _record_texts(candidate, frozenset({ClaimKind.SUBTITLE}))
-    )
+    subtitles = _record_texts(candidate, frozenset({ClaimKind.SUBTITLE}))
+    records = [read_title(title, subtitles) for title in titles]
     memberships = (
         *_series_memberships(candidate),
         *((name, None) for name in _series_names(candidate)),
     )
-    return main_titles_agree(
-        book,
-        record,
-        memberships=memberships,
-        series_names=_stated_series(report),
-        book_subtitle_needed=printed,
-        for_series=for_series,
+    series_names = _stated_series(report)
+    return all(
+        main_titles_agree(
+            book,
+            record,
+            memberships=memberships,
+            series_names=series_names,
+            book_subtitle_needed=printed,
+            for_series=for_series,
+        )
+        for record in records
     ) and not any(
         _states_another_position(label.text, candidate)
-        for label in (*book.labels, *record.labels)
+        for title in (book, *records)
+        for label in title.labels
     )
 
 
