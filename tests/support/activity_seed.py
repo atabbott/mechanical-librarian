@@ -451,7 +451,8 @@ def _seed_policy(repository: SQLiteMetadataReportRepository) -> None:
     """One real activation, so the policy row carries the settings that moved."""
     builtin = MetadataPolicyProfile.builtin()
     options = dict(builtin.options)
-    destinations = dict(builtin.destinations)
+    # Two fields ask here, one to change its option and one to be ignored.
+    destinations = dict(builtin.destinations) | {"asin": "ask"}
     reviewed = sorted(field for field, value in destinations.items() if value == "ask")
     moved_option, replacement_option = next(
         (field, choice)

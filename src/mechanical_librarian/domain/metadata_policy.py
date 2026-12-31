@@ -154,12 +154,23 @@ class MetadataPolicyProfile:
                     field not in F20_RICH_FIELDS
                     or f"{field}:{DEFAULT_OPTIONS[field]}"
                     in F20_PASSING_AUTOMATIC_OPTIONS
+                    # Qualified for audiobooks alone, which is all it fills
+                    # (ADR-0073).
+                    or field == "asin"
                 )
                 else
                 "unsupported" if field == "explicit" else "ask"
             )
             for field in OPTION_CATALOGUE
         })
+
+    @classmethod
+    def asked_asin_builtin(cls) -> "MetadataPolicyProfile":
+        """The built-in policy of a store created before ASIN was Automatic."""
+        value = cls.builtin()
+        return cls.create(
+            value.name, dict(value.options), dict(value.destinations) | {"asin": "ask"}
+        )
 
     @classmethod
     def create(
@@ -272,6 +283,18 @@ def resolve_policy(profile: MetadataPolicyProfile, library: object, override: ob
 
 
 
+def destinations_for(policy: ResolvedMetadataPolicy, media_kind: str) -> dict[str, str]:
+    """This resolution's routing for one medium.
+
+    Only a recording's ASIN fill is qualified (ADR-0073), so Automatic on ASIN
+    reads as Ask for an ebook: its suggestion stays the owner's optional choice.
+    """
+    destinations = dict(policy.destinations)
+    if media_kind != "audiobook" and destinations["asin"] == "automatic":
+        destinations["asin"] = "ask"
+    return destinations
+
+
 def reads_held_genres(policy: ResolvedMetadataPolicy) -> bool:
     """Whether Automatic decides this resolution's genres from the names a
     work holds as well as the ones its sources send (#1347 S8): a set read
@@ -282,4 +305,4 @@ def reads_held_genres(policy: ResolvedMetadataPolicy) -> bool:
         dict(policy.options).get("genres", "")
     )
 
-__all__ = ["DEFAULT_OPTIONS", "DESTINATIONS", "MetadataPolicyError", "MetadataPolicyProfile", "OPTION_CATALOGUE", "POLICY_SCHEMA_VERSION", "ResolvedMetadataPolicy", "reads_held_genres", "resolve_policy"]
+__all__ = ["DEFAULT_OPTIONS", "DESTINATIONS", "MetadataPolicyError", "MetadataPolicyProfile", "OPTION_CATALOGUE", "POLICY_SCHEMA_VERSION", "ResolvedMetadataPolicy", "destinations_for", "reads_held_genres", "resolve_policy"]

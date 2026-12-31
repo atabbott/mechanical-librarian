@@ -919,7 +919,7 @@ def test_the_newest_original_is_the_last_verified_switch_in_the_same_second(
             effects,
             service,
             pre="cover_" + hashlib.sha256(original).hexdigest(),
-            suffix=hashlib.sha256(f"same-work-{index}".encode()).hexdigest(),
+            suffix=hashlib.sha256(f"one-work-{index}".encode()).hexdigest(),
         )
         originals[planned.plan.plan_id] = original
         assert service.apply(planned.plan.plan_id).state == "verified"

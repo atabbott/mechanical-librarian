@@ -551,16 +551,17 @@ def test_a_policy_row_carries_the_exact_settings_its_own_transition_moved(
     builtin = MetadataPolicyProfile.builtin()
     options = dict(builtin.options)
     destinations = dict(builtin.destinations)
-    # Both settings moved on fields the owner reviews by hand, so the exact
-    # From/To under test is not entangled with automatic qualification.
-    reviewed = sorted(field for field, value in destinations.items() if value == "ask")
-    moved_option, replacement_option = next(
-        (field, choice)
-        for field in reviewed
-        for choice in sorted(OPTION_CATALOGUE[field])
-        if choice != options[field]
+    # The option moves on the one field the owner reviews by hand, and the
+    # setting moves off Automatic, so the exact From/To under test is not
+    # entangled with automatic qualification.
+    moved_option = "tags"
+    assert destinations[moved_option] == "ask"
+    replacement_option = next(
+        choice
+        for choice in sorted(OPTION_CATALOGUE[moved_option])
+        if choice != options[moved_option]
     )
-    moved_destination = next(field for field in reviewed if field != moved_option)
+    moved_destination = "asin"
     options[moved_option] = replacement_option
     destinations[moved_destination] = "ignore"
     replacement = MetadataPolicyProfile.create("Replacement", options, destinations)
@@ -585,7 +586,7 @@ def test_a_policy_row_carries_the_exact_settings_its_own_transition_moved(
         "Option",
     }
     review_mode = next(change for change in changes if change["setting"] == "Setting")
-    assert (review_mode["previous"], review_mode["next"]) == ("Ask me", "Ignore")
+    assert (review_mode["previous"], review_mode["next"]) == ("Automatic", "Ignore")
     # Each field, setting and option is named as the Policy page names it.
     assert review_mode["field"] == policy_setting_label(moved_destination)
     representation = next(change for change in changes if change["setting"] == "Option")

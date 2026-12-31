@@ -404,7 +404,7 @@ def test_existing_decision_ids_do_not_move() -> None:
     (values measured at 881a92c, restated under metadata-report-v94, #2819,
     metadata-report-v95, #1343, and fixed-conservative-v64, #2250, v65,
     #2901, v66, #2256, v67, #2880, v68, #1347, v69, #2893, v96 and v70,
-    #1347, and v71, #2992, #2999)."""
+    #1347, v71, #2992, #2999, and the built-in policy's ASIN, #3059)."""
     report = _plain_report()
     case = ReviewCase.create(evaluate_report(report), report)
     proposal = next(
@@ -435,12 +435,12 @@ def test_existing_decision_ids_do_not_move() -> None:
 
     assert ids == {
         "accept": (
-            "human_decision_940f1231730c35d40c0c86f50da52d87871172e0ad69b303547e57fcb5bb2e03",
-            "db3031dfe6919b137ed41f0d4ad48b2111c5604a2af329f472a8a72e3ebfcdd9",
+            "human_decision_f4775c581854afbbc1019e3c339c4a48e05ffdd8ae5af3f64038a2167011f69a",
+            "78927942a8d2fe2ba67a16902782c4e3c57452aba44f6d62be8f207761cab11d",
         ),
         "keep_current": (
-            "human_decision_5a6bc54326df7a80d37278d7fa1aef1f6c94f4daf7a0cccfa29b416fee942033",
-            "77b1cad1de0858d3e803f9be37e5bb23603e4dedc9c216bdc7fade2b001e258c",
+            "human_decision_1a17a47d14df6f823d05305874314ce62cda1e57e226a9e4603a783605018fd8",
+            "8f502d25e3115d12cbaadd08f6e499151f3d2582f490497847623f6418ac7273",
         ),
     }
 

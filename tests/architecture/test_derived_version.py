@@ -306,6 +306,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # A manual revision: a title marked as an extract or a teaser is not proven
     # by the whole book's record (#2998).
     89: ("5eaa30264efc04a2532e988f82560601f9c0fa55e25067a69c4e04c8348e974c", 2998),
+    # Automatic leaves an audiobook's ASIN to the owner when the record is of
+    # another version of the recording (#3059;
+    # deterministic-shadow-decision-policy-v48).
+    90: ("418556e2f12a5391ce9bdd05531651e2b3f3f636a18b1731e9bb3a7399e0a7aa", 3059),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
