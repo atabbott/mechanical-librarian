@@ -27,6 +27,10 @@ brackets are GitHub issues.
 - Opening a work from Names, Genres or File health keeps that work open while
   Library reads an earlier search for it again. It used to open Library with no
   work chosen if the earlier answer did not list the work (#2960).
+- **Derived regeneration required.** With Book matching at "Same title and
+  any author", a title, subtitle or series that only the wider match offers
+  now counts in Library, Attention and the progress totals. The book's page
+  already asked about it (#3047).
 - Status and support bundles distinguish a refused Audiobookshelf key,
   denied access and a failed TLS connection (#3047).
 - After another tab finished setup, Start and Change in setup open Library

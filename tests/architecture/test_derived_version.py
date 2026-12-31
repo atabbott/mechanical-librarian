@@ -306,6 +306,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # A manual revision: a title marked as an extract or a teaser is not proven
     # by the whole book's record (#2998).
     89: ("5eaa30264efc04a2532e988f82560601f9c0fa55e25067a69c4e04c8348e974c", 2998),
+    # A manual revision: a title, subtitle or series only the wider Book
+    # matching offers asks in Attention and Library as on its page (#3047).
+    91: ("5eaa30264efc04a2532e988f82560601f9c0fa55e25067a69c4e04c8348e974c", 3047),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
