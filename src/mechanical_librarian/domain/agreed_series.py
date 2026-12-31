@@ -214,8 +214,12 @@ def numbers_book_within_itself(
     That is the first book of a series named after it, or a volume of several
     parts numbered as its first part. Nothing in a list tells them apart.
     """
-    own = {_key(_TITLE_PARTS.split(title)[0]) for title in book_titles(report)}
-    return len(offered) > 1 and any(
+    own = {
+        _key(name)
+        for title in book_titles(report)
+        for name in (title, _TITLE_PARTS.split(title)[0])
+    }
+    return any(
         _number(series.sequence) == 1 and _key(series.name) in own for series in offered
     )
 

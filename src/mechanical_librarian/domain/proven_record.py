@@ -197,13 +197,15 @@ _SEVERAL_BOOKS_TITLE: Final = re.compile(
     rf"{_ONE_VOLUME_WORDS}|{_BOOK_RANGE}|\bbox(?:ed)?[ -]?sets?\b"
     r"|\b(?:first|second|last|final)\s+half\s+of\b"
     rf"|\b(?:{_COUNT})(?:\s+(?:complete\s+)?(?:books|novels|novellas)\s+in\s+"
-    r"|-in-)(?:one|1)\b",
+    r"|-in-)(?:one|1)\b(?!\s+(?!volume|book)\w)",
     re.IGNORECASE,
 )
 # In a description the words count only beside the books they join, in one
 # sentence: "the first two books of the quartet in one volume".
 _ONE_VOLUME: Final = re.compile(
-    rf"{_ONE_VOLUME_WORDS}|\b(?:one|single)[ -]volume\b", re.IGNORECASE
+    rf"{_ONE_VOLUME_WORDS}|\bsingle volume\b"
+    r"|\b(?:one|single)-volume\s+(?:edition|collection)\b",
+    re.IGNORECASE,
 )
 _ITS_BOOKS: Final = re.compile(
     rf"\b(?:both|all|{_COUNT})\s+(?:[\w'\u2019-]+\s+){{0,3}}"

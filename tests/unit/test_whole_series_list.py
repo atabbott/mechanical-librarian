@@ -118,6 +118,7 @@ def test_every_series_of_the_list_is_written(offered: tuple[_Pair, ...]) -> None
                 "Slough House, Full Cast",
                 "Slough House: Audio Drama",
                 "Slough House (Radio Plays)",
+                "Slough House (Audio Dramas)",
                 "Slough House (Hörspiel)",
                 "Slough House (Alternate Split)",
                 "Slough House (Split-Volume Edition)",
@@ -286,6 +287,7 @@ def _record(
         pytest.param({"subtitle": "The First Half of Slough"}, id="half"),
         pytest.param({"subtitle": "Books One and Two of the Slough Tales"}, id="books"),
         pytest.param({"subtitle": "Volumes I through III"}, id="volumes"),
+        pytest.param({"subtitle": "Books 1 to 3"}, id="to"),
         pytest.param({"subtitle": "Two Novels in One Volume"}, id="one-volume"),
         pytest.param({"subtitle": "Two Complete Novels in One"}, id="in-one"),
         pytest.param({"subtitle": "A Slough 2-in-1"}, id="2-in-1"),
@@ -301,6 +303,10 @@ def _record(
         pytest.param(
             {"description": "This single volume holds Books 1-2 of the tales."},
             id="description-single-volume",
+        ),
+        pytest.param(
+            {"description": "This one-volume edition collects all three novels."},
+            id="description-one-volume-edition",
         ),
         pytest.param(
             {"description": "Real Tigers is an omnibus of the first two books."},
@@ -326,6 +332,13 @@ def test_a_volume_a_source_says_holds_several_books_asks(
     ("said", "offered"),
     [
         pytest.param({"subtitle": "Book Two of the Slough Trilogy"}, _BOTH, id="two"),
+        pytest.param({"subtitle": "Two Novels in One Year"}, _BOTH, id="one-year"),
+        pytest.param({"subtitle": "A Three-in-One God"}, _BOTH, id="three-in-one"),
+        pytest.param(
+            {"description": "A single-volume novel by the author of the Tide trilogy."},
+            _BOTH,
+            id="a-standalone",
+        ),
         pytest.param(
             {"description": "All three books are out. An omnibus follows."},
             _BOTH,
@@ -434,12 +447,30 @@ def test_an_agreed_dramatised_series_is_an_audiobooks_own() -> None:
     assert _pairs(_series(report)) == (series,)
 
 
-def test_records_that_name_one_series_two_ways_agree() -> None:
+@pytest.mark.parametrize("option", _FILLS)
+def test_the_books_own_name_can_hold_a_colon(option: str) -> None:
+    field = _series(_listed(("Tide: Dawn", "1"), _HOUSE, title="Tide: Dawn"), option)
+
+    assert (field.outcome, field.reason) == ("abstain", "series_several_books")
+
+
+@pytest.mark.parametrize("name", ["Slough House Series", "The Slough House"])
+def test_records_that_name_one_series_two_ways_agree(name: str) -> None:
     report = _also_proven(
         _listed(*_BOTH),
-        _with_series(
-            _candidate("second"), ("Slough House Series", "3"), ("Spook Street", "2")
-        ),
+        _with_series(_candidate("second"), (name, "3"), ("Spook Street", "2")),
+    )
+
+    field = _series(report)
+
+    assert (field.outcome, len(_pairs(field) or ())) == ("projected", 2)
+
+
+def test_a_leading_the_is_no_other_series_in_joined_lists() -> None:
+    offered = (_HOUSE, ("Slough House Trilogy", "1"))
+    report = _also_proven(
+        _listed(*offered),
+        _with_series(_candidate("second"), ("The Slough House", "3"), offered[1]),
     )
 
     field = _series(report)
