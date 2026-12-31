@@ -1,3 +1,6 @@
+import { QuestionNavigation } from './QuestionNavigation'
+import { useAttentionNavigation } from '../attentionNavigation'
+import { useSelectedWorkFocus } from '../selectedWorkFocus'
 import { SourceDetailsCue } from '../components/SourceDetails'
 import {
   invalidateBackgroundQueries,
@@ -76,7 +79,7 @@ import {
 import { WorkSources, WorkSummary } from './WorkSummary'
 import { AttentionRail } from './AttentionRail'
 import { type ShowLibraryListing, useLibraryListing } from '../libraryVisit'
-import { LibraryWorks } from './LibraryWorks'
+import { LibraryWorks, type ListPosition } from './LibraryWorks'
 import { useAutomaticHandling } from '../automaticHandling'
 import { RESTART_SENTENCE, workCount } from '../libraryWork'
 import { useAttentionQueue, useUpcomingWork } from '../attentionQueue'
@@ -93,9 +96,6 @@ const prefetchIntentDelay = 50
 const compactQuery = '(max-width: 1024px)'
 const compactWidth = () =>
   typeof window.matchMedia === 'function' && window.matchMedia(compactQuery).matches
-// Below this the open Attention rail is a drawer over the workspace or the
-// whole screen, never a column beside the works.
-const railCoversQuery = '(max-width: 1199px)'
 // Whether `query` matches now, following the viewport as it changes.
 const useMediaMatch = (query: string) =>
   useSyncExternalStore(
@@ -146,9 +146,8 @@ export default function LibraryPage({
   // covers the workspace, so each says it there.
   const worksSaysRestart = !data && failed && !(error instanceof BuildMismatchError)
   const compactLayout = useMediaMatch(compactQuery)
-  const railCoversWorks = useMediaMatch(railCoversQuery)
   const restartSentence = worksSaysRestart && !compactLayout ? '' : ` ${RESTART_SENTENCE}`
-  const railRestartSentence = worksSaysRestart && !railCoversWorks ? '' : ` ${RESTART_SENTENCE}`
+  const railRestartSentence = ` ${RESTART_SENTENCE}`
   // Retained rows stay visible, but selection resolves only against the URL's own result.
   const currentWorks = retained ? noWorks : works
   const reading = pending || retained
@@ -217,10 +216,7 @@ export default function LibraryPage({
     libraryDisplayName?: string
     mediaKind: MediaKind
   } | null>(null)
-  const selectedDetailRetry = useRef<string | null>(null)
   const selectedDetailRetryButton = useRef<HTMLButtonElement>(null)
-  // The preview whose detail was last shown ready, until the preview changes.
-  const selectedDetailShown = useRef<string | null>(null)
   const [frozenFieldOrders, setFrozenFieldOrders] = useState<
     Readonly<Record<string, readonly string[]>>
   >({})
@@ -259,6 +255,7 @@ export default function LibraryPage({
     work: string
     keys: ReadonlySet<string>
   }>({ work: '', keys: new Set() })
+  const listPosition = useRef<ListPosition | null>(null)
   const urlQuery = search.q ?? ''
   const searchIdentity = librarySearchIdentity(search)
   const locationRevision = useRouterState({
@@ -281,6 +278,7 @@ export default function LibraryPage({
     searchPending,
     runSearch,
     changeAttentionSearch,
+    changeAttentionFilter,
     submitSearch,
     expectAutomaticSelection,
     searchRequestedFromRef,
@@ -308,6 +306,7 @@ export default function LibraryPage({
       search: (current) => {
         const next = { ...current }
         delete next.work
+        delete next.attentionDetail
         return next
       },
     })
@@ -325,6 +324,11 @@ export default function LibraryPage({
     })
   }, [cleaningUp, navigate, preparationSelected, preparationState.confirmed, search.preparation])
   const hasSelection = preparationSelected || Boolean(search.preview) || selectedWork !== undefined
+  // Compact widths show the queue or the work; with no work, the queue. A work
+  // the address names keeps its place while the list that holds it loads, but
+  // not once that read has failed.
+  const queueDetailOpen =
+    (hasSelection || (Boolean(search.work) && !failed)) && search.attentionDetail === 'open'
   const openField = useRef<string | undefined>(undefined)
   const detailRead = useQuery({
     ...detailQuery(http, selectedReviewCaseId),
@@ -354,13 +358,16 @@ export default function LibraryPage({
     queryClient,
     navigate,
   })
-  const { attention, attentionItems, attentionGroups } = useAttentionQueue(
+  const queue = useAttentionQueue(
     http,
     queryClient,
     search.q,
-    search.attentionCursor,
+    search.attention === 'open' ? undefined : search.attentionCursor,
     onRailRetaining,
+    search.attention === 'open' ? search : {},
+    search.attention === 'open',
   )
+  const { attention, attentionItems, attentionGroups, loadedItems } = queue
   const selectedIdentity = useMemo(
     () =>
       search.preview
@@ -541,7 +548,16 @@ export default function LibraryPage({
   const pendingState =
     linkPending &&
     linkPendingState(linkPending, preparationState.data, detail.data?.target.connection)
+  const queueNavigation = useAttentionNavigation({
+    search,
+    queue,
+    select: selectFromQueue,
+    selectedLibrary: detail.data?.target.library,
+    selectedDestination: selected?.destination,
+    selectedNeedsAttention: selected?.needsAttention === true,
+  })
   const controller = useReviewDecisionController({
+    onAnswered: queueNavigation.answered,
     reviewCaseId: selectedReviewCaseId,
     linkNotice,
     linkPending: linkPending !== null,
@@ -681,7 +697,7 @@ export default function LibraryPage({
     detailFailed: detail.isError,
   })
   const staleCoverNotice = staleCover.notice
-  const routeIdentity = `${search.lens}:${search.q ?? ''}:${search.cursor ?? ''}:${search.attentionCursor ?? ''}:${openedAs}:${search.attention ?? ''}:${search.preparation ?? ''}`
+  const routeIdentity = `${search.lens}:${search.q ?? ''}:${search.cursor ?? ''}:${search.attentionCursor ?? ''}:${openedAs}:${search.attention ?? ''}:${search.attentionDetail ?? ''}:${search.preparation ?? ''}`
   useRouteReadyFocus(routeIdentity, true, searchRequestedFromRef)
   // Where focus was when the address chose a run: the page itself on arrival,
   // or the control that chose it.
@@ -737,98 +753,23 @@ export default function LibraryPage({
   const selectedDetailReady =
     !preparationSelected &&
     Boolean(search.preview) &&
-    search.attention !== 'open' &&
+    (search.attention !== 'open' || !compactLayout || queueDetailOpen) &&
     Boolean(displayedIdentity) &&
     !selectedReadLoading &&
     !selectedReadError
-  useEffect(() => {
-    selectedDetailRetry.current = null
-    selectedDetailShown.current = null
-  }, [search.preview])
-  // A read with no data goes back to pending when retried, so the loading line
-  // replaces its Try again: the workspace, which stays, holds focus until the
-  // settled read takes it. A read that still holds data keeps Try again
-  // mounted, and focus stays on it.
-  const holdSelectedRetry = (replaced: boolean) => {
-    selectedDetailRetry.current = search.preview ?? null
-    if (replaced)
-      document
-        .querySelector<HTMLElement>('#main-content .workspace-detail')
-        ?.focus({ preventScroll: true })
-  }
-  useEffect(() => {
-    // An error is settled only once it renders: while another read is still
-    // in flight the work shows as loading, and its Try again or Reload does
-    // not exist yet to take focus.
-    const selectedDetailSettled = selectedDetailReady || (selectedReadError && !selectedReadLoading)
-    if (!selectedDetailSettled) return
-    const workspace = document.querySelector<HTMLElement>('#main-content .workspace-detail')
-    const active = document.activeElement
-    // A selected-work retry holds focus on the workspace while it reads.
-    const restoreAfterRetry =
-      selectedDetailRetry.current === search.preview &&
-      (active === document.body || active === workspace)
-    if (workspace && active === workspace && selectedDetailReady)
-      workspace.querySelector<HTMLElement>('[data-route-focus]')?.focus({ preventScroll: true })
-    else if (restoreAfterRetry) {
-      if (selectedReadError) selectedDetailRetryButton.current?.focus({ preventScroll: true })
-      else
-        workspace?.querySelector<HTMLElement>('[data-route-focus]')?.focus({ preventScroll: true })
-    }
-    selectedDetailRetry.current = null
-    if (selectedDetailReady) selectedDetailShown.current = search.preview ?? null
-    // A retried read that fails again with its Try again still mounted
-    // changes none of the states above: its new error is what settles it.
-  }, [
+  const holdSelectedRetry = useSelectedWorkFocus({
+    preview: search.preview,
+    field: search.field,
+    selectedDetailReady,
     selectedReadError,
     selectedReadLoading,
     selectedReadStale,
-    search.preview,
-    selectedDetailReady,
-    detail.errorUpdateCount,
-    attention.errorUpdateCount,
-  ])
-  // A work chosen from the attention queue takes focus on its header without
-  // scrolling. With enlarged text the header can sit below the fold, or under
-  // the masthead, so once it holds focus it is brought fully into view; the
-  // page's scroll padding keeps it clear of the masthead (#1487). Where Back to
-  // works leads the work, the reveal starts there instead, so it stays in view
-  // with the header beneath it, as much of it as the screen holds (#1530).
-  useEffect(() => {
-    if (!revealQueueChoice.current || !(selectedDetailReady || selectedReadError)) return
-    revealQueueChoice.current = false
-    let revealFrame = 0
-    const focusFrame = requestAnimationFrame(() => {
-      revealFrame = requestAnimationFrame(() => {
-        const active = document.activeElement
-        if (!(active instanceof HTMLElement && active.closest('#main-content .workspace-detail')))
-          return
-        const back = document.querySelector<HTMLElement>('.compact-workspace-back')
-        if (!back?.getClientRects().length) {
-          active.scrollIntoView({ block: 'nearest' })
-          return
-        }
-        const masthead = document.querySelector<HTMLElement>('.masthead')?.getBoundingClientRect()
-        const clear = Math.max(0, masthead?.bottom ?? 0)
-        const top = back.getBoundingClientRect().top
-        if (top < clear || active.getBoundingClientRect().bottom > window.innerHeight)
-          window.scrollBy({ top: top - clear })
-      })
-    })
-    return () => {
-      cancelAnimationFrame(focusFrame)
-      cancelAnimationFrame(revealFrame)
-    }
-  }, [search.preview, search.field, selectedDetailReady, selectedReadError])
-  // A detail that was shown and then could not be read again, as after a
-  // command whose follow-up reads fail, takes away the control that had focus;
-  // its Try again takes focus rather than the page (#1288).
-  useEffect(() => {
-    if (!search.preview || !selectedReadError || leaving) return
-    if (document.activeElement !== document.body) return
-    if (selectedDetailShown.current !== search.preview) return
-    selectedDetailRetryButton.current?.focus({ preventScroll: true })
-  }, [leaving, search.preview, selectedReadError])
+    leaving,
+    detailErrors: detail.errorUpdateCount,
+    attentionErrors: attention.errorUpdateCount,
+    selectedDetailRetryButton,
+    revealQueueChoiceRef: revealQueueChoice,
+  })
   useEffect(() => {
     currentSearch.current = search
   }, [search])
@@ -889,6 +830,7 @@ export default function LibraryPage({
   }, [selected?.destination, selectedReviewCaseId])
   const automaticHandling = useAutomaticHandling(selected, selectedReviewCaseId)
   const attentionFocus = useAttentionRail(search.attention, {
+    detail: queueDetailOpen,
     rail: attentionRail,
     heading: attentionHeading,
     toggle: attentionToggle,
@@ -912,7 +854,8 @@ export default function LibraryPage({
         searchPending ||
         currentSearch.current.preview ||
         currentSearch.current.work ||
-        currentSearch.current.preparation
+        currentSearch.current.preparation ||
+        currentSearch.current.attention === 'open'
       )
         return
       const first =
@@ -1012,8 +955,7 @@ export default function LibraryPage({
     changeAttention(false)
   }
   const changeAttention = (open: boolean) => {
-    // Only a narrow rail covers the work; from 761px it overlays the page,
-    // which stays where it was with the toggle in view.
+    // At 760px and below, closing the queue over an open work reveals that work.
     if (!open) {
       revealWorkspace.current = Boolean(search.preview ?? search.work) && narrowWidth()
       attentionFocus.cancelOpeningReveal()
@@ -1041,6 +983,7 @@ export default function LibraryPage({
     authoredDescription?: DecisionCommand['authoredDescription'],
   ) => {
     const idempotencyKey = requestKey()
+    queueNavigation.beginAnswer()
     setOwnerCommand(null)
     setOwnerNotice(null)
     setFrozenFieldOrders((current) =>
@@ -1088,32 +1031,37 @@ export default function LibraryPage({
         delete next.preview
         delete next.work
         delete next.field
-        delete next.attention
+        delete next.attentionDetail
         delete next.preparation
         return next
       },
     })
   }
-  const selectFromQueue = (
+  async function selectFromQueue(
     reviewCaseId: string,
     field: string,
     attentionCursor: string | undefined,
-  ) => {
+  ) {
     if (attention.isPlaceholderData) return
+    attentionFocus.cancelOpeningReveal()
     revealWorkspace.current = compactWidth()
     revealQueueChoice.current = true
+    advanceFocus.current =
+      search.attentionDetail === 'open' && reviewCaseId === selectedReviewCaseId
     if (reviewCaseId !== selectedReviewCaseId)
       setExpandedChoiceState({ work: reviewCaseId, keys: new Set() })
     setComplete(null)
     setCompletionInspection(null)
-    void navigate({
+    await navigate({
       resetScroll: !revealWorkspace.current,
       search: (current) => {
+        if (librarySearchIdentity(current) !== searchIdentity) return current
         const next = { ...current, preview: reviewCaseId, field }
         if (attentionCursor) next.attentionCursor = attentionCursor
         else delete next.attentionCursor
         delete next.work
-        delete next.attention
+        next.attention = 'open'
+        next.attentionDetail = 'open'
         delete next.preparation
         return next
       },
@@ -1164,7 +1112,10 @@ export default function LibraryPage({
         </button>
         <ReviewKeys
           ready={
-            !(preparationSelected || search.attention === 'open') &&
+            !(
+              preparationSelected ||
+              (search.attention === 'open' && compactLayout && !queueDetailOpen)
+            ) &&
             !(controller.recording || controller.reloadRequired) &&
             // A waiting work shows no decision a key could make, checked or not.
             (linkPending !== null || !controller.checking) &&
@@ -1177,51 +1128,79 @@ export default function LibraryPage({
       <SourceDetailsCue />
       <FirstReviewGuide
         first={attention.isPlaceholderData ? undefined : attentionItems[0]}
-        onOpen={selectFromQueue}
+        onOpen={(id, field, cursor) => void selectFromQueue(id, field, cursor)}
       />
       <div
-        className={`library-workspace${hasSelection ? ' has-selection' : ''}${search.attention === 'open' ? ' attention-open' : ''}`}
+        className={`library-workspace${hasSelection ? ' has-selection' : ''}${search.attention === 'open' ? ' attention-open' : ''}${queueDetailOpen ? ' attention-detail' : ''}`}
       >
-        {hasSelection && search.attention !== 'open' ? (
+        {hasSelection && (search.attention !== 'open' || queueDetailOpen) ? (
           <button className="compact-workspace-back" type="button" onClick={clearSelection}>
-            Back to works
+            {search.attention === 'open' ? 'Back to Attention' : 'Back to works'}
           </button>
         ) : null}
-        <LibraryWorks
+        <AttentionRail
           search={search}
-          data={data}
-          works={works}
-          retained={retained}
-          failed={failed}
-          error={error}
-          retry={retry}
-          summaryCounts={summary.data?.counts}
-          summaryUnavailable={summary.isError}
-          presentation={presentation}
-          reconnecting={preparationState.reconnecting}
-          recoveryRequired={preparationState.data?.recovery_required ?? false}
-          preparationSelected={preparationSelected}
-          onSelectPreparation={(runId) =>
-            void navigate({
-              search: (current) => {
-                const next = { ...current, preparation: runId }
-                delete next.attention
-                return next
-              },
-            })
+          countText={
+            attention.data === undefined
+              ? attention.isError
+                ? 'Count unavailable'
+                : 'Counting questions…'
+              : `${attentionItems.length.toLocaleString('en-US')} ${attentionItems.length === 1 ? 'question' : 'questions'} · ${attentionGroups.length.toLocaleString('en-US')} ${attentionGroups.length === 1 ? 'work' : 'works'}${attention.hasNextPage || attention.isPlaceholderData || attention.isError ? ' loaded' : ''}`
           }
-          noLibraryConnected={noLibraryConnected}
-          selectedWork={selectedWork}
-          openRow={selectedRow}
+          loadedItems={loadedItems}
           queryText={queryText}
           runSearch={runSearch}
           submitSearch={submitSearch}
-          select={select}
-          movePage={movePage}
-          lensIntent={lensIntent}
-          workIntent={workIntent}
-          pageIntent={pageIntent}
+          changeFilter={changeAttentionFilter}
+          attention={attention}
+          attentionItems={attentionItems}
+          attentionGroups={attentionGroups}
+          attentionRail={attentionRail}
+          attentionHeading={attentionHeading}
+          selected={selected}
+          closeAttention={closeAttention}
+          clearSearch={() => runSearch('', true)}
+          selectFromQueue={(id, field, cursor) => void selectFromQueue(id, field, cursor)}
+          restartSentence={railRestartSentence}
         />
+        {search.attention !== 'open' ? (
+          <LibraryWorks
+            search={search}
+            data={data}
+            works={works}
+            retained={retained}
+            failed={failed}
+            error={error}
+            retry={retry}
+            summaryCounts={summary.data?.counts}
+            summaryUnavailable={summary.isError}
+            presentation={presentation}
+            reconnecting={preparationState.reconnecting}
+            recoveryRequired={preparationState.data?.recovery_required ?? false}
+            preparationSelected={preparationSelected}
+            onSelectPreparation={(runId) =>
+              void navigate({
+                search: (current) => {
+                  const next = { ...current, preparation: runId }
+                  delete next.attention
+                  return next
+                },
+              })
+            }
+            noLibraryConnected={noLibraryConnected}
+            selectedWork={selectedWork}
+            openRow={selectedRow}
+            queryText={queryText}
+            runSearch={runSearch}
+            submitSearch={submitSearch}
+            select={select}
+            returnPositionRef={listPosition}
+            movePage={movePage}
+            lensIntent={lensIntent}
+            workIntent={workIntent}
+            pageIntent={pageIntent}
+          />
+        ) : null}
         <section
           className="workspace-detail"
           // Preparation states its own progress in one status line; the whole
@@ -1230,7 +1209,7 @@ export default function LibraryPage({
           tabIndex={-1}
           {...(!selectedWork &&
           search.preview &&
-          search.attention !== 'open' &&
+          (search.attention !== 'open' || search.attentionDetail === 'open') &&
           (!displayedIdentity || selectedReadLoading || selectedReadError)
             ? { 'data-route-focus': 'true' }
             : {})}
@@ -1362,6 +1341,9 @@ export default function LibraryPage({
                 givenUp={detail.data.checkGivenUp}
                 http={http}
               />
+              {search.attention === 'open' ? (
+                <QuestionNavigation navigation={queueNavigation} recording={controller.recording} />
+              ) : null}
               <FieldFilmstrip
                 title={displayedIdentity.title}
                 fields={renderedRailFields}
@@ -1438,7 +1420,9 @@ export default function LibraryPage({
                   reviewCaseId={selectedReviewCaseId}
                   mediaKind={detail.data.target.mediaKind}
                   seriesSetAside={seriesSetAside(detail.data)}
-                  controller={controller}
+                  controller={
+                    queueNavigation.locatingAnswer ? { ...controller, checking: true } : controller
+                  }
                   inspectingCompletion={complete?.id === selectedReviewCaseId}
                   backToCompletion={() => setCompletionInspection(null)}
                   expandedChoices={expandedChoices}
@@ -1494,34 +1478,6 @@ export default function LibraryPage({
             </>
           )}
         </section>
-        <AttentionRail
-          search={search}
-          countText={
-            search.q && !data
-              ? failed
-                ? 'Count unavailable'
-                : 'Counting works…'
-              : summaryAttention === undefined
-                ? !summary.isError
-                  ? 'Counting works…'
-                  : search.q
-                    ? `Matching: ${workCount(data?.counts.attention ?? 0)} needing you`
-                    : 'Count unavailable'
-                : !search.q
-                  ? `${workCount(summaryAttention)} ${summaryAttention === 1 ? 'needs' : 'need'} you`
-                  : `Matching: ${(data?.counts.attention ?? 0).toLocaleString('en-US')} of ${workCount(summaryAttention)} needing you`
-          }
-          attention={attention}
-          attentionItems={attentionItems}
-          attentionGroups={attentionGroups}
-          attentionRail={attentionRail}
-          attentionHeading={attentionHeading}
-          selected={selected}
-          closeAttention={closeAttention}
-          clearSearch={() => runSearch('')}
-          selectFromQueue={selectFromQueue}
-          restartSentence={railRestartSentence}
-        />
       </div>
     </div>
   )

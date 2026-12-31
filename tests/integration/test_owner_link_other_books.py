@@ -11,7 +11,10 @@ from pathlib import Path
 import pytest
 
 from mechanical_librarian.application.metadata_report import ProviderBinding
-from mechanical_librarian.domain.dropped_volume import labels_number_two_volumes
+from mechanical_librarian.domain.dropped_volume import (
+    labels_number_two_volumes,
+    volume_labels,
+)
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
@@ -215,6 +218,8 @@ def test_a_linked_volume_is_not_another_number_of_its_series(
         ("Book 3", True),
         ("Harbour Saga II", False),
         ("Harbour Saga, #2.0", False),
+        # The second number adds to the first and does not replace it.
+        ("Harbour Saga, #2, Part 1", False),
         # One book can be in two series, or in a series inside another.
         ("Tide Cycle, #3", False),
         ("A Harbour Saga Novel, Tide Book 1", False),
@@ -226,6 +231,17 @@ def test_a_linked_volume_is_not_another_number_of_its_series(
 def test_labels_of_one_series_number_two_volumes(other: str, two_volumes: bool) -> None:
     assert labels_number_two_volumes("Harbour Saga, #2", other) is two_volumes
     assert labels_number_two_volumes(other, "Harbour Saga, #2") is two_volumes
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        pytest.param(f"Harbour Saga 3: {LINKED_TITLE}", id="label-first"),
+        pytest.param(f"{LINKED_TITLE}: Harbour Saga 3", id="label-last"),
+    ],
+)
+def test_a_label_is_read_on_either_side_of_a_colon(title: str) -> None:
+    assert list(volume_labels(title)) == [("Harbour Saga 3", LINKED_TITLE)]
 
 
 def test_a_files_names_without_a_role_do_not_decide_a_links_own(

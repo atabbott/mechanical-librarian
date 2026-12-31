@@ -1,6 +1,6 @@
 # Review keys
 
-In Library's Works view, single keys review the open work one field at a time.
+In Library, single keys review the open work or Attention question.
 A key presses the control it names on screen, so it records exactly what that
 control records.
 
@@ -13,14 +13,15 @@ control records.
 | U | Withdraws your choice for the open field, as Withdraw does. |
 | ? | Lists these keys. |
 
-J and K step through the fields shown and skip those behind `Show N more
+In Attention, J and K move through outstanding questions across works.
+Otherwise, they step through the fields shown and skip those behind `Show N more
 fields`. They stop at the first and last work on the page. A value or control
 that is not wholly on screen is brought into view first, and the next press
 uses it.
 
 Keys act while focus is in Library, not in the masthead. They do nothing while
-you type, while a form or Attention is open, while a choice is recording, or
-with Ctrl, Alt or Command held. A key whose control is not offered does
+you type, while a form is open or focus is in the Attention list, while a choice is recording, or
+with Ctrl, Alt or Command held. Hidden compact detail never receives a choice. A key whose control is not offered does
 nothing: while a work waits for options from its [book
 link](find-this-book.md#after-a-link-changes), only J, K and ? act.
 

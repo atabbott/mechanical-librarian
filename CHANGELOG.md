@@ -21,6 +21,11 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- Attention stays beside the work in place of the work list, with library,
+  field and reason filters. Move through outstanding questions across books,
+  skip without deciding, and advance after a confirmed answer while keeping
+  the full field ribbon and editor (#3055, #2815).
+
 - **Derived regeneration required.** A new install fills an audiobook's empty
   ASIN by itself once the recording is confirmed. Automatic leaves the ASIN to
   you when the file's narrators share no name with the record's, or when the
@@ -34,6 +39,8 @@ brackets are GitHub issues.
   and authors match, whatever subtitle, series or translator is written beside
   them. Records of a volume, part, collection, study guide or adaptation still
   ask (#3075).
+- Opening, searching and filtering Activity no longer runs the check of its
+  stored history, which now runs between requests (#3069).
 - **Derived regeneration required.** When two sources that are both this book
   give different series, Automatic now asks. It could write one of them when
   the title held the other's name, as "Tide Cycle and the Glass Harbour" holds
@@ -72,15 +79,26 @@ brackets are GitHub issues.
   saved something of its own during the check. If the check is interrupted it
   asks again by itself, and it checks again when a library gets its first
   prepared change (#2990, #2995).
+- Settings separates source waits needing you from automatic retries and puts
+  recovery beside the identifiable source account. Its save summary lists each
+  newly covered library once, with scan timing and known cover-review use
+  (#3058).
 - Adding back a library is no longer refused when you removed it before turning
   Automatic on. Its books are decided in Automatic once it is added, also when
   you add it at the moment you turn Automatic on (#2953, #3048).
+- Library policy shows its active Automatic field count, separate write status
+  and prepared automatic changes, with current and new values to inspect.
+  Returning from Preview now reviews existing work and permissions before
+  turning Automatic on (#3057).
 - Two books prepared at the same time that share cover pictures no longer ask
   the reviewer about those pictures twice. The second waits for the first
   answer and uses it, or asks by itself where the first request failed (#3016).
 - Opening a work from Names, Genres or File health keeps that work open while
   Library reads an earlier search for it again. It used to open Library with no
   work chosen if the earlier answer did not list the work (#2960).
+- On phones, Library uses one view picker and a compact work heading, leaving
+  search, filters and the first books closer to hand. Back to works keeps the
+  same filtered list and position (#3056).
 - **Derived regeneration required.** With Book matching at "Same title and
   any author", a title, subtitle or series that only the wider match offers
   now counts in Library, Attention and the progress totals. The book's page

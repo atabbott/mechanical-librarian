@@ -199,7 +199,9 @@ export function SelectedWorkHeader({
     <header
       className="selected-work-header"
       tabIndex={-1}
-      {...(search.preview && search.attention !== 'open' ? { 'data-route-focus': 'true' } : {})}
+      {...(search.preview && (search.attention !== 'open' || search.attentionDetail === 'open')
+        ? { 'data-route-focus': 'true' }
+        : {})}
     >
       <BookMark title={identity.title} cover={cover} />
       <div>

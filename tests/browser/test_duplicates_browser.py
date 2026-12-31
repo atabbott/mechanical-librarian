@@ -375,18 +375,20 @@ def test_comparison_details_and_leaving_with_choices_keep_keyboard_focus(
         expect(notes).to_be_in_viewport()
         selected = page.get_by_role("checkbox", name="Select The Salt Road")
         selected.check()
-        works = page.get_by_role("button", name="Works", exact=True)
-        works.click()
+        works = page.get_by_role("combobox", name="Library view")
+        works.focus()
+        works.select_option("works")
         dialog = page.get_by_role("dialog", name="Leave Duplicates?")
         expect(dialog.get_by_role("button", name="Stay in Duplicates")).to_be_focused()
         page.keyboard.press("Escape")
         expect(dialog).to_have_count(0)
         expect(works).to_be_focused()
         expect(selected).to_be_checked()
-        works.click()
+        works.focus()
+        works.select_option("works")
         dialog.get_by_role("button", name="Leave and clear choices").click()
         expect(page.get_by_role("heading", name="Works", exact=True)).to_be_visible()
-        page.get_by_role("button", name="Duplicates", exact=True).click()
+        page.get_by_role("combobox", name="Library view").select_option("duplicates")
         expect(selected).not_to_be_checked()
     finally:
         context.close()
@@ -467,7 +469,7 @@ def test_320_pixels_with_200_percent_text_reads_whole_in_both_themes(
             expect(_list(page)).to_be_visible()
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), f"{scheme} list"
             assert page.evaluate(_CUT_OFF) == [], f"{scheme} list"
-            page.get_by_role("button", name="Works", exact=True).click()
+            page.get_by_role("combobox", name="Library view").select_option("works")
             leave = page.get_by_role("dialog", name="Leave Duplicates?")
             expect(leave).to_be_visible()
             assert page.evaluate(_CUT_OFF) == [], f"{scheme} leave"

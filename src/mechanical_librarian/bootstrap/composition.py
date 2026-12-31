@@ -2316,8 +2316,7 @@ def _provider_throttling_reader(
 ) -> Callable[[], dict[str, object]]:
     """Bind the preparation read to this generation's recovery and keys."""
     keyed = {
-        item.name: "provider:" + item.name in credentials
-        for item in configuration.providers
+        p.name: "provider:" + p.name in credentials for p in configuration.providers
     }
     return lambda: provider_throttling_view(
         provider_recovery.throttling_snapshot(),
@@ -2325,6 +2324,7 @@ def _provider_throttling_reader(
         configuration.provider_recovery_generation,
         retry,
         provider_recovery.answered_sources(),
+        configuration.libraries,
     )
 
 

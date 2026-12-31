@@ -1,7 +1,7 @@
-// The Policy sidebar's safety controls: the Preview and Automatic posture,
+// The active Policy's safety controls: the Preview and Automatic posture,
 // the automatic pause, and recovery from a suspension. Moved out of the Policy
 // route under the route-size rule (#1571).
-import type { RefObject } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 
 import type {
   AutomaticSafetyView,
@@ -19,7 +19,13 @@ export const PolicySafety = ({
   pending,
   summaryRef,
   run,
+  writeStatus,
+  reviewScopeKnown,
+  reviewScope,
 }: {
+  reviewScopeKnown: boolean
+  reviewScope: () => void
+  writeStatus: string
   posture: PreviewPostureView
   safety: AutomaticSafetyView
   /** A policy command is in flight, so none of these may start another. */
@@ -29,6 +35,14 @@ export const PolicySafety = ({
   run: <P extends PolicyCommandPath>(action: P, body?: PolicyCommandBody<P>) => Promise<void>
 }) => {
   const { http } = useReviewContext()
+  const [reviewing, setReviewing] = useState(false)
+  // A review ends with Preview mode; entering Preview again starts without one.
+  if (reviewing && posture.posture !== 'preview') setReviewing(false)
+  const reviewRef = useRef<HTMLElement>(null)
+  const reviewTrigger = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (reviewing) reviewRef.current?.focus()
+  }, [reviewing])
   const sample = useQuery({
     queryKey: ['policy', 'preview-mode', 'sample'],
     queryFn: (queryContext) =>
@@ -74,9 +88,13 @@ export const PolicySafety = ({
           </button>
           <button
             disabled={pending || posture.posture !== 'preview'}
-            onClick={() => void run('preview-mode/confirm-automatic')}
+            ref={reviewTrigger}
+            onClick={() => {
+              reviewScope()
+              setReviewing(true)
+            }}
           >
-            Turn on Automatic
+            Review return to Automatic
           </button>
           <button
             disabled={pending}
@@ -93,6 +111,43 @@ export const PolicySafety = ({
             </button>
           ) : null}
         </div>
+        {reviewing ? (
+          <section
+            aria-label="Review return to Automatic"
+            className="cm-policy-return"
+            ref={reviewRef}
+            tabIndex={-1}
+          >
+            <strong>Resume automatic decisions?</strong>
+            <p>Existing results will be reconsidered. Your recorded choices stay in place.</p>
+            <p>
+              {writeStatus} Turning on Automatic grants no write permission. Existing permission can
+              allow prepared changes to be written.
+            </p>
+            {safety.paused || safety.global_suspension ? (
+              <p>Automatic will still wait until its pause and holds are released.</p>
+            ) : null}
+            <button
+              type="button"
+              disabled={pending}
+              onClick={() => {
+                setReviewing(false)
+                reviewTrigger.current?.focus()
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={pending || !reviewScopeKnown}
+              onClick={() => {
+                if (reviewScopeKnown) void run('preview-mode/confirm-automatic')
+              }}
+            >
+              Turn on Automatic
+            </button>
+          </section>
+        ) : null}
         {safety.category_suspensions.title_layout ? (
           <p>
             Automatic decides Title and subtitle again once this hold, the pause and any hold on all

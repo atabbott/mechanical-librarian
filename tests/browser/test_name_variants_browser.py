@@ -158,7 +158,7 @@ def test_the_wide_view_lists_groups_opens_one_and_pages_a_forms_works(
             'spacing, quotation marks, dashes or "Family, Given" order. Initials, '
             "accents and other spellings stay apart."
         )
-        expect(column.get_by_role("combobox", name="Library")).to_have_text(
+        expect(column.get_by_role("combobox", name="Library", exact=True)).to_have_text(
             "Spoken stories"
         )
         expect(
@@ -341,7 +341,7 @@ def test_a_library_with_none_says_so_and_the_choice_is_kept_in_the_address(
     try:
         page = _open(context)
         expect(_list(page)).to_be_visible()
-        page.get_by_role("combobox", name="Library").click()
+        page.get_by_role("combobox", name="Library", exact=True).click()
         page.get_by_role("option", name="Household ebooks").click()
         expect(
             page.get_by_text("No author or narrator appears under more than one form.")
@@ -352,7 +352,7 @@ def test_a_library_with_none_says_so_and_the_choice_is_kept_in_the_address(
         expect(page.get_by_role("group", name="Authors or narrators")).to_have_count(0)
         expect(page.locator(".workspace-detail")).to_have_count(0)
         page.reload()
-        expect(page.get_by_role("combobox", name="Library")).to_have_text(
+        expect(page.get_by_role("combobox", name="Library", exact=True)).to_have_text(
             "Household ebooks"
         )
     finally:
@@ -368,7 +368,7 @@ def test_every_control_answers_the_keyboard(browser: Browser) -> None:
             "button", name="File health"
         ).focus()
         page.keyboard.press("Tab")
-        expect(page.get_by_role("combobox", name="Library")).to_be_focused()
+        expect(page.get_by_role("combobox", name="Library", exact=True)).to_be_focused()
         page.keyboard.press("Tab")
         authors = page.get_by_role("button", name="Authors", exact=True)
         expect(authors).to_be_focused()

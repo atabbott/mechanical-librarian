@@ -313,7 +313,7 @@ class _Probe:
         attention = page.get_by_role("button", name=re.compile(r"^Attention\b"))
         self._measure(page, "attention_status", attention.click)
         page.locator(".attention-rail").get_by_role(
-            "button", name="Close", exact=True
+            "button", name="All works", exact=True
         ).click()
         status = page.locator("button.status-trigger")
         if status.count():

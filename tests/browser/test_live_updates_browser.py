@@ -631,7 +631,8 @@ def test_preparation_run_shares_library_workspace_and_compacts_without_losing_st
                 assert "preview=" in page.url and "field=" in page.url
                 assert "preparation=" not in page.url
 
-                page.get_by_role("button", name="Back to works").click()
+                page.get_by_role("button", name="Back to Attention").click()
+                attention.get_by_role("button", name="All works", exact=True).click()
                 page.get_by_role(
                     "button", name=re.compile(r"^Preparing libraries\s*This run")
                 ).click()
