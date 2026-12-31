@@ -11615,6 +11615,71 @@ def test_finished_run_leaves_the_first_title_in_reach_and_keeps_its_draft(
         expect(first.get_by_text("Title draft")).to_have_count(0)
 
 
+@pytest.mark.parametrize("width", [1440, 390])
+def test_contextual_publisher_edit_keeps_the_attention_question(width: int) -> None:
+    """The real dialog and guarded request leave Genres unanswered (#1527)."""
+    from tests.support import genre_reports
+    from tests.support.owner_values import rewritten
+
+    report = rewritten(
+        genre_reports.genre_report(genres=("Fantasy",), current=("Drama",)),
+        publisher="Example House",
+    )
+    with (
+        patch.object(genre_reports, "genre_report", return_value=report),
+        _owner_page(touch=(width, 900), genre_fixture=("Fantasy",)) as (
+            page,
+            origin,
+            case_id,
+        ),
+    ):
+        page.goto(f"{origin}/library?lens=attention&preview={case_id}&field=genres")
+        genres = _field_tab(page, "Genres")
+        expect(genres).to_have_attribute("aria-current", "true")
+        before = _attention_destinations(page, case_id)
+        assert "genres" in before
+        panel = page.locator(".automatic-resolution-details")
+        expect(panel).not_to_have_attribute("open", "")
+        panel.locator("summary").click()
+        edit = panel.get_by_role("button", name="Edit Publisher", exact=True)
+        row = panel.locator(
+            ".automatic-resolution-row",
+            has=page.get_by_role("button", name="Edit Publisher", exact=True),
+        )
+        name = row.locator("strong")
+        assert (
+            name.bounding_box()["x"] + name.bounding_box()["width"]
+            <= edit.bounding_box()["x"]
+        )
+        assert edit.bounding_box()["height"] >= 44
+        edit.click()
+        dialog = page.get_by_role("dialog", name="Edit Publisher", exact=True)
+        field = dialog.get_by_role("textbox", name="Your value for Publisher")
+        expect(field).to_be_focused()
+        expect(field).to_have_value("Example House")
+        field.fill("New House")
+        dialog.get_by_role("button", name="Close", exact=True).click()
+        expect(edit).to_be_focused()
+        edit.click()
+        expect(field).to_have_value("New House")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        set_root_text(page, "200%")
+        assert dialog.evaluate("element => element.scrollWidth <= element.clientWidth")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        set_root_text(page, "")
+        with page.expect_response(
+            lambda response: response.url.endswith("/decisions")
+        ) as saved:
+            dialog.get_by_role("button", name="Record this value", exact=True).click()
+        assert saved.value.status == 200
+        assert saved.value.json()["destination"] == "publisher"
+        expect(dialog).to_have_count(0)
+        expect(genres).to_have_attribute("aria-current", "true")
+        expect(genres).to_be_focused()
+        assert _attention_destinations(page, case_id) == before
+        assert parse_qs(urlparse(page.url).query)["field"] == ["genres"]
+
+
 def test_owner_enters_a_title_at_enlarged_text():
     """B1: enter a value, see it recorded, with words whole at every width."""
     from tests.support.widened_text import _widen_text

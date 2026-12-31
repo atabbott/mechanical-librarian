@@ -14,6 +14,7 @@ import {
 import type { CaseDetailView, DecisionCommand, DecisionOutcome } from './api/http'
 import {
   authoredOwnerRecorded,
+  contextualEditable,
   formattedNoWayBackSentence,
   sameSelectedValue,
 } from './fieldDecision'
@@ -547,7 +548,12 @@ export const useReviewDecisionController = (page: ControllerPage) => {
       const refreshedField = refreshed?.fields.find(
         (field) => field.destination === command.destination,
       )
-      if (refreshedField && !choiceAvailable(refreshedField)) forget(caseId, command)
+      const contextualEntry =
+        command.outcome === 'owner_entered' &&
+        refreshedField !== undefined &&
+        contextualEditable(refreshedField)
+      if (refreshedField && !choiceAvailable(refreshedField) && !contextualEntry)
+        forget(caseId, command)
       if (classifyDecisionFailure(error) === 'stale') {
         // Stale authority has no local outcome. Drop this attempt before
         // returning to Library so reopening a current replacement cannot
@@ -632,6 +638,7 @@ export const useReviewDecisionController = (page: ControllerPage) => {
       if (
         refreshedField &&
         !choiceAvailable(refreshedField) &&
+        !contextualEntry &&
         retryableDecisionFailure(error) &&
         !(error instanceof CsrfRenewedError)
       ) {

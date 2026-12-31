@@ -53,6 +53,9 @@ brackets are GitHub issues.
   "Translation", "Adaptation" or "Abridged" can be matched again. The word now
   refuses a record only where it labels the edition, as in "(Abridged)" or ": A
   New Translation" (#3004).
+- Subtitle and Publisher can be edited beside their pin under No change when
+  owner entry is available. Close keeps the draft in this tab; a changed field
+  must be reviewed before recording it (#1527).
 - **Derived regeneration required.** Saving a wider Book matching now also fills
   empty descriptions, genres and series on finished books that had nothing left
   to decide. They used to wait for their next read (#2927).

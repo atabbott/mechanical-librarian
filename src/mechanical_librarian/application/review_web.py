@@ -2615,7 +2615,16 @@ class InspectCurrentReviewCase:
         )
         if inventory_role == "omitted":
             return None
-        if inventory_role == "contextual":
+        if inventory_role == "contextual" and not (
+            destination in {"subtitle", "publisher"}
+            and classification.cause == "nothing_to_decide"
+            and pin_state is None
+            and owner_control is not None
+            and owner_control["entry"] is not None
+            and type(owner_control["current"]) is str
+            and bool(owner_control["current"])
+            and not policy_ignored_proposal(proposal)
+        ):
             owner_control = None
         return self._field_document(
             context,
@@ -3472,12 +3481,14 @@ class RecordHumanDecision:
             previous = None
             written: tuple[object] | None = None
             if outcome == "owner_entered":
-                # A contextual row offers no owner entry, so it takes none. An
-                # applied genre answer is not one typed there: a work holds
+                # Only the narrow contextual editor presented by the current
+                # read model accepts entry. An applied genre answer is not
+                # one typed there: a work holds
                 # the name whether or not a source offers it genres (#1347).
                 if applied is None and any(
                     field["destination"] == destination
                     and field["inventory_role"] == "contextual"
+                    and field["owner_control"] is None
                     for field in cast(
                         "list[dict[str, object]]",
                         InspectCurrentReviewCase(self._repository).run(review_case_id)[

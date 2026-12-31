@@ -307,7 +307,13 @@ Field tabs remain after decisions and show status:
 Empty fields with no proposal sit behind one `Show N more fields` tab, and
 fields with nothing to decide in one closed panel headed `No change:` and their
 names. The heading counts any field waiting, unavailable or pinned; each row
-gives its value and reason, unchanged rows a pin.
+gives its value and reason, unchanged rows a pin. An unchanged, nonempty
+Subtitle or Publisher with no alternative and with owner entry available adds
+Edit beside the pin. Its single-field dialog leaves the ribbon selected where
+it was. Close keeps the draft in this tab; Discard draft removes it. If the
+field changes, the dialog compares the original, current value and draft and
+requires review before recording. Clearing asks for confirmation. Ignored,
+pinned, pending and unsupported fields offer no contextual editor.
 
 The canvas shows the question, its reason and choices under Keep current value
 and Choose a new value. Cards carry known sources, Evidence and a pin.

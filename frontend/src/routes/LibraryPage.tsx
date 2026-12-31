@@ -22,7 +22,6 @@ import {
   useSyncExternalStore,
 } from 'react'
 import type { QueryExecuteOptions, QueryKey } from '@tanstack/react-query'
-
 import { BuildMismatchError } from '../api/http'
 import type {
   DecisionCommand,
@@ -57,8 +56,7 @@ import { useLinkPendingArrival } from '../linkPendingArrival'
 import { useOpenedWork } from '../openedWork'
 import { emptyUnproposed, primaryField, railOffers } from '../reviewChoiceCounts'
 import { advancePresentationSettled } from '../reviewAdvancePresentation'
-
-import { completionRecorded, type ReviewField } from '../fieldDecision'
+import { completionRecorded, fieldCommand, type ReviewField } from '../fieldDecision'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { CaseCheckingLine } from '../components/CaseCheckingLine'
 import { ReviewCompletion } from './ReviewCompletion'
@@ -111,7 +109,6 @@ const useMediaMatch = (query: string) =>
   )
 const narrowWidth = () =>
   typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 760px)').matches
-
 export default function LibraryPage({
   data,
   retained,
@@ -992,34 +989,9 @@ export default function LibraryPage({
         ? { ...current, [selectedReviewCaseId]: currentActionableDestinations }
         : current,
     )
-    controller.submit({
-      destination: field.destination,
-      outcome,
-      proposalId: field.proposalId,
-      selectedValue,
-      targetFingerprint: field.targetFingerprint,
-      offerDigest: field.offerDigest,
-      idempotencyKey,
-      ...(field.coverConsideration
-        ? {
-            considerationId: field.coverConsideration.id,
-            coverConfirmation: {
-              expected_selection_id: field.currentCoverSelectionId ?? null,
-              confirm_unverified_match:
-                outcome === 'accept' &&
-                field.coverConsideration.candidates.some(
-                  (candidate) =>
-                    candidate.artifactId === selectedValue?.value &&
-                    candidate.matchState === 'match_not_confirmed',
-                ),
-            },
-          }
-        : {}),
-      ...(authoredDescription ? { authoredDescription } : {}),
-      ...(outcome === 'pin'
-        ? { expectedDecisionId: field.humanDecision?.decision_id ?? null }
-        : {}),
-    })
+    controller.submit(
+      fieldCommand(field, outcome, selectedValue, idempotencyKey, authoredDescription),
+    )
     return idempotencyKey
   }
   const clearSelection = () => {
@@ -1462,16 +1434,16 @@ export default function LibraryPage({
                   />
                 </section>
               ) : null}
-              {contextualFields.length ? (
-                <ContextualFields
-                  key={openedAs}
-                  fields={contextualFields}
-                  pinsHidden={linkPending !== null}
-                  controller={controller}
-                  choose={choose}
-                  notice={ownerNotice?.caseId === selectedReviewCaseId ? ownerNotice : null}
-                />
-              ) : null}
+              <ContextualFields
+                key={openedAs}
+                fields={contextualFields}
+                detail={detail.data}
+                entryProgress={controller.phase}
+                pinsHidden={linkPending !== null}
+                controller={controller}
+                choose={choose}
+                notice={ownerNotice?.caseId === selectedReviewCaseId ? ownerNotice : null}
+              />
               <WorkSources
                 comparison={!linkPending && selectedMode.choiceMode}
                 outcomes={selectedRow?.preparationOutcomes ?? []}

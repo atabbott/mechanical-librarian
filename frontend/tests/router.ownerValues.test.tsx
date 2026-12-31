@@ -2855,3 +2855,166 @@ describe('Owner draft acknowledgement lifetime', () => {
     },
   )
 })
+
+const contextualPublisher: Field = {
+  ...contextTitle,
+  destination: 'publisher',
+  inventoryRole: 'contextual',
+  currentValue: 'Example House',
+  currentRaw: 'Example House',
+  proposedValues: [],
+  preservationOnly: false,
+  ownerControl: control({
+    current: 'Example House',
+    clear: true,
+    entry: { maxCharacters: 512, suggestions: [] },
+  }),
+}
+
+it('edits a contextual Publisher without moving the selected ribbon field', async () => {
+  const publisher = contextualPublisher
+  let fields = [contextTitle, publisher]
+  const http = owner(
+    () => fields,
+    async (caseId, command) => {
+      fields = [
+        contextTitle,
+        {
+          ...publisher,
+          inventoryRole: 'primary',
+          classification: 'human_recorded',
+          classificationCause: 'human_decided',
+          humanDecision: {
+            ...decision('owner_entered', command.selectedValue ?? null),
+            destination: 'publisher',
+            target_fingerprint: publisher.targetFingerprint,
+            proposal_id: publisher.proposalId,
+          },
+        },
+      ]
+      return {
+        ...recordedAcknowledgement(
+          { ...detail, id: caseId },
+          {
+            ...decision('owner_entered', command.selectedValue ?? null),
+            destination: 'publisher',
+            application: 'apply',
+            target_fingerprint: publisher.targetFingerprint,
+            proposal_id: publisher.proposalId,
+            schema_version: 'human-decision-ack-v2',
+            invalidation_sequences: [],
+          },
+        ),
+        confirmation: { status: 'confirmed', case: { ...detail, fields } },
+      }
+    },
+  )
+  const { router } = renderRoute('/library?lens=all&preview=case-1&field=title', http)
+  await screen.findByRole('region', { name: 'Your value for Title' })
+  const rail = screen.getByRole('navigation', { name: 'Review fields' })
+  const title = within(rail).getByRole('button', { name: /^Title/u })
+  expect(title).toHaveAttribute('aria-current', 'true')
+  await userEvent.click(screen.getByText('No change: Publisher'))
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+  await userEvent.clear(screen.getByRole('textbox', { name: 'Your value for Publisher' }))
+  await userEvent.type(
+    screen.getByRole('textbox', { name: 'Your value for Publisher' }),
+    'New House',
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Record this value' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  expect(sent(http)).toHaveLength(1)
+  expect(sent(http)[0]).toMatchObject({
+    destination: 'publisher',
+    outcome: 'owner_entered',
+    selectedValue: { kind: 'text', value: 'New House' },
+  })
+  expect(router.state.location.search.field).toBe('title')
+  expect(title).toHaveAttribute('aria-current', 'true')
+})
+
+it('allows a corrected contextual value after a definitive refusal', async () => {
+  const http = owner(
+    () => [contextTitle, contextualPublisher],
+    async () => {
+      throw new ApiError(422, 'owner_value_invalid')
+    },
+  )
+  await open(http)
+  await userEvent.click(screen.getByText('No change: Publisher'))
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+  await userEvent.clear(screen.getByRole('textbox', { name: 'Your value for Publisher' }))
+  await userEvent.type(
+    screen.getByRole('textbox', { name: 'Your value for Publisher' }),
+    'https://example.invalid',
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Record this value' }))
+  await waitFor(() =>
+    expect(within(screen.getByRole('dialog')).getByRole('alert')).not.toBeEmptyDOMElement(),
+  )
+  await userEvent.clear(screen.getByRole('textbox', { name: 'Your value for Publisher' }))
+  await userEvent.type(
+    screen.getByRole('textbox', { name: 'Your value for Publisher' }),
+    'Corrected House',
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Record this value' }))
+  await waitFor(() => expect(sent(http)).toHaveLength(2))
+  expect(sent(http)[1]?.selectedValue).toEqual({ kind: 'text', value: 'Corrected House' })
+  expect(sent(http)[1]?.idempotencyKey).not.toBe(sent(http)[0]?.idempotencyKey)
+})
+
+it('retries an uncertain contextual command with its original key and value', async () => {
+  const http = owner(
+    () => [contextTitle, contextualPublisher],
+    async () => {
+      throw new ApiError(503, 'persistence')
+    },
+  )
+  await open(http)
+  await userEvent.click(screen.getByText('No change: Publisher'))
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+  await userEvent.clear(screen.getByRole('textbox', { name: 'Your value for Publisher' }))
+  await userEvent.type(
+    screen.getByRole('textbox', { name: 'Your value for Publisher' }),
+    'New House',
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Record this value' }))
+  const retry = await screen.findByRole('button', { name: 'Try the same choice again' })
+  expect(screen.getByRole('button', { name: 'Record this value' })).toBeDisabled()
+  await userEvent.click(retry)
+  await waitFor(() => expect(sent(http)).toHaveLength(2))
+  expect(sent(http)[1]).toEqual(sent(http)[0])
+})
+
+it('retains a contextual draft when recording and the detail reload fail', async () => {
+  let unavailable = false
+  const http = owner(
+    () => [contextTitle, contextualPublisher],
+    async () => {
+      unavailable = true
+      throw new ApiError(503, 'persistence')
+    },
+  )
+  http.getCaseDetail.mockImplementation(async () => {
+    if (unavailable) throw new ApiError(503, 'unavailable')
+    return { ...detail, fields: [contextTitle, contextualPublisher] }
+  })
+  await open(http)
+  await userEvent.click(screen.getByText('No change: Publisher'))
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+  await userEvent.clear(screen.getByRole('textbox', { name: 'Your value for Publisher' }))
+  await userEvent.type(
+    screen.getByRole('textbox', { name: 'Your value for Publisher' }),
+    'New House',
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Record this value' }))
+  await screen.findByText(/Selected work could not be loaded/)
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  unavailable = false
+  await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  await userEvent.click(await screen.findByText('No change: Publisher'))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Edit Publisher' })).toBeEnabled())
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+  expect(screen.getByRole('textbox', { name: 'Your value for Publisher' })).toHaveValue('New House')
+  expect(sent(http)).toHaveLength(1)
+})
