@@ -224,7 +224,10 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
             ? 'Hold released. Automatic decides again once nothing else pauses or holds it.'
             : 'Updated.',
       })
-      if (action === 'automatic-safety/recover') safetySummaryRef.current?.focus()
+      // Changing mode disables the button that was pressed, or removes it, as
+      // releasing a hold does. The mode's own line keeps focus in the panel.
+      if (action === 'automatic-safety/recover' || action.startsWith('preview-mode/'))
+        safetySummaryRef.current?.focus()
       // The dismissed update took its focused button with it, and a retry that
       // reconciles the failures will take its own.
       if (action.endsWith('/acknowledge')) finishMessageRef.current?.focus()

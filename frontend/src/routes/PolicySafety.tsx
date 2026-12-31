@@ -36,6 +36,8 @@ export const PolicySafety = ({
 }) => {
   const { http } = useReviewContext()
   const [reviewing, setReviewing] = useState(false)
+  // A review ends with Preview mode; entering Preview again starts without one.
+  if (reviewing && posture.posture !== 'preview') setReviewing(false)
   const reviewRef = useRef<HTMLElement>(null)
   const reviewTrigger = useRef<HTMLButtonElement>(null)
   useEffect(() => {
@@ -109,7 +111,7 @@ export const PolicySafety = ({
             </button>
           ) : null}
         </div>
-        {reviewing && posture.posture === 'preview' ? (
+        {reviewing ? (
           <section
             aria-label="Review return to Automatic"
             className="cm-policy-return"

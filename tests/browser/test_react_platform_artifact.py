@@ -6116,6 +6116,8 @@ def test_policy_summary_starts_in_view_and_prepared_changes_fit() -> None:
                 page.goto("https://react-platform.invalid/policy")
                 heading = page.get_by_role("heading", name="Library policy")
                 expect(heading).to_be_focused()
+                # The page places this focus, so it draws no ring.
+                expect(heading).to_have_css("outline-style", "none")
                 page.evaluate(_TWO_FRAMES)
                 assert page.evaluate("scrollY") == 0
                 for target in (

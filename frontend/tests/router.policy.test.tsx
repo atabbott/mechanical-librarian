@@ -4866,6 +4866,40 @@ it('reviews the return from Preview before sending its existing command (#3057)'
   expect(http.activityCommand).not.toHaveBeenCalled()
 })
 
+it('keeps the mode panel open, and focus on its line, through each change of mode', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  const posture = (posture: 'automatic' | 'preview') => ({
+    schema_version: 'preview-posture-v1' as const,
+    posture,
+    authority: 'none' as const,
+    can_leave_preview: false as const,
+  })
+  const answer = vi.mocked(http.getPreviewPosture)
+  answer.mockResolvedValue(posture('automatic'))
+  const send = http.policyCommand
+  http.policyCommand = vi.fn<ReviewHttp['policyCommand']>(async (action, body) => {
+    answer.mockResolvedValue(posture(action === 'preview-mode/enter' ? 'preview' : 'automatic'))
+    return send(action, body)
+  })
+  renderRoute('/policy', http)
+  await user.click(await screen.findByText('Automatic is on'))
+  const panel = screen.getByRole('button', { name: 'Enter Preview mode' }).closest('details')
+  const line = panel?.querySelector('summary')
+  await user.click(screen.getByRole('button', { name: 'Enter Preview mode' }))
+  expect(await screen.findByText('Preview mode is on')).toBeVisible()
+  await waitFor(() => expect(line).toHaveFocus())
+  expect(panel).toHaveAttribute('open')
+  await user.click(screen.getByRole('button', { name: 'Review return to Automatic' }))
+  await user.click(screen.getByRole('button', { name: 'Turn on Automatic' }))
+  expect(await screen.findByText('Automatic is on')).toBeVisible()
+  await waitFor(() => expect(line).toHaveFocus())
+  expect(panel).toHaveAttribute('open')
+  await user.click(screen.getByRole('button', { name: 'Enter Preview mode' }))
+  await screen.findByText('Preview mode is on')
+  expect(screen.queryByRole('region', { name: 'Review return to Automatic' })).toBeNull()
+})
+
 it('keeps unavailable counts distinct from empty and retries the read (#3057)', async () => {
   const user = userEvent.setup()
   const http = createHttp()

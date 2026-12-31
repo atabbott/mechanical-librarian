@@ -102,7 +102,6 @@ export const PolicyAutomatic = ({
         <div>
           <PolicySafety
             {...safety}
-            key={safety.posture.posture}
             writeStatus={writeStatus}
             reviewScopeKnown={current !== undefined && !consent.isFetching}
             reviewScope={() => void consent.refetch()}

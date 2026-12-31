@@ -350,6 +350,7 @@ main { width:min(100%,98rem); margin:auto; padding:clamp(1rem,3vw,2.6rem); outli
 .cm-page-heading { display:flex; align-items:end; justify-content:space-between; gap:2rem; }
 .cm-page-heading h1, .cm-page-heading p { margin:0; }
 .cm-page-heading p { max-width:72ch; margin-top:.35rem; color:var(--soft); font-size:.8rem; line-height:1.5; }
+#policy-heading:focus { outline:none; }
 .cm-policy-route .cm-page-heading { margin-bottom:1.25rem; padding-bottom:1.25rem; border-bottom:2px solid var(--ink); }
 .cm-policy-editor { display:grid; grid-template-columns:minmax(230px,270px) minmax(0,1fr); align-items:start; overflow:clip; border:1px solid var(--line); border-radius:1rem; background:var(--surface); box-shadow:var(--shadow); }
 /* The rail is bounded by the window and scrolls itself. The sticky finish
