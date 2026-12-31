@@ -2870,6 +2870,20 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .settings-reviewer-removal { display:flex; flex-wrap:wrap; gap:.5rem; }
 .settings-reviewer-removal > p { flex-basis:100%; margin:0; font-size:.85rem; line-height:1.45; }
 
+.cm-policy-automatic { margin-block-end:1.25rem; padding:1rem; border:1px solid var(--line); border-radius:.75rem; background:var(--surface); }
+.cm-policy-summary { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr)); gap:.75rem 1.5rem; align-items:start; margin-bottom:.75rem; }
+.cm-policy-summary > *, .cm-policy-summary > div > * { min-width:0; }
+.cm-policy-summary p { margin:.3rem 0 0; font-size:.85rem; overflow-wrap:anywhere; }
+.cm-policy-summary .cm-policy-write-status, .cm-policy-prepared-counts > p:first-child { margin:0; font-weight:600; }
+.cm-policy-automatic .cm-policy-prepared .write-plan-values { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.cm-policy-prepared .write-plan-work { display:flex; flex-wrap:wrap; gap:.25rem .6rem; }
+.cm-policy-prepared .write-plan-why { margin-top:.25rem; }
+@media (max-width:760px) { .cm-policy-automatic .cm-policy-prepared .write-plan-values { grid-template-columns:minmax(0,1fr); } }
+.cm-policy-automatic .cm-policy-mode { margin:0; padding:0; border:0; }
+.cm-policy-automatic > a { display:inline-flex; align-items:center; min-height:44px; margin-inline-start:.75rem; }
+.cm-policy-automatic #policy-prepared-changes { margin-block:1rem; }
+.cm-policy-return { display:grid; gap:.5rem; padding:.75rem; border:1px solid var(--line); }
+
 /* Activity views share the Library navigation rhythm; only their current body mounts. */
 .activity-view-switch { display:flex; margin:0 0 1rem; }
 .activity-view-switch .cm-segmented { flex-wrap:wrap; }
@@ -2936,17 +2950,3 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .cm-activity-status.is-compact .cm-activity-status-copy { display:flex; flex-wrap:wrap; align-items:center; gap:.25rem .85rem; }
 .cm-activity-status.is-compact .cm-activity-status-copy :is(h2,p,a,button) { margin:0; }
 .cm-activity-status.is-compact:empty { display:none; }
-
-.cm-policy-automatic { margin-block-end:1.25rem; padding:1rem; border:1px solid var(--line); border-radius:.75rem; background:var(--surface); }
-.cm-policy-summary { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr)); gap:.75rem 1.5rem; align-items:start; margin-bottom:.75rem; }
-.cm-policy-summary > *, .cm-policy-summary > div > * { min-width:0; }
-.cm-policy-summary p { margin:.3rem 0 0; font-size:.85rem; overflow-wrap:anywhere; }
-.cm-policy-summary .cm-policy-write-status, .cm-policy-prepared-counts > p:first-child { margin:0; font-weight:600; }
-.cm-policy-automatic .cm-policy-prepared .write-plan-values { grid-template-columns:repeat(2,minmax(0,1fr)); }
-.cm-policy-prepared .write-plan-work { display:flex; flex-wrap:wrap; gap:.25rem .6rem; }
-.cm-policy-prepared .write-plan-why { margin-top:.25rem; }
-@media (max-width:760px) { .cm-policy-automatic .cm-policy-prepared .write-plan-values { grid-template-columns:minmax(0,1fr); } }
-.cm-policy-automatic .cm-policy-mode { margin:0; padding:0; border:0; }
-.cm-policy-automatic > a { display:inline-flex; align-items:center; min-height:44px; margin-inline-start:.75rem; }
-.cm-policy-automatic #policy-prepared-changes { margin-block:1rem; }
-.cm-policy-return { display:grid; gap:.5rem; padding:.75rem; border:1px solid var(--line); }
