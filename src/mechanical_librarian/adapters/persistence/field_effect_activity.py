@@ -39,6 +39,7 @@ from __future__ import annotations
 import hashlib
 import heapq
 import json
+import math
 import os
 import re
 import sqlite3
@@ -286,6 +287,10 @@ _ACTIVITY_CATCH_UP_STALLS = 4
 _ACTIVITY_PROJECTOR_GAP_SECONDS = 0.02
 _ACTIVITY_PROJECTOR_POLL_SECONDS = 1.0
 _ACTIVITY_PROJECTOR_COALESCE_SECONDS = 5.0
+# One of the projector's steps of the rolling sweep renders stored events again
+# for about this long, at least one, so a request or a writer that arrives
+# meanwhile waits for no more than that (#3069).
+_ACTIVITY_PROJECTOR_SWEEP_SECONDS = 0.1
 # Until a generation's facts serve, each request first takes bounded steps of
 # their build for about this long, at least one, so requests that keep the
 # reader busy cannot hold the projector off (ADR-0117).
@@ -2557,6 +2562,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         # have finished; until then requests serve the canonical path and run
         # none of that work, which the projector does (ADR-0117).
         self._activity_fact_ready = False
+        # Whether a projector is running to take the slices of the rolling
+        # sweep that reads owe; without one, each read takes its own (#3069).
+        self._activity_projecting = False
         self._activity_fact_stamp: (
             tuple[tuple[int, int], _ActivityDatabaseIdentity, Version] | None
         ) = None
@@ -6961,8 +6969,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         steps and finishes any remainder itself. It also takes every step of
         a new generation's start-up check, which requests never take: until
         that check and its pending projection finish, requests serve the
-        canonical path (ADR-0117). The work is derived and idempotent, reads
-        the application database only, and writes only the facts file.
+        canonical path (ADR-0117). Once caught up, it takes the slices of
+        the rolling sweep that requests owe, which they never wait for
+        (#3069). The work is derived and idempotent, reads the application
+        database only, and writes only the facts file.
 
         Given ``admitted``, it takes no step, and holds no read, until its
         generation is admitted: a long first read would otherwise hold the
@@ -6976,12 +6986,14 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         seen: object = None
         least: int | None = None
         stalls = 0
+        self._activity_projecting = True
         try:
             with (
                 nullcontext() if admission is None else admission.classify("background")
             ):
                 while not stop.is_set():
                     pause = _ACTIVITY_PROJECTOR_POLL_SECONDS
+                    owing = False
                     if admitted is not None and not admitted.is_set():
                         stop.wait(pause)
                         continue
@@ -7007,6 +7019,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                                 if head is None:
                                     code = "released"
                                     return
+                                sweep: float | None = None
                                 step = (
                                     not self._activity_fact_ready
                                     or not head.checked
@@ -7024,6 +7037,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                                     )
                                     if stamp is not None and stamp[0] == revision:
                                         behind_since = None
+                                        if store.owed:
+                                            step = True
+                                            sweep = _ACTIVITY_PROJECTOR_SWEEP_SECONDS
                                     else:
                                         # Coalesce a run of commits into one
                                         # refresh once they pause or age.
@@ -7043,11 +7059,20 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                                     head = None
                                 elif step:
                                     try:
-                                        self._activity_fact_step()
+                                        owed = store.owed
+                                        if sweep is None:
+                                            self._activity_fact_step()
+                                        else:
+                                            self._activity_fact_step(sweep)
                                     finally:
                                         self._readiness_window.release()
                                     behind_since = None
                                     head = self._activity_fact_status(store)
+                                    # A sweep step that a held file stopped
+                                    # waits for the next look.
+                                    owing = store.owed > 0 and (
+                                        sweep is None or store.owed < owed
+                                    )
                         finally:
                             lease.release()
                             if held:
@@ -7067,6 +7092,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                                 pause = _ACTIVITY_PROJECTOR_GAP_SECONDS
                         elif head is not None:
                             least, stalls = None, 0
+                            if owing:
+                                pause = _ACTIVITY_PROJECTOR_GAP_SECONDS
                     except FieldEffectError:
                         pass
                     stop.wait(pause)
@@ -7076,6 +7103,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # Requests still catch up themselves; only the thread ends.
             code, failure = "unexpected", type(error).__name__
         finally:
+            self._activity_projecting = False
             activity_projector_event(
                 code,
                 level="info" if failure is None else "warning",
@@ -7211,16 +7239,17 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 self._readiness_window.release()
 
     @local_operation
-    def _activity_fact_step(self) -> None:
+    def _activity_fact_step(self, sweep: float | None = None) -> None:
         """Take the next bounded step in its own read: one share of the
-        start-up check, or of the pending candidates."""
+        start-up check, of the pending candidates or, given the seconds to
+        ``sweep`` for, of the rolling sweep."""
         store = self._activity_facts
         if store is None:
             return
         transaction = self._transaction("activity_fact_step", deferred=True)
         try:
             transaction.begin()
-            self._admit_activity_facts(store, step=True, scope=transaction)
+            self._admit_activity_facts(store, step=True, scope=transaction, sweep=sweep)
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
         finally:
@@ -7232,6 +7261,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         *,
         step: bool = False,
         scope: TransactionScope | None = None,
+        sweep: float | None = None,
     ) -> tuple[ActivityFactStatus, _ActivityDatabaseIdentity] | None:
         """Refresh ``store`` from this reader's open read snapshot.
 
@@ -7241,8 +7271,12 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         generation take the next step of its start-up check. Given the
         outermost ``scope`` of that read, which nothing reads after this, the
         store ends the read before it writes its file, so the file's commit
-        holds off no writer of this database (#2518).
+        holds off no writer of this database (#2518). An unchanged read owes
+        its slice of the rolling sweep to a running projector, which passes
+        the seconds to ``sweep`` for (#3069).
         """
+        if sweep is None and not self._activity_projecting:
+            sweep = math.inf
         self._connection.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
         revision = self._activity_projection_revision()
         identity = self._activity_database_identity()
@@ -7288,6 +7322,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 unchanged=head.version if current and head is not None else None,
                 step=step,
                 release=None if scope is None or scope.nested else release,
+                sweep=sweep,
             )
         except (
             FieldEffectError,

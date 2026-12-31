@@ -34,6 +34,8 @@ brackets are GitHub issues.
 - Taste profile says it can also switch covers for you, and a book's
   description choices say Automatic can apply the adviser's text. Both stay off
   until you turn them on, and Hide takes either line away (#3060).
+- Opening, searching and filtering Activity no longer runs the check of its
+  stored history, which now runs between requests (#3069).
 - **Derived regeneration required.** When two sources that are both this book
   give different series, Automatic now asks. It could write one of them when
   the title held the other's name, as "Tide Cycle and the Glass Harbour" holds
