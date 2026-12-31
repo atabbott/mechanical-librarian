@@ -12,6 +12,7 @@ from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.audio_inspection import AudioInspectionField
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
+    other_recording_asin,
 )
 from mechanical_librarian.domain.contributor_display_qualification import (
     F38_CONTRIBUTOR_DISPLAY_POLICY_CATEGORY,
@@ -23,6 +24,7 @@ from mechanical_librarian.domain.kindle_inspection import automatic_excluded_for
 from mechanical_librarian.domain.metadata_policy import (
     OPTION_CATALOGUE,
     ResolvedMetadataPolicy,
+    destinations_for,
 )
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
@@ -864,7 +866,10 @@ def _rich_routing(
                 rich[rich_category].desired_value,
             )
             rich_destination = _audiobook_destination(
-                identity
+                None
+                if rich_category == "asin"
+                and other_recording_asin(report, rich["asin"].desired_value)
+                else identity
                 if admitted_audiobook_identity(report)
                 or (
                     rich_category == "genres"
@@ -947,7 +952,8 @@ def rich_fields_left_to_owner(
     Each is named by policy category with the reason its stored outcome
     records, so a policy preview shows what Automatic will do (#2231).
     """
-    destinations, options = dict(policy.destinations), dict(policy.options)
+    destinations = destinations_for(policy, proposal.media_kind)
+    options = dict(policy.options)
     routing = _rich_routing(
         preview,
         report,
@@ -1397,7 +1403,7 @@ class ShadowOutcomeSet:
             != json.loads(case.proposal_document)["resolved_policy_id"]
         ):
             raise ShadowOutcomeError("shadow outcome source is invalid")
-        destinations = dict(policy.destinations)
+        destinations = destinations_for(policy, media_kind)
         options = dict(policy.options)
         current_values = _current_values(report)
         fields: list[ShadowFieldOutcome] = []

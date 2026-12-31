@@ -328,8 +328,8 @@ def test_an_unreadable_live_policy_makes_the_case_read_unavailable(
     )
     proposal: dict[str, object] = {"destination": "tags"}
     with pytest.raises(ReviewWebError, match="^unavailable$"):
-        _ask_destinations(snapshot, (proposal,))
+        _ask_destinations(snapshot, (proposal,), "ebook")
     absent = cast(
         CurrentReviewCaseSnapshot, SimpleNamespace(resolved_policy_document=None)
     )
-    assert _ask_destinations(absent, (proposal,)) == frozenset()
+    assert _ask_destinations(absent, (proposal,), "ebook") == frozenset()

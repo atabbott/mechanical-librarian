@@ -21,6 +21,14 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** A new install fills an audiobook's empty
+  ASIN by itself once the recording is confirmed. Automatic leaves the ASIN to
+  you when the file's narrators share no name with the record's, or when the
+  record's title says it is a Booktrack Edition. An install you already set up
+  keeps its ASIN setting; change it in Policy (#3059).
+- Taste profile says it can also switch covers for you, and a book's
+  description choices say Automatic can apply the adviser's text. Both stay off
+  until you turn them on, and Hide takes either line away (#3060).
 - **Derived regeneration required.** When two sources that are both this book
   give different series, Automatic now asks. It could write one of them when
   the title held the other's name, as "Tide Cycle and the Glass Harbour" holds

@@ -343,14 +343,15 @@ DOCUMENTS: dict[tuple[str, str], LedgerDocument] = {
 
 
 def consent_envelope_probe() -> str:
-    """This build's consent envelope for a fixed library under the built-in
+    """This build's consent envelope for a fixed library under a fixed
     policy's first-generation resolution: one digest over the destination
     set, the envelope schema and formula, and the resolution's shape
-    (#2184)."""
+    (#2184). The policy is the built-in one as it was before #3059: a store
+    resolves the policy it saved, so a new default moves no stored consent."""
     return field_effect_activity.consent_envelope_identity(
         "library",
         metadata_policy.resolve_policy(
-            MetadataPolicyProfile.builtin(), "library"
+            MetadataPolicyProfile.asked_asin_builtin(), "library"
         ).resolved_id,
         destinations=field_effect.SUPPORTED_DESTINATIONS,
         schema_version=field_effect_activity.FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,

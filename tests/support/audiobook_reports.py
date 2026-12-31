@@ -145,6 +145,7 @@ def audiobook_candidate(
     chapters: ProviderChapterStructure | None = None,
     series: tuple[str, str] | None = None,
     title: str = "Ember Tide Protocol",
+    subtitle: str | None = None,
     isbn: str | None = None,
 ) -> ProviderCandidate:
     """One candidate shaped exactly as the audiobook adapters build it.
@@ -165,6 +166,11 @@ def audiobook_candidate(
                 (ClaimKind.SERIES, series[0], ClaimScope.WORK, None),
                 (ClaimKind.SERIES_SEQUENCE, series[1], ClaimScope.WORK, None),
             )
+        ),
+        *(
+            ()
+            if subtitle is None
+            else ((ClaimKind.SUBTITLE, subtitle, ClaimScope.WORK, None),)
         ),
     )
     claims = tuple(
@@ -635,17 +641,38 @@ def corroborated_audiobook_report(
     content_digest: str = "b" * 64,
     series: tuple[str, str] | None = ("Reading Order", "2"),
     isbn: str | None = None,
+    subtitle: str | None = None,
+    local_narrators: tuple[str, ...] = (),
 ) -> MetadataReport:
     """One recording two independent audiobook authorities agree about.
 
-    ``isbn`` has both authorities state that ISBN for the recording.
+    ``isbn`` has both authorities state that ISBN for the recording, ``subtitle``
+    is the one both state, and ``local_narrators`` are the file's own credits;
+    both authorities credit Ilsa Brandt.
 
     F46's tranches are measured on recordings whose narrator, series and ASIN
     claims two authorities state alike, so the case that asks what a qualified
     tranche does starts from one of those rather than from the single-authority
     report F45's sentinels use (#967).
     """
-    claims = audio_local_claims()
+    claims = (
+        *audio_local_claims(),
+        *(
+            LocalClaim.create(
+                kind=ClaimKind.CONTRIBUTOR,
+                observed=name,
+                canonical=name,
+                excerpt=name,
+                applicability="not_applicable",
+                basis="embedded_tag",
+                checksum="not_applicable",
+                applicability_basis="not_applicable",
+                occurrence=occurrence,
+                role="narrator",
+            )
+            for occurrence, name in enumerate(local_narrators, 3)
+        ),
+    )
     providers = tuple(
         sorted(
             (
@@ -655,7 +682,11 @@ def corroborated_audiobook_report(
                     provider=provider,
                     candidates=(
                         audiobook_candidate(
-                            claims, provider=provider, series=series, isbn=isbn
+                            claims,
+                            provider=provider,
+                            series=series,
+                            isbn=isbn,
+                            subtitle=subtitle,
                         ),
                     ),
                 )

@@ -18,6 +18,7 @@ import type {
   TasteRuleRefusal,
 } from '../api/http'
 import { Button } from '../components/Button'
+import { OptionHint } from '../components/OptionHint'
 import { StatusPill } from '../components/StatusPill'
 import { formatClock, formatDay } from '../dates'
 import {
@@ -39,7 +40,7 @@ import {
 } from '../reviewerSpending'
 import { useRequiredQuery as useQuery } from '../queryWork'
 import { routeFailureCopy } from '../routeFailure'
-import { tasteSectionHeadings } from '../tasteSections'
+import { tasteSectionHeadings, tasteSwitchingId } from '../tasteSections'
 import { useReviewContext } from '../router'
 import { useTasteSwitching } from '../tasteSwitching'
 import { SwitchingControl, SwitchingPreview } from './TasteSwitching'
@@ -863,6 +864,23 @@ function Profile({ view }: { view: TasteProfile }) {
       <p className="taste-status" role="status" tabIndex={-1}>
         {editor.status}
       </p>
+      {/* A profile that only suggests says it can switch covers too. */}
+      {view.automatic_available &&
+      switching.preferences &&
+      switching.settings.data?.authority !== 'file' &&
+      !switching.never &&
+      !switching.automatic &&
+      !switching.previewing ? (
+        <OptionHint
+          cookie="ml_taste_switching_hint"
+          onHidden={() => document.getElementById(tasteSwitchingId)}
+        >
+          <p>Your taste profile suggests covers. It can switch them for you too.</p>
+          <button type="button" onClick={() => switching.choose('automatic')}>
+            Preview switches
+          </button>
+        </OptionHint>
+      ) : null}
       {/* Choosing Automatic opens the preview here, above the rules (#1372 PR 5). */}
       <SwitchingPreview switching={switching} view={view} />
       {/* Wide screens put Switching and Versions beside the rules, as the

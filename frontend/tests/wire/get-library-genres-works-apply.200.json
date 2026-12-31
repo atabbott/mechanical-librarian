@@ -9,7 +9,7 @@
         {
           "connection": "primary",
           "item_id": "item-0",
-          "review_case_id": "review_case_52f1fe1098b1dd333e716b029f144b4bf4fc81ebfad56aba87c735646742bcd2"
+          "review_case_id": "review_case_68963967e627a32d9ffa247dfe4cf70701b336669d52370f4cde09c623fee204"
         }
       ]
     },
@@ -21,7 +21,7 @@
         "authors": ["Mick Herron"],
         "connection": "primary",
         "item_id": "item-0",
-        "review_case_id": "review_case_52f1fe1098b1dd333e716b029f144b4bf4fc81ebfad56aba87c735646742bcd2",
+        "review_case_id": "review_case_68963967e627a32d9ffa247dfe4cf70701b336669d52370f4cde09c623fee204",
         "title": "Real Tigers",
         "work_id": "library_work_81cab7f15346040b8e8fa45c8cdb7b651257b497bf404664a7a0e30cbc9c6cff"
       }

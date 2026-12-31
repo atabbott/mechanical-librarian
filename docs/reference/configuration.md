@@ -724,7 +724,9 @@ The adviser is asked for plain text, in paragraphs with a blank line between
 them when the text is long, and those breaks are shown and written.
 
 With `description_automatic_application` off, ordinary description fill
-still applies. With it on, and Description set to Automatic in the policy
+still applies, and a book's description choices say, beside a ready result,
+that Automatic can apply it and link to the setting. Hide takes that line away
+in that browser. With it on, and Description set to Automatic in the policy
 for the book's library, a current `ready` result that passes the
 description floor is admitted through the normal policy and write rules on a
 field that offers the owner a choice, and may replace a populated description.

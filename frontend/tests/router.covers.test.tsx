@@ -5052,6 +5052,54 @@ describe('Switching by taste (#1372 part 5)', () => {
     expect(within(group).queryByText(/Until your check passes/u)).toBeNull()
   })
 
+  const switchingHint = 'Your taste profile suggests covers. It can switch them for you too.'
+
+  it('points out that the profile can switch covers, and opens the preview from there', async () => {
+    const user = userEvent.setup()
+    const http = switchingHttp({ automatic_available: true })
+    renderRoute(tasteRoute, http)
+    expect(await screen.findByText(switchingHint)).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Preview switches' }))
+    await waitFor(() => expect(screen.getByText('Found 1 switch in 40 covers.')).toHaveFocus())
+    expect(http.writeSettings).not.toHaveBeenCalled()
+    // The preview says it all while it is open.
+    expect(screen.queryByText(switchingHint)).toBeNull()
+  })
+
+  it('hides the switching pointer for good, and moves focus to Switching', async () => {
+    try {
+      const user = userEvent.setup()
+      renderRoute(tasteRoute, switchingHttp({ automatic_available: true }))
+      const hint = (await screen.findByText(switchingHint)).closest<HTMLElement>('.option-hint')
+      if (!hint) throw new Error('the pointer is required')
+      await user.click(within(hint).getByRole('button', { name: 'Hide' }))
+      expect(screen.queryByText(switchingHint)).toBeNull()
+      await waitFor(() => expect(screen.getByRole('group', { name: 'Switching' })).toHaveFocus())
+      expect(document.cookie).toMatch(/ml_taste_switching_hint=hidden/u)
+      cleanup()
+      renderRoute(tasteRoute, switchingHttp({ automatic_available: true }))
+      const group = await switchingGroup()
+      await within(group).findByRole('radio', { name: 'Suggest only', checked: true })
+      expect(screen.queryByText(switchingHint)).toBeNull()
+    } finally {
+      document.cookie = 'ml_taste_switching_hint=; Path=/; Max-Age=0'
+    }
+  })
+
+  it.each([
+    ['the check has not passed', false, settingsWith({})],
+    ['Switching is Automatic already', true, settingsWith({ taste_switching: 'automatic' })],
+    ['Current covers is Never', true, settingsWith({ current_protection: 'proposals_only' })],
+    ['a settings file is in force', true, settingsWith({}, 'file')],
+  ])('leaves the switching pointer out while %s', async (_state, available, settings) => {
+    renderRoute(tasteRoute, switchingHttp({ automatic_available: available }, settings))
+    const group = await switchingGroup()
+    await waitFor(() =>
+      expect(within(group).getAllByRole('radio', { checked: true })).toHaveLength(1),
+    )
+    expect(screen.queryByText(switchingHint)).toBeNull()
+  })
+
   it('opens the preview on Automatic, saves nothing, and Not now goes back', async () => {
     const user = userEvent.setup()
     const http = switchingHttp()
