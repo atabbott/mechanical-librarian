@@ -2187,15 +2187,23 @@ def _installed_continuous_qualification(
         )
 
     provider_patch = patch.object(composition, "hardcover_client", provider_client)
+    # The catalogue here answers in process. Paced like the live service, a book
+    # can spend its whole provider share waiting, and a re-read whose source
+    # timed out keeps its earlier case, so the pin would stay waiting (#1185).
+    pacer_patch = patch.object(
+        composition, "HardcoverPacer", partial(composition.HardcoverPacer, 0.001)
+    )
     cover_patch = patch.object(
         cover_evidence_observer, "fetch_remote_cover", _qualification_remote_cover
     )
     provider_patch.start()
+    pacer_patch.start()
     cover_patch.start()
     try:
         client, continuous = composed_client(repository)
     except Exception:
         cover_patch.stop()
+        pacer_patch.stop()
         provider_patch.stop()
         raise
     try:
@@ -3148,6 +3156,7 @@ def _installed_continuous_qualification(
     finally:
         client.close()
         cover_patch.stop()
+        pacer_patch.stop()
         provider_patch.stop()
 
     restart_provider_patch = patch.object(
