@@ -3392,6 +3392,7 @@ def compose_review_application(
             policy_store,
             tuple(name for name, _ in policy_libraries),
             overrides,
+            settings_stored=settings is not None and settings.stored,
         ),
         automatic_safety=AutomaticSafetyControls(policy_store),
         clock=clock,

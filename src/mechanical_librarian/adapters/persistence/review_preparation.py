@@ -4224,15 +4224,18 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         Confirming Automatic decides each current work from its outcome under
         the active generation, which is the outcome Preview showed: projection
         is content-addressed, so it reproduces the same outcome set (#1573).
-        ``libraries``, the names Settings lists, leaves the works of a removed
-        library alone: reopening its closed scan would refuse the save that
-        adds it back, whose enrollment asks for them (#2953).
+        A library not among ``libraries`` is left alone: reopening its closed
+        scan would refuse the save that adds it back, whose enrollment asks
+        for its works (#2953). None reads the names from the stored settings,
+        in the caller's transaction; without any, every library counts.
         """
         rows = self._connection.execute(
             _COMPLETE_CURRENT_CASE_WORK_SQL
             + _COMPLETE_CASE_WORK_WHERE_SQL
             + (
-                ""
+                "AND (NOT EXISTS (SELECT 1 FROM owner_settings) OR w.library_name IN "
+                "(SELECT json_extract(library.value,'$.name') FROM owner_settings,"
+                "json_each(owner_settings.document,'$.libraries') library))"
                 if libraries is None
                 else "AND w.library_name IN (SELECT value FROM json_each(?))"
             ),

@@ -39,6 +39,7 @@ export function PinButton({
 
 export function FieldPinFoot({
   field,
+  reviewCaseId,
   pinOnScreen,
   pressed,
   status,
@@ -47,6 +48,7 @@ export function FieldPinFoot({
   onUnpin,
 }: {
   field: ReviewField
+  reviewCaseId: string
   // A card or value on screen carries the pin, so Unpin is pressed there.
   pinOnScreen: boolean
   // A pin of this field was pressed: a failure is said here from then on.
@@ -56,7 +58,7 @@ export function FieldPinFoot({
   busy: boolean
   onUnpin: () => void
 }) {
-  const { sentence, unpin, quiet } = pinFoot(field, { pinOnScreen })
+  const { sentence, unpin, quiet } = pinFoot(field, { pinOnScreen, reviewCaseId })
   // The sentence already says the value is pinned: the word is still
   // announced, and not printed a second time under it.
   const said = alert ? '' : status
