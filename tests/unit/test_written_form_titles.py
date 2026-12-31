@@ -2,11 +2,20 @@
 
 import pytest
 
+from mechanical_librarian.domain.genre_list import starter_genre_list
+from mechanical_librarian.domain.metadata_policy import (
+    MetadataPolicyProfile,
+    resolve_policy,
+)
 from mechanical_librarian.domain.metadata_report import TargetSeries
 from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
     ProposalResult,
+    _titles_read_alike,
     evaluate_report,
+)
+from mechanical_librarian.domain.rich_metadata_preview import (
+    compile_rich_metadata_preview,
 )
 from tests.support.evidence_led_titles import isbn_title_report
 
@@ -921,6 +930,7 @@ def _recording_report(
     sources: tuple[tuple[str, str], ...],
     *,
     embedded_asin: str | None = None,
+    series: tuple[tuple[str, str] | None, ...] | None = None,
 ):
     """A recording whose sources were looked up by ASIN, with these titles."""
     from mechanical_librarian.application.metadata_report import (
@@ -967,7 +977,7 @@ def _recording_report(
     lookup = MetadataLookup(
         ProviderQueryKind.ASIN,
         claims,
-        work_title="Ember Tide Protocol",
+        work_title="Ember Tide Protocol" if series is None else current,
         work_authors=("Corin Halloway",),
         audio=audio,
     )
@@ -979,7 +989,11 @@ def _recording_report(
                 (),
                 (
                     audiobook_candidate(
-                        claims, provider=name, title=title, identity=f"product-{i}"
+                        claims,
+                        provider=name,
+                        title=title,
+                        identity=f"product-{i}",
+                        series=None if series is None else series[i],
                     ),
                 ),
                 ProviderQueryKind.ASIN,
@@ -1044,6 +1058,52 @@ def test_audible_and_audnexus_are_one_source_for_a_written_form() -> None:
     assert len(result.alternatives) == 2
 
 
+@pytest.mark.parametrize(
+    ("other", "outcome", "value"),
+    [
+        pytest.param(("Wrong Saga", "2"), "abstain", None, id="another-series"),
+        pytest.param(
+            ("Tide Cycle", "1"),
+            "projected",
+            ({"name": "Tide Cycle", "sequence": "1"},),
+            id="the-same-series",
+        ),
+    ],
+)
+def test_two_recording_sources_that_give_different_series_ask(
+    other: tuple[str, str],
+    outcome: str,
+    value: tuple[dict[str, str], ...] | None,
+) -> None:
+    """A series whose name stands in the book's title is in no safe combination
+    with it, which says nothing for the other source's series (#3014)."""
+    title = "Tide Cycle and the Glass Harbour"
+    builtin = MetadataPolicyProfile.builtin()
+    destinations = {**dict(builtin.destinations), "series": "automatic"}
+    policy = resolve_policy(
+        MetadataPolicyProfile.create(
+            "Two series",
+            {**dict(builtin.options), "series": "primary_narrative"},
+            destinations,
+        ),
+        "audio",
+    )
+    report = _recording_report(
+        title,
+        (("audible_catalog", title), ("audiosilo", title)),
+        embedded_asin="B0SYNE7P1K",
+        series=(("Tide Cycle", "1"), other),
+    )
+    proposal = evaluate_report(report, policy.resolved_id, destinations)
+    preview = compile_rich_metadata_preview(
+        policy, report, proposal, starter_genre_list()
+    )
+
+    field = next(field for field in preview.fields if field.field == "series")
+
+    assert (field.outcome, field.desired_value) == (outcome, value)
+
+
 def test_an_audiobook_written_form_that_loses_a_series_label_is_not_elected() -> None:
     result = _recording_title(
         "Ember Tide Protocol (Saga Book 2)",
@@ -1064,7 +1124,6 @@ def test_an_owners_answer_on_an_audiobook_title_is_never_written_over(
     owner kept (#2992)."""
     import json
 
-    from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
     from tests.support.owner_values import OwnerStore
 
     report = _recording_report(
@@ -1213,3 +1272,32 @@ def test_a_settled_audiobook_title_never_fills_another_works_cover(
         assert bool(chosen) is written
     finally:
         repository.close()
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "alike"),
+    (
+        ("Glass Tide, The", "The Glass Tide", True),
+        ("Glass Tide", "The Glass Tide", True),
+        ("A Glass Tide", "The Glass Tide", False),
+        ("Harbour Saga 2: The Glass Tide", "The Glass Tide", True),
+        ("The Glass Tide (Harbour Saga, #2)", "The Glass Tide", True),
+        ("The Glass Tide (Harbour Saga, #2)", "Harbour Saga 02: Glass Tide", True),
+        ("The Glass Tide (Harbour Saga, #2)", "The Glass Tide (Harbour Saga)", True),
+        ("The Glass Tide (Harbour Saga, #2)", "Harbour Saga 1: Glass Tide", False),
+        ("Harbour Saga 2: The Glass Tide", "Harbour Saga 1: The Glass Tide", False),
+        ("The Glass Tide (Book 2)", "The Glass Tide", False),
+        ("Book 2: The Glass Tide", "The Glass Tide", False),
+        ("Volume 2: The Glass Tide", "Volume 1: The Glass Tide", False),
+        ("2: The Glass Tide", "The Glass Tide", False),
+        ("1984: A Novel", "A Novel", False),
+        ("Harbour Saga 2: Harbour Saga", "Harbour Saga", False),
+        ("The Glass Tide (Abridged)", "The Glass Tide", False),
+        ("The Glass Tide Returns", "The Glass Tide", False),
+    ),
+)
+def test_a_series_label_or_article_is_another_way_to_write_a_title(
+    left: str, right: str, alike: bool
+) -> None:
+    assert _titles_read_alike(left, right, ("Harbour Saga",)) is alike
+    assert _titles_read_alike(right, left, ("Harbour Saga",)) is alike

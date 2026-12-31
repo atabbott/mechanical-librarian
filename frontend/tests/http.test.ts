@@ -4221,8 +4221,45 @@ it('binds a choice to the offer the field showed (#1355)', async () => {
   const options = fetchMock.mock.calls[0]?.[1]
   if (!options) throw new Error('decision request was not sent')
   expect(JSON.parse(options.body as string)).toMatchObject({
+    destination: 'series',
+    outcome: 'keep_current',
+    proposal_id: served.proposal_id,
     offered_alternatives_digest: served.offer_digest,
     target_fingerprint: served.target_fingerprint,
+  })
+})
+
+it('sends the selected cover with the comparison and confirmation the owner saw', async () => {
+  const selected = { kind: 'cover' as const, value: `cover_${'2'.repeat(64)}` }
+  const confirmation = { expected_selection_id: 'selection-old', confirm_unverified_match: true }
+  const fetchMock = vi.fn<typeof fetch>(async () =>
+    Response.json(
+      decisionAcknowledgement({
+        destination: 'cover',
+        outcome: 'accept',
+        selected_value: selected,
+        confirmation: { status: 'unavailable' },
+      }),
+    ),
+  )
+  const client = new ReviewApiClient({ csrf, fetch: fetchMock, buildIdentity: 'c'.repeat(64) })
+
+  await client.recordDecision('case-1', {
+    destination: 'cover',
+    outcome: 'accept',
+    proposalId: 'proposal-1',
+    targetFingerprint: 'fingerprint-1',
+    offerDigest: 'offer-1',
+    idempotencyKey: 'choose-another-cover',
+    selectedValue: selected,
+    considerationId: 'comparison-1',
+    coverConfirmation: confirmation,
+  })
+
+  expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string)).toMatchObject({
+    selected_value: selected,
+    consideration_id: 'comparison-1',
+    cover_confirmation: confirmation,
   })
 })
 
@@ -7300,11 +7337,13 @@ describe('taste profile decoder (#1372)', () => {
 
   it('refuses words past the profile’s bound unless they replace a rule', () => {
     // 30 rules of 40 words is 1,200; ten more words refuses.
+    const forty = Array.from({ length: 40 }, () => 'a').join(' ')
     const rules = Array.from({ length: 30 }, (_unused, index) => ({
       number: index + 1,
-      text: Array.from({ length: 40 }, () => 'a').join(' '),
+      text: forty,
     }))
     const ten = Array.from({ length: 10 }, () => 'w').join(' ')
+    expect(tasteRuleRefusal(forty, rules.slice(1), null)).toBeNull()
     expect(tasteRuleRefusal(ten, rules, null)).toBe('profile_full')
     expect(tasteRuleRefusal(ten, rules, 1)).toBeNull()
   })

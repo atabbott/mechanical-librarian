@@ -23,6 +23,7 @@ from mechanical_librarian.domain.proposal_set import (
     BibliographicCombination,
     ProposalOutcome,
     narrator_candidate_set_agrees,
+    other_book_references,
     provider_candidate_represents_target_recording,
     provider_candidate_supports_complete_narrators,
 )
@@ -255,6 +256,16 @@ def _provider_candidate_references(candidate: object) -> set[str]:
             *getattr(candidate, "evidence", ()),
         )
         if type(reference := getattr(value, "reference", None)) is str
+    }
+
+
+def _authority_references(report: MetadataReport, authority: str | None) -> set[str]:
+    return {
+        reference
+        for provider in report.providers
+        if provider.authority == authority
+        for candidate in provider.candidates
+        for reference in _provider_candidate_references(candidate)
     }
 
 
@@ -498,6 +509,16 @@ def candidate_decision_summary(
     # ProposalAlternative.to_data always projects "correlations" as a list of
     # the alternative's str correlation tuple.
     correlations = set(cast("list[str]", alternative["correlations"]))
+    # A record of another book than the one the owner linked supports nothing,
+    # so its source does not count (ADR-0104, #2936).
+    others = other_book_references(report)
+    if others:
+        cited = set(cast("list[str]", alternative["evidence_references"]))
+        correlations -= {
+            correlation_identity("provider:" + (authority or "unknown"))
+            for authority in {provider.authority for provider in report.providers}
+            if cited & _authority_references(report, authority) <= others
+        }
     creator_roles, role_references = creator_role_evidence(
         report,
         destination,

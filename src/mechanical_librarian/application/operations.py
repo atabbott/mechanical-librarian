@@ -97,6 +97,7 @@ OWNER_WORD_REFRESH_SECONDS: Final = 60
 OWNER_WORD_STALE_SECONDS: Final = 300
 MAX_TIMINGS = 256
 MAX_INCIDENTS = 64
+TARGET_REFUSALS: Final = ("authentication", "authorization", "tls")
 MAX_SUPPORT_BYTES = 65_536
 _PREPARATION_REFERENCE = re.compile(r"^prep-[0-9a-f]{16}$")
 _PREPARATION_STAGES = frozenset(
@@ -667,9 +668,23 @@ def support_preparation_incidents(
     """Keep runtime restart incidents distinct from durable terminal evidence."""
     # Kept before the cut: other incidents, one per work for a conflict, would
     # otherwise fill the limit and leave the preparation evidence out (#2540).
+    all_incidents = runtime_incidents + _aggregate(snapshot.get("signals", ()))
+    # Keep only distinct closed conditions, never the connection names. They
+    # do not consume the slots reserved for preparation references.
+    refusals = sorted(
+        {
+            item.category
+            for item in all_incidents
+            if item.kind == "authentication_failure"
+            and item.cause == "target_connection"
+            and item.scope == "connection"
+            and type(item.category) is str
+            and item.category in TARGET_REFUSALS
+        }
+    )
     incidents = [
         incident
-        for incident in runtime_incidents + _aggregate(snapshot.get("signals", ()))
+        for incident in all_incidents
         if incident.diagnostic_reference is not None
     ][:MAX_INCIDENTS]
     return {
@@ -691,6 +706,7 @@ def support_preparation_incidents(
             }
             for incident in incidents
         ],
+        **({"target_refusals": refusals} if refusals else {}),
         "schema_version": "support-preparation-incidents-v1",
     }
 
