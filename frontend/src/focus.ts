@@ -79,4 +79,5 @@ export const focusFieldHeading = () => {
   const heading = document.querySelector<HTMLElement>('.decision-canvas > header h3')
   heading?.setAttribute('tabindex', '-1')
   heading?.focus({ preventScroll: true })
+  return heading
 }

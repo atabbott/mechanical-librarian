@@ -96,7 +96,8 @@ const progressWords = (outcome: DecisionOutcome) =>
       : `Recording ${outcomeWords(outcome)}…`
 // One press of a value's pin sends the value command, then the pin (ADR-0085,
 // Amendment 2). The pin binds the same case, proposal and offer under a key of
-// its own.
+// its own, and the value command's own decision once that is recorded, so it
+// never pins a choice made since in another tab (#3017).
 const pinFollowing = (command: DecisionCommand): DecisionCommand => ({
   destination: command.destination,
   outcome: 'pin',
@@ -123,6 +124,11 @@ const pinStands = (
     ? field.pin !== null && field.pin.state !== 'changed'
     : field.pin === null
 }
+// A pin refused because the owner's choice is not the one it was pressed on.
+export const answerChangedNotice =
+  'The pin was not recorded. Your choice for this field has changed.'
+const answerChanged = (error: unknown) =>
+  error instanceof ApiError && error.code === 'answer_changed'
 const pinFailureCopy = (
   command: DecisionCommand,
   field: CaseDetailView['fields'][number] | undefined,
@@ -489,7 +495,10 @@ export const useReviewDecisionController = (page: ControllerPage) => {
         const field = refreshed.fields.find((item) => item.destination === command.destination)
         // The pin is sent only on the case the owner is still on, and only
         // where the refreshed field still offers one.
-        const sent = field?.pinControl?.pin === 'available' && pageOf(caseId)?.submit(pin) === true
+        const sent =
+          field?.pinControl?.pin === 'available' &&
+          pageOf(caseId)?.submit({ ...pin, expectedDecisionId: acknowledgement.decision_id }) ===
+            true
         if (sent) followed.current.add(pin.idempotencyKey)
         else announce(caseId, command.destination, pinNotRecorded(field), true)
         refreshAggregatesInBackground()
@@ -572,7 +581,10 @@ export const useReviewDecisionController = (page: ControllerPage) => {
       if (command.outcome === 'pin' || command.outcome === 'unpin') {
         // Never retried: the refreshed case says whether the pin stands.
         forget(caseId, command)
-        if (pinStands(command.outcome, refreshedField)) {
+        if (answerChanged(error))
+          // A pin that stands now is on the newer choice, not on this one.
+          announce(caseId, command.destination, answerChangedNotice, true)
+        else if (pinStands(command.outcome, refreshedField)) {
           stood.current.add(command.idempotencyKey)
           announce(caseId, command.destination, ownerOutcomes[command.outcome] ?? '')
         } else

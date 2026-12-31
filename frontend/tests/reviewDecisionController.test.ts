@@ -444,6 +444,28 @@ describe('a pin after a value command', () => {
     ])
   })
 
+  it('pins the choice it follows, and says so when another replaced it', async () => {
+    const { http, record, state } = store(ordinary, (value) => {
+      if (value.outcome !== 'pin') return undefined
+      // Another tab chose another value, and pinned it, before this pin came.
+      state.field = { ...offered, pin: pinned('waiting') }
+      return new ApiError(409, 'answer_changed')
+    })
+    const { hook } = await mount(http)
+    press(hook, 'accept')
+    await waitFor(() =>
+      expect(hook.result.current.statusFor('title')).toBe(
+        'The pin was not recorded. Your choice for this field has changed.',
+      ),
+    )
+    expect(hook.result.current.alertFor('title')).toBe(true)
+    expect(hook.result.current.canRetry).toBe(false)
+    expect(sent(record).map((value) => value.expectedDecisionId)).toEqual([
+      undefined,
+      'decision-value-key',
+    ])
+  })
+
   it('drops the pin with a value command that is refused for good', async () => {
     const { http, record } = store(ordinary, (value) =>
       value.outcome === 'accept' ? new ApiError(422, 'invalid_selection') : undefined,

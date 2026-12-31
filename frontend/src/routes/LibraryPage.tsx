@@ -247,6 +247,7 @@ export default function LibraryPage({
     caseId: string
     destination: string
     text: string
+    choice?: boolean
   } | null>(null)
   const headingFocus = useRef<string | null>(null)
   const noticeMovedOwner = useCallback((caseId: string, destination: string, text: string) => {
@@ -474,7 +475,15 @@ export default function LibraryPage({
   useEffect(() => {
     if (!shownCaseId || headingFocus.current !== shownCaseId) return
     headingFocus.current = null
-    requestAnimationFrame(focusFieldHeading)
+    // On a phone the cards and what is said under them sit below the first
+    // screen, so the field is brought to the top (#2949). Under choices taller
+    // than the window, the page then goes just far enough to show what is said.
+    requestAnimationFrame(() => {
+      focusFieldHeading()?.scrollIntoView({ block: compactWidth() ? 'start' : 'nearest' })
+      document
+        .querySelector('.decision-canvas > .decision-failure')
+        ?.scrollIntoView({ block: 'nearest' })
+    })
   }, [shownCaseId])
   // An owner write settles after its decision recorded. The case topic is not
   // published then, so while one is in flight each Activity frame re-reads the
@@ -607,9 +616,10 @@ export default function LibraryPage({
       staleCover.clear(caseId)
     },
     onStale: async (command) => {
-      if (ownerOutcome(command.outcome)) {
+      if (ownerOutcome(command.outcome) || command.destination !== 'cover') {
         // The owner stays on the work: the refused command is said on the case
-        // that replaced theirs, with focus on its field (M4).
+        // that replaced theirs, with focus on its field (M4). A choice among
+        // covers opens the new comparison instead (#2949).
         const predecessor = selectedReviewCaseId
         setMovingFrom(predecessor)
         setSuccessorPending(predecessor)
@@ -621,6 +631,7 @@ export default function LibraryPage({
             caseId: successor,
             destination: command.destination,
             text: 'Not recorded. The work changed. Review it again.',
+            choice: !ownerOutcome(command.outcome),
           })
           // A pin pressed in the No change panel has no tab: the owner stays
           // on their field and the panel says it on the successor.
@@ -628,6 +639,7 @@ export default function LibraryPage({
           if (tabbed) headingFocus.current = successor
           await navigate({
             replace: true,
+            resetScroll: false,
             search: (current) =>
               current.preview === predecessor
                 ? {
@@ -643,6 +655,8 @@ export default function LibraryPage({
         }
         setMovingFrom(null)
         setSuccessorPending(null)
+        // The owner opened another work while the successor was looked for.
+        if (currentSearch.current.preview !== predecessor) return
       }
       if (selected?.destination === 'cover') {
         staleCover.open(
@@ -1055,6 +1069,9 @@ export default function LibraryPage({
           }
         : {}),
       ...(authoredDescription ? { authoredDescription } : {}),
+      ...(outcome === 'pin'
+        ? { expectedDecisionId: field.humanDecision?.decision_id ?? null }
+        : {}),
     })
     return idempotencyKey
   }

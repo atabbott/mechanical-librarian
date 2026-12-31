@@ -371,6 +371,37 @@ def requeue_case_projection(
     requeue_projection_work(connection, rows, updated_at, None)
 
 
+def request_confirmed_decisions(
+    connection: sqlite3.Connection,
+    libraries: Collection[tuple[str, str]],
+    updated_at: int,
+) -> None:
+    """Project the current cases of libraries just added again in Automatic.
+
+    Confirming Automatic leaves the books of a library Settings does not list
+    alone, so one added back since still has the decisions Preview showed.
+    Its books are decided when it is enrolled, as Book matching's check is
+    (#2953). Nothing says when Automatic was confirmed, so every library added
+    is projected again: a projection reproduces the outcome it has.
+    """
+    posture = connection.execute(
+        "SELECT posture FROM metadata_policy_state WHERE singleton=1"
+    ).fetchone()
+    if posture != ("automatic",):
+        return
+    rows = [
+        row
+        for name, library in sorted(libraries)
+        for row in connection.execute(
+            _COMPLETE_CURRENT_CASE_WORK_SQL
+            + _COMPLETE_CASE_WORK_WHERE_SQL
+            + "AND w.connection_name=? AND w.library_name=?",
+            (name, library),
+        ).fetchall()
+    ]
+    requeue_projection_work(connection, rows, updated_at, None)
+
+
 # A current case is unchecked while its cover comparison was made, or its
 # fields reconciled, under another level than the configured one (#1355,
 # amendment 5). The two parameters are that level.
@@ -4185,15 +4216,27 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             rows, updated_at, PreparationTrigger.TITLE_RECOVERY
         )
 
-    def _requeue_current_case_projections(self, updated_at: int) -> None:
+    def _requeue_current_case_projections(
+        self, updated_at: int, libraries: Collection[str] | None
+    ) -> None:
         """Project every complete current case work again, in the caller's transaction.
 
         Confirming Automatic decides each current work from its outcome under
         the active generation, which is the outcome Preview showed: projection
         is content-addressed, so it reproduces the same outcome set (#1573).
+        ``libraries``, the names Settings lists, leaves the works of a removed
+        library alone: reopening its closed scan would refuse the save that
+        adds it back, whose enrollment asks for them (#2953).
         """
         rows = self._connection.execute(
-            _COMPLETE_CURRENT_CASE_WORK_SQL + _COMPLETE_CASE_WORK_WHERE_SQL
+            _COMPLETE_CURRENT_CASE_WORK_SQL
+            + _COMPLETE_CASE_WORK_WHERE_SQL
+            + (
+                ""
+                if libraries is None
+                else "AND w.library_name IN (SELECT value FROM json_each(?))"
+            ),
+            () if libraries is None else (json.dumps(sorted(libraries)),),
         ).fetchall()
         self._requeue_projection_work(
             rows, updated_at, PreparationTrigger.AUTOMATIC_CONFIRMED

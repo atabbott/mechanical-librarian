@@ -1235,7 +1235,7 @@ def test_confirming_automatic_wakes_the_guarded_scheduler_once(
         application.policy.confirm_automatic(_NOW)
     assert field_application.wakes == 0
 
-    def confirmed(_updated_at: int) -> str:
+    def confirmed(_updated_at: int, _libraries: tuple[str, ...] | None = None) -> str:
         repository.shadow_mode = "automatic"
         return "automatic"
 
