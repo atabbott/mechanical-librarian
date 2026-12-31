@@ -911,6 +911,10 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
   .settings-change-review li { grid-template-columns:minmax(0,1fr); }
   .settings-heading { align-items:start; flex-direction:column; }
   .settings-tray .cm-finish-summary { grid-template-columns:minmax(0,1fr); }
+  /* Source consequences leave both actions on one row at normal phone text.
+     The rem-based minimum still wraps them when text is enlarged. */
+  .settings-tray:has(.settings-source-notes) .cm-finish-actions { grid-template-columns:repeat(auto-fit,minmax(min(100%,7rem),1fr)); }
+  .settings-tray:has(.settings-source-notes) .cm-finish-actions button { min-height:44px; }
   .settings-review-toggle { grid-column:1; grid-row:auto; justify-self:start; max-width:100%; white-space:normal; }
 }
 /* A field's label and control sit side by side only while the sheet has room
