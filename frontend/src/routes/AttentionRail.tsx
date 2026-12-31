@@ -241,6 +241,16 @@ export const AttentionRail = ({
 }) => {
   const { http } = useReviewContext()
   const attentionRetry = useRef<HTMLButtonElement>(null)
+  // A retry that loads takes its button with it, so the rail's heading takes
+  // focus (#1399). When it fails again, the control that replaces the button
+  // does: Try again, or Reload on a newer build.
+  const retryAttention = () =>
+    void attention.refetch().then((result) =>
+      focusAfterRetry(
+        () => (result.isSuccess ? attentionHeading.current : attentionRetry.current),
+        () => attentionRail.current,
+      ),
+    )
   const loadMoreButton = useRef<HTMLButtonElement>(null)
   const { moreRetry, fetchMore } = useAttentionLoadMore(
     search,
@@ -323,23 +333,11 @@ export const AttentionRail = ({
       ) : null}
       {attention.isRefetchError ? (
         attention.error instanceof BuildMismatchError ? (
-          <StaleBuildRead lead="Attention was not refreshed." />
+          <StaleBuildRead lead="Attention was not refreshed." ref={attentionRetry} />
         ) : (
           <p role="alert">
             Attention could not be refreshed.{' '}
-            <button
-              type="button"
-              onClick={() =>
-                // A read that succeeds takes this button with it.
-                void attention.refetch().then((result) => {
-                  if (result.isSuccess)
-                    focusAfterRetry(
-                      () => attentionHeading.current,
-                      () => attentionRail.current,
-                    )
-                })
-              }
-            >
+            <button type="button" ref={attentionRetry} onClick={retryAttention}>
               Try again
             </button>
           </p>
@@ -352,22 +350,7 @@ export const AttentionRail = ({
           {attention.isError ? (
             <>
               {`Attention could not be loaded.${restartSentence}`}{' '}
-              <button
-                ref={attentionRetry}
-                type="button"
-                onClick={() =>
-                  // The retry removes this button while it reads, so the
-                  // rail's heading takes focus on success (#1399) and the
-                  // control that replaces it does when it fails again: Try
-                  // again, or Reload on a newer build.
-                  void attention.refetch().then((result) =>
-                    focusAfterRetry(
-                      () => (result.isSuccess ? attentionHeading.current : attentionRetry.current),
-                      () => attentionRail.current,
-                    ),
-                  )
-                }
-              >
+              <button ref={attentionRetry} type="button" onClick={retryAttention}>
                 Try again
               </button>
             </>

@@ -324,8 +324,11 @@ export default function LibraryPage({
     })
   }, [cleaningUp, navigate, preparationSelected, preparationState.confirmed, search.preparation])
   const hasSelection = preparationSelected || Boolean(search.preview) || selectedWork !== undefined
-  // Compact widths show the queue or the work; with no work, the queue.
-  const queueDetailOpen = hasSelection && search.attentionDetail === 'open'
+  // Compact widths show the queue or the work; with no work, the queue. A work
+  // the address names keeps its place while the list that holds it loads, but
+  // not once that read has failed.
+  const queueDetailOpen =
+    (hasSelection || (Boolean(search.work) && !failed)) && search.attentionDetail === 'open'
   const openField = useRef<string | undefined>(undefined)
   const detailRead = useQuery({
     ...detailQuery(http, selectedReviewCaseId),

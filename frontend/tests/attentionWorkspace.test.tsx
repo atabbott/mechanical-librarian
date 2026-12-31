@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeAll, expect, it, vi } from 'vitest'
-import { ApiError, type ReviewHttp } from '../src/api/http'
+import { ApiError, BuildMismatchError, type ReviewHttp } from '../src/api/http'
 import { normalizeDetailSearch, normalizeLibrarySearch } from '../src/router'
 import { attentionItem, createHttp, detail, loadRouteModules, renderRoute } from './fixtures'
 
@@ -497,4 +497,23 @@ it('puts focus on the queue heading when a refresh that failed loads on Try agai
     expect(within(rail).getByRole('heading', { name: /Attention/u })).toHaveFocus(),
   )
   expect(within(rail).queryByRole('button', { name: 'Try again' })).toBeNull()
+})
+
+it('puts focus on Reload when a refresh retry finds a newer build', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  let failure: Error | null = null
+  http.getAttention = vi.fn(async () => {
+    if (failure) throw failure
+    return { total: 1, items: [attentionItem()] }
+  })
+  const { queryClient } = renderRoute('/library?attention=open', http)
+  const rail = await screen.findByLabelText('Attention queue')
+  await within(rail).findByRole('button', { name: /A Book/u })
+  failure = new ApiError(503, 'unavailable')
+  await act(() => queryClient.refetchQueries({ queryKey: ['attention', 'workspace'] }))
+  const retry = await within(rail).findByRole('button', { name: 'Try again' })
+  failure = new BuildMismatchError()
+  await user.click(retry)
+  await waitFor(() => expect(within(rail).getByRole('button', { name: /Reload/u })).toHaveFocus())
 })

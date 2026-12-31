@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-libra
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 
+import { ApiError } from '../src/api/http'
 import { createHttp, loadRouteModules, renderRoute } from './fixtures'
 
 beforeAll(loadRouteModules)
@@ -168,4 +169,48 @@ it('writes a large count of new works with a separator', async () => {
   }))
   renderRoute('/library', http)
   expect(await screen.findByRole('option', { name: 'New (1,234)' })).toBeInTheDocument()
+})
+
+it('keeps the work open on a compact screen while the list that holds it loads', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query === '(max-width: 1024px)',
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }))
+  const http = createHttp()
+  const library = await http.getLibrary({ lens: 'all' })
+  let release!: () => void
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  http.getLibrary = vi.fn(async () => {
+    await held
+    return library
+  })
+  const work = library.works[0]?.workId ?? ''
+  const { router } = renderRoute(`/library?attention=open&attentionDetail=open&work=${work}`, http)
+  await waitFor(() => expect(http.getLibrary).toHaveBeenCalled())
+  await waitFor(() => expect(document.querySelector('.library-workspace')).not.toBeNull())
+  expect(document.querySelector('.library-workspace')).toHaveClass('attention-detail')
+  await act(async () => release())
+  await screen.findByRole('button', { name: 'Back to Attention' })
+  expect(router.state.location.search.work).toBe(work)
+})
+
+it('shows the queue on a compact screen when the list that holds the open work fails', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query === '(max-width: 1024px)',
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }))
+  const http = createHttp()
+  http.getLibrary = vi.fn(async () => {
+    throw new ApiError(503, 'unavailable')
+  })
+  renderRoute('/library?attention=open&attentionDetail=open&work=library_work_1', http)
+  await waitFor(() => expect(document.querySelector('.library-workspace')).not.toBeNull())
+  await waitFor(() =>
+    expect(document.querySelector('.library-workspace')).not.toHaveClass('attention-detail'),
+  )
+  expect(screen.getByLabelText('Attention queue')).toBeInTheDocument()
 })
