@@ -13,6 +13,7 @@ nothing about authors or about where the ISBN stood.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
@@ -392,14 +393,15 @@ def added_text(
     longer: str, shorter: str, series_names: tuple[str, ...]
 ) -> AddedText | None:
     """What `longer` adds to `shorter`, or None where that is not all that
-    parts them: another name or article, a word `shorter` has and `longer`
-    lacks, an ISBN, an edition, or text that names another book
-    (`main_titles_agree`).
+    parts them: another name or article, an accent `shorter` leaves out, a word
+    `shorter` has and `longer` lacks, an ISBN, an edition, or text that names
+    another book (`main_titles_agree`).
     """
     more, less = read_title(longer), read_title(shorter)
     added = _only_on(more, less)
     if (
         more.article != less.article
+        or not _accented_words(more) <= _accented_words(less)
         or _only_on(less, more)
         or (less.tagged and not more.tagged)
         or any(
@@ -451,6 +453,17 @@ def _named_in_passing(text: str, known: frozenset[str]) -> tuple[frozenset[str],
     for name in named:
         rest = rest.replace(f" {name} ", " ")
     return named, not _SALES_WORDS.issuperset(rest.split())
+
+
+def _accented_words(title: TitleReading) -> frozenset[str]:
+    """The words of the main title that carry an accent, which `main` drops."""
+    return frozenset(
+        word
+        for word in re.findall(
+            r"\w+", unicodedata.normalize("NFC", title.whole).casefold()
+        )
+        if word not in title.main and _key(word) in title.main
+    )
 
 
 def _only_on(one: TitleReading, other: TitleReading) -> tuple[Label, ...]:

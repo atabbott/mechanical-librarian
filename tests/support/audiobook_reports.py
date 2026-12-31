@@ -147,6 +147,7 @@ def audiobook_candidate(
     title: str = "Ember Tide Protocol",
     subtitle: str | None = None,
     isbn: str | None = None,
+    language: str | None = None,
 ) -> ProviderCandidate:
     """One candidate shaped exactly as the audiobook adapters build it.
 
@@ -171,6 +172,11 @@ def audiobook_candidate(
             ()
             if subtitle is None
             else ((ClaimKind.SUBTITLE, subtitle, ClaimScope.WORK, None),)
+        ),
+        *(
+            ()
+            if language is None
+            else ((ClaimKind.LANGUAGE, language, ClaimScope.EDITION, None),)
         ),
     )
     claims = tuple(

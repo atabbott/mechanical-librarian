@@ -1236,11 +1236,15 @@ def file_stated_isbn_report(
 
 
 def _recording_with_series(
-    title: str, current: tuple[str, str] = ("Reading Order", "2")
+    title: str,
+    current: tuple[str, str] = ("Reading Order", "2"),
+    second_language: str = "fr",
 ) -> MetadataReport:
     """Two audiobook authorities giving a series, with title.
 
-    The series is the recording's own unless `current` names another.
+    The series is the recording's own unless `current` names another. Unless
+    `second_language` is "en" the two disagree on the language, so a title that
+    adds text still asks (#3076).
     """
     claims = audio_local_claims()
     series = ("Reading Order", "2")
@@ -1270,13 +1274,17 @@ def _recording_with_series(
                 provider=provider,
                 candidates=(
                     audiobook_candidate(
-                        claims, provider=provider, series=series, title=title
+                        claims,
+                        provider=provider,
+                        series=series,
+                        title=title,
+                        language=language,
                     ),
                 ),
             )
-            for provider, authority in (
-                ("catalogue", "audible_catalog"),
-                ("registry", "audnexus"),
+            for provider, authority, language in (
+                ("catalogue", "audible_catalog", "en"),
+                ("registry", "audnexus", second_language),
             )
         ),
         audio=single_track_audio_facts("b" * 64),

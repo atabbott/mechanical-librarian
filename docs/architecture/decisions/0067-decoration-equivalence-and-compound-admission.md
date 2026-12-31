@@ -702,7 +702,7 @@ media. They read a title as its main title and the text around it: a series and
 number in front, brackets, text after a colon, an ISBN or source tag. Every
 title the sources and the book give must have the same main title, article
 included, and no added text may name a volume, part, set, edition or another
-book.
+book. An accent the shorter title leaves out is no added text, so it asks.
 
 1. *Headings.* "Chapter One", "Prologue", "Copyright" and the like, or an
    author's name, are no title where only the book's own pages show them.

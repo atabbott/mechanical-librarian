@@ -20,7 +20,7 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.written_form import page_heading
 from tests.support.evidence_led_titles import isbn_title_report
-from tests.support.proposal_evidence import _claim
+from tests.support.proposal_evidence import _claim, _recording_with_series
 from tests.support.proven_record_reports import _TITLE, _candidate, _linked
 
 _PLAIN = "The Glass Harbour"
@@ -300,6 +300,35 @@ def test_added_text_says_what_it_names() -> None:
     assert subtitle is not None and subtitle.own_words == ("A Story of the Coast",)
     assert added_text(_PLAIN, f"{_PLAIN}: A Novel", names) is None
     assert added_text("Glass Harbour", _PLAIN, names) is None
+
+
+def test_an_accent_the_shorter_title_leaves_out_is_not_added_text() -> None:
+    accented = "The Glass Harb\u00f3ur"
+
+    assert added_text(accented, _PLAIN, ()) is None
+    assert added_text(f"{accented}: A Novel", _PLAIN, ()) is None
+    assert added_text(f"{_PLAIN}: A Novel", accented, ()) is not None
+
+
+@pytest.mark.parametrize("current", (("Reading Order", "2"), ("Other Order", "1")))
+def test_an_audiobooks_series_is_decided_as_beside_a_plain_title(
+    current: tuple[str, str],
+) -> None:
+    """The kept title no longer holds the series its sources restate."""
+
+    def decided(title: str) -> dict[TargetDestination, tuple[object, ...]]:
+        report = _recording_with_series(title, current, second_language="en")
+        return {
+            result.destination: (
+                result.outcome,
+                tuple(value.value for value in result.alternatives),
+            )
+            for result in evaluate_report(report).results
+        }
+
+    assert decided("Ember Tide Protocol: Reading Order, Book 2") == decided(
+        "Ember Tide Protocol"
+    )
 
 
 def test_a_name_that_only_holds_a_heading_word_is_a_title() -> None:
