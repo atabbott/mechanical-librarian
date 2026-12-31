@@ -43,10 +43,12 @@ from mechanical_librarian.domain.cover_evidence import (
 )
 from mechanical_librarian.domain.dropped_volume import (
     label_numbers,
+    labels_number_two_volumes,
     leaves_only_the_series,
     only_numbers_a_volume,
     series_name_in_own_title,
     tail_numbers_a_volume,
+    volume_labels,
 )
 from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
 from mechanical_librarian.domain.evidence_bounds import (
@@ -2529,19 +2531,18 @@ def _never_against_the_link(
             report, decided, _book_series_names(report, targets)
         )
     else:
-        untyped = {
-            claim.reference
-            for candidate in _linked_records(report)
-            for claim in candidate.claims
-            if claim.kind is ClaimKind.CREATOR and claim.role is None
-        }
         asks = (
             type(decided) is tuple
             and any(
                 not people_written_alike(authors, cast("tuple[str, ...]", decided))
                 for authors in _linked_work_authors(report)
             )
-        ) or (selected is not None and set(selected.evidence_references) <= untyped)
+        ) or (
+            selected is not None
+            and _untyped_linked_creators(report).issuperset(
+                selected.evidence_references
+            )
+        )
     if not asks:
         return result
     return _asks(offered if offered.alternatives else result)
@@ -5818,8 +5819,10 @@ def _list_observations(
         ):
             names = tuple(cast("str", claim.canonical) for claim in neutral)
             keys = tuple(creator_comparison_key(name) for name in names)
+            untyped = _untyped_linked_creators(report)
             if len(set(keys)) == len(keys) and any(
-                tuple(
+                not untyped.issuperset(observation.references)
+                and tuple(
                     creator_comparison_key(name)
                     for name in cast("tuple[str, ...]", observation.value.value)
                 )
@@ -6514,6 +6517,20 @@ def _linked_records(report: MetadataReport) -> tuple[ProviderCandidate, ...]:
         for observation, lane in owner_link_lanes(report)
         for candidate in observation.candidates
         if candidate.identity in {value.edition_identity for value in lane.candidates}
+    )
+
+
+def _untyped_linked_creators(report: MetadataReport) -> frozenset[str]:
+    """The names the linked records give without saying what the person did.
+
+    They are offered as authors and never decided, and they say nothing about
+    what a file's own names without a role are (ADR-0104, #2936).
+    """
+    return frozenset(
+        claim.reference
+        for candidate in _linked_records(report)
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.CREATOR and claim.role is None
     )
 
 
@@ -7625,6 +7642,7 @@ def names_another_book_than_the_link(
             or leaves_only_the_series(other, title, names)
             for names in (series, ())
         )
+        or _titles_number_two_volumes(title, other)
         or not names_authors
         and not _asked_titles(title) & _asked_titles(other)
         and (strict or not _titles_read_alike(title, other, series))
@@ -7648,10 +7666,10 @@ def _titles_read_alike(left: str, right: str, series: tuple[str, ...]) -> bool:
     """
     keys = frozenset(series_name_equivalence_key(name) for name in series)
 
-    def forms(title: str) -> Iterator[tuple[str, tuple[str, ...]]]:
-        yield title, ()
+    def forms(title: str) -> Iterator[tuple[str, frozenset[str]]]:
+        yield title, frozenset()
         if (closing := _CLOSING_ARTICLE.fullmatch(title)) is not None:
-            yield f"{closing['article']} {closing['title']}", ()
+            yield f"{closing['article']} {closing['title']}", frozenset()
         labels = [
             (decoration.removed, decoration.clean_title)
             for decoration in _closed_decorations(
@@ -7674,6 +7692,17 @@ def _titles_read_alike(left: str, right: str, series: tuple[str, ...]) -> bool:
         and (not numbers or not others or numbers == others)
         for one, numbers in forms(left)
         for other, others in forms(right)
+    )
+
+
+def _titles_number_two_volumes(left: str, right: str) -> bool:
+    """Whether two titles are one name beside different numbers in one series:
+    "The Glass Harbour (Harbour Saga, #2)" and "The Glass Harbour: Book 3"."""
+    return any(
+        title_article_key(one) == title_article_key(other)
+        and labels_number_two_volumes(label, other_label)
+        for label, one in volume_labels(left)
+        for other_label, other in volume_labels(right)
     )
 
 

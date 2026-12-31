@@ -124,7 +124,10 @@ from mechanical_librarian.application.review_pipeline import (
 from mechanical_librarian.domain.audio_inspection import MAX_AUDIO_TRACKS
 from mechanical_librarian.domain.audiobook_corroboration import recording_unmatched
 from mechanical_librarian.domain.automatic_decision import SAFETY_CATEGORY_LANES
-from mechanical_librarian.domain.level_proposal_set import level_fillable_fields
+from mechanical_librarian.domain.level_proposal_set import (
+    level_fillable_fields,
+    level_filled_options,
+)
 from mechanical_librarian.domain.metadata_policy import (
     ResolvedMetadataPolicy,
     human_review_destinations,
@@ -465,6 +468,32 @@ _FINISHED_AT_ANOTHER_LEVEL_SQL = (
     + " "
     + _NOT_WAITING_FOR_RESUME_SQL
 )
+
+
+def forget_checked_levels(
+    connection: sqlite3.Connection, policies: Iterable[ResolvedMetadataPolicy]
+) -> None:
+    """Have finished works with no case checked at any level again, where the
+    policy about to be activated fills other fields than the active one, or
+    fills them otherwise (#2927).
+
+    `no_case_level` then says nothing, and the next save, scan or start checks
+    the works. A library without a policy here is not configured now, so its
+    works are checked when it is added back. Runs in the caller's transaction.
+    """
+    unchanged = [
+        policy.library
+        for policy in policies
+        if (active := current_library_resolution(connection, policy.library))
+        is not None
+        and level_filled_options(active) == level_filled_options(policy)
+    ]
+    connection.execute(
+        "UPDATE review_preparation_work SET no_case_level=NULL "
+        "WHERE no_case_level IS NOT NULL "
+        "AND library_name NOT IN (SELECT value FROM json_each(?))",
+        (json.dumps(unchanged),),
+    )
 
 
 def _propose_unfilled_again(

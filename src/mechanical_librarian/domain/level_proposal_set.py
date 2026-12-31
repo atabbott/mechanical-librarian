@@ -431,20 +431,27 @@ def level_fillable_fields(
     ``targets`` holds each destination's current state and value. An
     audiobook's genres that name only its format count as empty.
     """
-    routed = dict(policy.destinations)
     return frozenset(
         field
-        for field, destination in RICH_PREVIEW_DESTINATIONS.items()
-        if destination in LEVEL_FILL_DESTINATIONS
-        and routed[field] == "automatic"
-        and (
-            targets[destination.value][0] in _EMPTY_STATES
+        for field, _ in level_filled_options(policy)
+        if (
+            targets[RICH_PREVIEW_DESTINATIONS[field].value][0] in _EMPTY_STATES
             or (
                 field == "genres"
                 and audiobook
-                and audiobook_format_only_genres(targets[destination.value][1])
+                and audiobook_format_only_genres(targets["genres"][1])
             )
         )
+    )
+
+
+def level_filled_options(policy: ResolvedMetadataPolicy) -> frozenset[tuple[str, str]]:
+    """The fields a level may fill under this policy, each with its option."""
+    routed, options = dict(policy.destinations), dict(policy.options)
+    return frozenset(
+        (field, options[field])
+        for field, destination in RICH_PREVIEW_DESTINATIONS.items()
+        if destination in LEVEL_FILL_DESTINATIONS and routed[field] == "automatic"
     )
 
 

@@ -6,16 +6,12 @@ linked the right one. What that number finds decides nothing.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
-import httpx
 import pytest
 
-from mechanical_librarian.adapters.providers.hardcover_metadata import (
-    HardcoverMetadataProvider,
-)
 from mechanical_librarian.application.metadata_report import ProviderBinding
+from mechanical_librarian.domain.dropped_volume import labels_number_two_volumes
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
@@ -28,169 +24,30 @@ from mechanical_librarian.domain.owner_link import (
     OwnerLinkTarget,
 )
 from mechanical_librarian.domain.proposal_set import (
+    ProposalOutcome,
     evaluate_report,
     names_another_book_than_the_link,
 )
 from tests.support import owner_link_audiobooks as audiobooks
 from tests.support import owner_link_preparation as prep
 from tests.support.audiobook_providers import payload
-from tests.support.hardcover_evidence import hardcover_answer
+from tests.support.hardcover_evidence import books_envelope
 from tests.support.linked_books import (
     EDITION_LINK,
     FILE_ISBN,
-    FILE_ISBN_CLAIM,
-    _open_library,
+    WORK_LINK,
+    _hardcover,
+    _linked_book,
     automatic_outcome,
+    ebook_finding,
     google_volumes,
+    linked_edition,
 )
 from tests.support.metadata_report_doubles import audio_result
 from tests.support.owner_links import LINKED_AUTHOR, LINKED_TITLE
 
 # The book the item itself names, which the owner says is the wrong one.
 _OTHER = (prep.LOCAL_TITLE, prep.LOCAL_AUTHOR)
-
-
-def _book(
-    identity: int, title: str, authors: tuple[str, ...], role: str | None
-) -> dict[str, object]:
-    return {
-        "id": identity,
-        "title": title,
-        "contributions": [
-            {
-                "id": identity * 10 + index,
-                "contribution": role,
-                "author": {"id": identity * 10 + index, "name": name},
-            }
-            for index, name in enumerate(authors)
-        ],
-    }
-
-
-def _hardcover(*held: tuple[str, str, tuple[str, ...], str]) -> ProviderBinding:
-    """Hardcover holding each of these books under its ISBN alone:
-    (ISBN, title, authors, genres joined by commas)."""
-    english = {"id": 1, "language": "English", "code2": "en", "code3": "eng"}
-    rows = {
-        isbn: {
-            "id": 900 + identity,
-            "book_id": identity,
-            "isbn_13": isbn,
-            "title": title,
-            "language": english,
-        }
-        for identity, (isbn, title, _, _) in enumerate(held, 1)
-    }
-    books = {
-        isbn: _book(identity, title, authors, "Author")
-        | {
-            "taggings": [
-                {
-                    "id": 10 * identity + place,
-                    "tag": {
-                        "id": 10 * identity + place,
-                        "tag": genre,
-                        "tag_category": {"id": 1, "category": "Genre"},
-                    },
-                }
-                for place, genre in enumerate(genres.split(", "))
-            ]
-        }
-        for identity, (isbn, title, authors, genres) in enumerate(held, 1)
-    }
-
-    def answer(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        asked = [
-            isbn
-            for isbn in rows
-            if body["operationName"] == "MetadataEvidenceByIsbn"
-            and isbn in json.dumps(body["variables"])
-        ]
-        return prep._json(
-            hardcover_answer(
-                request, [rows[isbn] for isbn in asked], [books[isbn] for isbn in asked]
-            )
-        )
-
-    return ProviderBinding(
-        "hardcover",
-        True,
-        lambda: HardcoverMetadataProvider(
-            "hardcover",
-            httpx.Client(transport=httpx.MockTransport(answer)),
-            65_536,
-            sleep=lambda _: None,
-            jitter=lambda: 0.0,
-        ),
-        authority="hardcover",
-    )
-
-
-def _linked_edition() -> ProviderBinding:
-    return ProviderBinding(
-        "open_library",
-        True,
-        lambda: _open_library([], "eBook"),
-        authority="open_library",
-    )
-
-
-def _ebook(
-    tmp_path: Path,
-    found: tuple[str, tuple[str, ...]],
-    linked_authors: tuple[str, ...] | None = (LINKED_AUTHOR,),
-    linked_genre: str | None = None,
-    found_genres: str = "Fantasy",
-    file_series: str | None = None,
-) -> MetadataReport:
-    """An ebook linked to an edition Open Library holds, whose own ISBN finds
-    `found` at Hardcover and Google Books. Google Books also holds the linked
-    edition by `linked_authors`, which no source names when None, and
-    Hardcover does with `linked_genre`. The file names `file_series`."""
-    path = prep._store(tmp_path)
-    prep._link(path, "ebooks", "ebook", EDITION_LINK)
-    linked = (
-        () if linked_authors is None else ((prep.ISBN, LINKED_TITLE, linked_authors),)
-    )
-    report = prep._prepare_ebook(
-        path,
-        (
-            _hardcover(
-                (FILE_ISBN, *found, found_genres),
-                *(
-                    ((prep.ISBN, LINKED_TITLE, (LINKED_AUTHOR,), linked_genre),)
-                    if linked_genre is not None
-                    else ()
-                ),
-            ),
-            google_volumes((FILE_ISBN, *found), *linked, silent=prep.ISBN),
-            _linked_edition(),
-        ),
-        (
-            FILE_ISBN_CLAIM,
-            *(
-                ()
-                if file_series is None
-                else (
-                    LocalClaim.create(
-                        kind=ClaimKind.SERIES,
-                        observed=file_series,
-                        canonical=file_series,
-                        excerpt=file_series,
-                        applicability="not_applicable",
-                        checksum="not_applicable",
-                        applicability_basis="not_applicable",
-                        scope=ClaimScope.WORK,
-                    ),
-                )
-            ),
-        ),
-    )
-    link = report.owner_link
-    assert link is not None and link.outcome == "admitted"
-    assert (link.anchor is None) is (linked_authors is None)
-    return report
 
 
 @pytest.mark.parametrize(
@@ -237,7 +94,7 @@ def test_an_empty_field_is_not_filled_from_another_book(
 ) -> None:
     outcome, decided, _ = automatic_outcome(
         tmp_path / "case",
-        _ebook(tmp_path, found, linked_authors),
+        ebook_finding(tmp_path, found, linked_authors),
         category,
         destination,
     )
@@ -250,7 +107,7 @@ def test_another_books_genres_are_not_joined_to_the_linked_books(
 ) -> None:
     """The two share a genre, so they would combine into one list, which
     Automatic would write."""
-    report = _ebook(
+    report = ebook_finding(
         tmp_path,
         (_OTHER[0], (_OTHER[1],)),
         linked_genre="Horror",
@@ -288,13 +145,142 @@ def test_a_title_written_differently_is_the_same_book(
     tmp_path: Path, found: str, other: bool, file_series: str | None
 ) -> None:
     """A series the file names besides changes none of it."""
-    report = _ebook(tmp_path, (found, (LINKED_AUTHOR,)), file_series=file_series)
+    report = ebook_finding(tmp_path, (found, (LINKED_AUTHOR,)), file_series=file_series)
     assert {
         names_another_book_than_the_link(report, provider, candidate)
         for provider in report.providers
         for candidate in provider.candidates
         if any(claim.value == FILE_ISBN for claim in candidate.claims)
     } == {other}
+
+
+@pytest.mark.parametrize("names_authors", [True, False], ids=["authors", "no-authors"])
+@pytest.mark.parametrize(
+    "linked",
+    [
+        f"{LINKED_TITLE} (Harbour Saga, #2)",
+        f"{LINKED_TITLE}: Book 2",
+    ],
+    ids=["series", "number-alone"],
+)
+@pytest.mark.parametrize(
+    ("found", "other"),
+    [
+        pytest.param(f"{LINKED_TITLE} (Harbour Saga, #3)", True, id="brackets"),
+        pytest.param(f"{LINKED_TITLE}: Harbour Saga, Book 3", True, id="subtitle"),
+        pytest.param(f"Harbour Saga 3: {LINKED_TITLE}", True, id="in-front"),
+        pytest.param(f"{LINKED_TITLE}: Book 3", True, id="number-alone"),
+        pytest.param(f"{LINKED_TITLE}, Vol. III", True, id="roman"),
+        pytest.param(
+            f"{LINKED_TITLE}: Book Three of the Harbour Saga", True, id="word"
+        ),
+        pytest.param(f"{LINKED_TITLE} Book 3", True, id="no-mark"),
+        pytest.param(
+            f"{LINKED_TITLE} Volume Three of the Harbour Saga", True, id="no-mark-word"
+        ),
+        pytest.param(f"{LINKED_TITLE} (Harbour Saga, #2)", False, id="same"),
+        pytest.param(f"{LINKED_TITLE} (Harbour Saga Book 02)", False, id="same-zero"),
+        pytest.param(
+            f"{LINKED_TITLE}: Book Two of the Harbour Saga", False, id="same-word"
+        ),
+        pytest.param(
+            f"{LINKED_TITLE} (Harbour Saga, Book 2 of 5)", False, id="same-of-five"
+        ),
+    ],
+)
+def test_a_linked_volume_is_not_another_number_of_its_series(
+    tmp_path: Path,
+    linked: str,
+    found: str,
+    other: bool,
+    names_authors: bool,
+) -> None:
+    """Both titles carry a label, so neither goes on from the other."""
+    report = ebook_finding(
+        tmp_path,
+        (found, (LINKED_AUTHOR,)),
+        (LINKED_AUTHOR,) if names_authors else None,
+        linked_title=linked,
+    )
+    assert _read_as_another(report) == {(other, other)}
+
+
+@pytest.mark.parametrize(
+    ("other", "two_volumes"),
+    [
+        ("The Harbour Saga, #3", True),
+        ("Harbour Saga III", True),
+        ("Harbour Saga III (Unabridged)", True),
+        ("A Harbour Novel, Book 3", True),
+        ("Book 3", True),
+        ("Harbour Saga II", False),
+        ("Harbour Saga, #2.0", False),
+        # One book can be in two series, or in a series inside another.
+        ("Tide Cycle, #3", False),
+        ("A Harbour Saga Novel, Tide Book 1", False),
+        # A name that is written like a roman numeral.
+        ("Harbour Saga, Liv's Story", False),
+        ("Harbour Saga, Vi and the Tide", False),
+    ],
+)
+def test_labels_of_one_series_number_two_volumes(other: str, two_volumes: bool) -> None:
+    assert labels_number_two_volumes("Harbour Saga, #2", other) is two_volumes
+    assert labels_number_two_volumes(other, "Harbour Saga, #2") is two_volumes
+
+
+def test_a_files_names_without_a_role_do_not_decide_a_links_own(
+    tmp_path: Path,
+) -> None:
+    """Neither the record the owner linked nor the file says that the person it
+    names is the author, so together they do not say it either."""
+    path = prep._store(tmp_path)
+    prep._link(path, "ebooks", "ebook", WORK_LINK)
+    report = prep._prepare_ebook(
+        path,
+        (
+            ProviderBinding(
+                "hardcover",
+                True,
+                lambda: _hardcover(lambda: prep._json(books_envelope(_linked_book()))),
+                authority="hardcover",
+            ),
+        ),
+        (
+            LocalClaim.create(
+                kind=ClaimKind.CREATOR,
+                observed=LINKED_AUTHOR,
+                canonical=LINKED_AUTHOR,
+                excerpt=LINKED_AUTHOR,
+                applicability="not_applicable",
+                basis="package_metadata",
+                checksum="not_applicable",
+                applicability_basis="not_applicable",
+                scope=ClaimScope.WORK,
+            ),
+        ),
+    )
+    (authors,) = (
+        result
+        for result in evaluate_report(report).results
+        if result.destination is TargetDestination.AUTHORS
+    )
+    assert authors.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert (LINKED_AUTHOR,) in {
+        alternative.value.value for alternative in authors.alternatives
+    }
+
+
+def _read_as_another(report: MetadataReport) -> set[tuple[bool, bool]]:
+    """Whether what the file's ISBN found is another book, and strictly."""
+    return {
+        (
+            names_another_book_than_the_link(report, provider, candidate),
+            names_another_book_than_the_link(report, provider, candidate, strict=True),
+        )
+        for provider in report.providers
+        for candidate in provider.candidates
+        if any(claim.value == FILE_ISBN for claim in candidate.claims)
+    }
 
 
 @pytest.mark.parametrize(
@@ -313,7 +299,7 @@ def test_a_title_written_differently_is_the_same_book(
 def test_names_written_differently_or_listed_in_part_are_the_same_book(
     tmp_path: Path, found: tuple[str, ...], other: bool, strictly_other: bool
 ) -> None:
-    report = _ebook(tmp_path, (LINKED_TITLE, found), ("Lena May Marsh",))
+    report = ebook_finding(tmp_path, (LINKED_TITLE, found), ("Lena May Marsh",))
     records = [
         (provider, candidate)
         for provider in report.providers
@@ -342,7 +328,7 @@ def test_a_record_of_the_linked_edition_never_names_another_book(
             google_volumes(
                 (prep.ISBN, "Linked Title in Another Tongue", LINKED_AUTHOR)
             ),
-            _linked_edition(),
+            linked_edition(),
         ),
     )
     records = [

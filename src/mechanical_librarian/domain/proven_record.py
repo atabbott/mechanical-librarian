@@ -38,6 +38,7 @@ from mechanical_librarian.domain.audio_inspection import AudioInspectionField
 from mechanical_librarian.domain.audiobook_corroboration import (
     provider_claim_edition_asins,
 )
+from mechanical_librarian.domain.dropped_volume import stated_number
 from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
 from mechanical_librarian.domain.field_outcomes import language_equivalence_class
 from mechanical_librarian.domain.metadata_report import (
@@ -151,18 +152,6 @@ _PART_NUMBER: Final = re.compile(
     rf"[\t\n\r\f\v ]*(?:[0-9]|{_NUMBER_WORD}))",
     re.IGNORECASE,
 )
-_NUMBER_WORDS: Final = {
-    word: index
-    for words in (
-        (
-            "one two three four five six seven eight nine ten eleven twelve"
-            " thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty"
-        ),
-        "first second third fourth fifth sixth seventh eighth ninth tenth",
-    )
-    for index, word in enumerate(words.split(), 1)
-}
-_ROMAN: Final = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
 # The closed words a removed decoration names something other than the one
 # book by, read only by the decorated-title proof (#2900): a preview, an
 # extract, a bundle, or a count of novels, novellas or stories ("Two Novels", "Three Tide
@@ -1139,24 +1128,6 @@ def _names_part(text: str, positions: frozenset[float]) -> bool:
     return False
 
 
-def stated_number(text: str) -> float | None:
-    """The number a word states: digits, a number word or a roman numeral."""
-    word = text.casefold()
-    if word.isdecimal():
-        return float(word)
-    if word in _NUMBER_WORDS:
-        return float(_NUMBER_WORDS[word])
-    if not word or any(letter not in _ROMAN for letter in word):
-        return None
-    values = [_ROMAN[letter] for letter in word]
-    return float(
-        sum(
-            -value if index + 1 < len(values) and value < values[index + 1] else value
-            for index, value in enumerate(values)
-        )
-    )
-
-
 def _series_positions(candidate: ProviderCandidate) -> frozenset[float]:
     """The one-book positions a record states, each right after its series name."""
     ordered = sorted(candidate.claims, key=lambda claim: claim.raw_order)
@@ -1230,5 +1201,4 @@ __all__ = [
     "record_contradicts_book",
     "record_proves_book",
     "source_language_differs",
-    "stated_number",
 ]

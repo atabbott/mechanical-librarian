@@ -505,8 +505,8 @@ later
 You can accept the whole list. An empty series is also left to you when two
 records proven to be this book name different ones.
 
-Before that, `primary_narrative` and `source_order` fill an empty series with
-the one the evidence agrees on. Two independent sources give its name and
+Otherwise, `primary_narrative` and `source_order` first fill an empty series
+with the one the evidence agrees on. Two independent sources give its name and
 whole number, and more sources than give any other series; or one does, and
 the book's title names the series beside its own title, as in "Title: Saga
 Book 3" but not "Children of Saga". Audible and Audnexus count as one. Another
