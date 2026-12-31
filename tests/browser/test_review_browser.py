@@ -7741,6 +7741,62 @@ def test_setup_mark_steps_and_provider_names_hold_in_dark_and_enlarged_text() ->
             browser.close()
 
 
+@pytest.mark.parametrize("action", ["Start", "Change the metadata sources"])
+def test_completed_setup_recovers_in_the_other_tab(action: str) -> None:
+    """Once the other tab finishes, no setup form can be submitted again."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        mounts = _found_mounts(root)
+        with (
+            real_setup_server(root, mounts=mounts) as (origin, token_file, _cert),
+            _fake_audiobookshelf() as service,
+            sync_playwright() as playwright,
+        ):
+            browser = playwright.chromium.launch(headless=True)
+            context = browser.new_context(ignore_https_errors=True)
+            with closing(browser), _closing_context(context):
+                first = context.new_page()
+                _claim_real_setup(first, origin, token_file.read_text().strip())
+                first.get_by_label("Audiobookshelf address", exact=True).fill(service)
+                first.get_by_label("Audiobookshelf API key", exact=True).fill(
+                    _FAKE_AUDIOBOOKSHELF_KEY
+                )
+                first.get_by_role("button", name="Verify and continue").click()
+                first.get_by_role("button", name="Continue", exact=True).click()
+                first.get_by_role("heading", name="Choose metadata sources").wait_for()
+                first.get_by_text("Loading your libraries…").wait_for(state="hidden")
+                for box in first.get_by_role("checkbox").all():
+                    box.uncheck()
+                first.get_by_role("button", name="Continue", exact=True).click()
+                first.get_by_role("button", name="Skip for now").click()
+                first.get_by_role("button", name="Start", exact=True).wait_for()
+
+                second = context.new_page()
+                second.goto(origin)
+                second.get_by_role("button", name="Start", exact=True).click()
+                library = re.compile(re.escape(origin) + r"/library(?:\?|$)")
+                expect(second).to_have_url(library, timeout=20_000)
+
+                requests: list[tuple[str, str]] = []
+                first.on(
+                    "request",
+                    lambda request: requests.append(
+                        (request.method, urlparse(request.url).path)
+                    ),
+                )
+                first.get_by_role("button", name=action, exact=True).click()
+                expect(first).to_have_url(library, timeout=10_000)
+                route = "kick-off" if action == "Start" else "change"
+                assert [r for r in requests if r[1].startswith("/api/setup/")] == [
+                    ("POST", f"/api/setup/{route}")
+                ]
+                assert requests[:3] == [
+                    ("POST", f"/api/setup/{route}"),
+                    ("GET", "/api/v1/review-preparation"),
+                    ("GET", "/library"),
+                ]
+
+
 def test_setup_change_in_another_tab_is_named() -> None:
     """#1240 item 1: a token rotated by another tab reads as a change, not expiry."""
     with tempfile.TemporaryDirectory() as directory:
