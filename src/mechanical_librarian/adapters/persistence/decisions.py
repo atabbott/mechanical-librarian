@@ -889,6 +889,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
         cover_consideration_id: str | None = None,
         cover_confirmation: dict[str, object] | None = None,
         applied: AppliedGenreAnswer | None = None,
+        pinned_over: tuple[str | None] | None = None,
     ) -> str:
         """Record one owner decision in its own write transaction.
 
@@ -898,6 +899,10 @@ class SQLiteDecisionRepository(ConnectionScoped):
         its genres are pinned (`pinned`), held by the record's answer
         (`owner_answer`) or by a change made in Audiobookshelf
         (`library_edit`); otherwise its binding row is written with it.
+
+        ``pinned_over`` holds the owner's decision the page showed when a pin
+        was pressed, or None for none; a pin over any other is refused
+        (`answer_changed`, #3017). Without it nothing is compared.
         """
         transaction = self._transaction("record_human_decision")
         try:
@@ -1009,7 +1014,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
             pin: dict[str, object] | None = None
             annotation = decision.outcome == "unpin"
             if decision.outcome == "pin":
-                standing, pin = self._require_pinnable(decision, case)
+                standing, pin = self._require_pinnable(decision, case, pinned_over)
                 annotation = standing is not None
             elif decision.outcome == "unpin":
                 self._require_unpinnable(decision)
@@ -1415,7 +1420,10 @@ class SQLiteDecisionRepository(ConnectionScoped):
             )
 
     def _require_pinnable(
-        self, decision: HumanDecision, case: ReviewCase
+        self,
+        decision: HumanDecision,
+        case: ReviewCase,
+        pinned_over: tuple[str | None] | None,
     ) -> tuple[str | None, dict[str, object]]:
         """Refuse a pin in its fixed order; nothing is written (ADR-0085, Amendment 2).
 
@@ -1442,6 +1450,21 @@ class SQLiteDecisionRepository(ConnectionScoped):
         ).fetchone()
         if refused:
             raise HumanDecisionError("pin_change_waiting")
+        if pinned_over is not None:
+            shown_here = self._connection.execute(
+                "SELECT decision_id FROM human_decisions WHERE decision_id=:shown "
+                "AND review_case_id=:review_case_id AND destination=:destination",
+                {**field, "shown": pinned_over[0]},
+            ).fetchone()
+            if (None if shown_here is None else shown_here[0]) != (
+                None if outcome == "withdraw" else standing
+            ):
+                raise HumanDecisionError("answer_changed")
+            if shown_here is None and pinned_over[0] is not None:
+                # The page shows the owner's answer from an earlier case while
+                # its write is in flight (#2264). A pin here would keep the
+                # library's value instead and drop that answer (#3048).
+                raise HumanDecisionError("pin_change_waiting")
         shown = pinned_field_fingerprint(case, decision.destination)
         fingerprint = (
             chosen_value_fingerprint(decision.destination, json.loads(selected))

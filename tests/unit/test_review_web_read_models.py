@@ -500,6 +500,8 @@ def test_cover_transport_retry_and_owner_outcome_are_protected_end_to_end(
         },
         # An owner's own answer applies no remembered genre answer (#1347).
         "applied": None,
+        # The request named no decision of the owner's for the cover (#3017).
+        "pinned_over": (None,),
     }
     assert (
         json.loads(repository.decisions["cover"])["decision_id"]

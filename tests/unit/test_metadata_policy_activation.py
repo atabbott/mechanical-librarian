@@ -320,7 +320,9 @@ def test_confirm_automatic_keeps_the_read_back_refusal_distinct() -> None:
     activations: list[int] = []
 
     class ReadBackFails:
-        def activate_qualified_automatic(self, updated_at: int) -> str:
+        def activate_qualified_automatic(
+            self, updated_at: int, libraries: tuple[str, ...]
+        ) -> str:
             activations.append(updated_at)
             return "automatic"
 
@@ -334,7 +336,9 @@ def test_confirm_automatic_keeps_the_read_back_refusal_distinct() -> None:
     assert activations == [2]
 
     class ActivationFails:
-        def activate_qualified_automatic(self, updated_at: int) -> str:
+        def activate_qualified_automatic(
+            self, updated_at: int, libraries: tuple[str, ...]
+        ) -> str:
             raise RuntimeError("activation did not commit")
 
         def shadow_posture(self) -> str:
@@ -354,7 +358,9 @@ class _PostureRepository:
         self.recorded: list[tuple[object, ...]] = []
         self.posture = "review"
 
-    def activate_qualified_automatic(self, updated_at: int) -> str:
+    def activate_qualified_automatic(
+        self, updated_at: int, libraries: tuple[str, ...]
+    ) -> str:
         self.recorded.append((updated_at,))
         self.posture = "automatic"
         return self.posture

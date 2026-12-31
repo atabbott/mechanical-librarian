@@ -4015,6 +4015,11 @@ class _DecisionRequest(_ClosedModel):
     )
     # The field's `offer_digest` as the page showed it (#1355, S10).
     offered_alternatives_digest: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    # For a pin, the owner's decision the page showed for the field, or null
+    # where it showed none: a pin over any other is refused (#3017).
+    expected_decision_id: StrictStr | None = Field(
+        default=None, pattern=r"^human_decision_[0-9a-f]{64}$"
+    )
 
 
 class _DecisionAcknowledgement(_DecisionProjection):
@@ -6525,6 +6530,7 @@ def _register_case_and_effect_routes(
                     if payload.cover_confirmation is None
                     else payload.cover_confirmation.model_dump(mode="json"),
                     offered_alternatives_digest=payload.offered_alternatives_digest,
+                    pinned_over=(payload.expected_decision_id,),
                 )
             )
         )
@@ -8892,6 +8898,9 @@ def _decision_call(call: Callable[[], dict[str, object]]) -> dict[str, object]:
             "decision_written": 409,
             "pin_change_waiting": 409,
             "already_pinned": 409,
+            # The owner's answer to the field changed since the page that
+            # pins it was read (#3017).
+            "answer_changed": 409,
             "not_pinned": 409,
             "pinned": 409,
             # Distinct from `stale`: the case stands, its field's offer moved

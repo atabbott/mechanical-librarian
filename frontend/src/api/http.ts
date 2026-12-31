@@ -1633,6 +1633,9 @@ export interface DecisionCommand {
   considerationId?: string
   coverConfirmation?: { expected_selection_id: string | null; confirm_unverified_match: boolean }
   authoredDescription?: { candidateId: string; binding: Schema<'DescriptionAdviceBinding'> }
+  // For a pin, the owner's decision shown when it was pressed, or null for
+  // none: the store refuses a pin over any other (#3017).
+  expectedDecisionId?: string | null
 }
 
 export type DecisionAcknowledgementView = (
@@ -2724,6 +2727,7 @@ export class ReviewApiClient implements ReviewHttp {
       outcome,
       considerationId,
       coverConfirmation,
+      expectedDecisionId,
     } = command
     return this.mutate(
       `/api/v1/review-cases/${encodeURIComponent(id)}/decisions`,
@@ -2736,6 +2740,7 @@ export class ReviewApiClient implements ReviewHttp {
         offered_alternatives_digest: offerDigest,
         consideration_id: considerationId ?? null,
         cover_confirmation: coverConfirmation ?? null,
+        expected_decision_id: expectedDecisionId ?? null,
       },
       signal,
       { 'idempotency-key': idempotencyKey },

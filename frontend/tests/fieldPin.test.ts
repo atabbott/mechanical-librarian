@@ -189,7 +189,7 @@ describe('the pin beside a value with no card', () => {
 })
 
 describe('the sentence at the foot of the field', () => {
-  const shown = { pinOnScreen: true }
+  const shown = { pinOnScreen: true, reviewCaseId: 'case-1' }
   it('gives the server’s sentence for a pin in force', () => {
     const inForce = field({
       pin: pinOf('in_force'),
@@ -199,7 +199,7 @@ describe('the sentence at the foot of the field', () => {
     })
     expect(pinFoot(inForce, shown)).toEqual({ sentence: PINNED_REASON, unpin: false, quiet: false })
     // Unpin sits beside the sentence only where no value on screen carries the pin.
-    expect(pinFoot(inForce, { pinOnScreen: false })).toEqual({
+    expect(pinFoot(inForce, { pinOnScreen: false, reviewCaseId: 'case-1' })).toEqual({
       sentence: PINNED_REASON,
       unpin: true,
       quiet: false,
@@ -290,7 +290,7 @@ describe('the sentence at the foot of the field', () => {
 
   it('says a recorded change comes first where no pin is offered', () => {
     const waiting = field({ pinControl: { pin: 'change_waiting', unpin: false } })
-    expect(pinFoot(waiting, { pinOnScreen: false })).toEqual({
+    expect(pinFoot(waiting, { pinOnScreen: false, reviewCaseId: 'case-1' })).toEqual({
       sentence:
         'A change to this field is recorded. Pin it once Audiobookshelf shows the new value.',
       unpin: false,
@@ -299,14 +299,17 @@ describe('the sentence at the foot of the field', () => {
     // Once the change is written, it waits only for the next scan to read it
     // back, beside Written and checked.
     expect(
-      pinFoot({ ...waiting, writtenByCase: true, changeWritten: true }, { pinOnScreen: false })
-        .sentence,
+      pinFoot(
+        { ...waiting, writtenByCase: true, changeWritten: true },
+        { pinOnScreen: false, reviewCaseId: 'case-1' },
+      ).sentence,
     ).toBe('You can pin this field after the next scan reads its new value.')
     // An earlier write by the case says nothing of a later change still to be
     // written, as Automatic's in a later policy generation.
-    expect(pinFoot({ ...waiting, writtenByCase: true }, { pinOnScreen: false }).sentence).toBe(
-      'A change to this field is recorded. Pin it once Audiobookshelf shows the new value.',
-    )
+    expect(
+      pinFoot({ ...waiting, writtenByCase: true }, { pinOnScreen: false, reviewCaseId: 'case-1' })
+        .sentence,
+    ).toBe('A change to this field is recorded. Pin it once Audiobookshelf shows the new value.')
   })
 
   it.each(['accept', 'keep_current', 'owner_entered'] as const)(
@@ -325,6 +328,20 @@ describe('the sentence at the foot of the field', () => {
       })
     },
   )
+
+  it('says a recorded change comes first over a choice of the review this one replaced', () => {
+    // It shows here while its write is in flight (#3048). No Resume was asked.
+    const putOff = field({
+      pinControl: { pin: 'change_waiting', unpin: false },
+      humanDecision: decided('accept', NEW),
+    })
+    expect(pinFoot(putOff, { ...shown, reviewCaseId: 'case-2' })).toEqual({
+      sentence:
+        'A change to this field is recorded. Pin it once Audiobookshelf shows the new value.',
+      unpin: false,
+      quiet: true,
+    })
+  })
 
   it('says a recorded change comes first while the owner’s choice of advised text stands', () => {
     const advised = field({

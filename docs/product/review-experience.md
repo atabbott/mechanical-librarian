@@ -323,14 +323,15 @@ the same steps.
 The canvas moves on only once a fresh read of the case confirms the decision.
 Counts catch up afterwards. Recording a choice does not write it. When every
 field is recorded, the work lists each field and its outcome and offers Review
-next work.
+next work: the next one in the queue or, at its end, an earlier one that still
+asks.
 
 If a choice could not be confirmed, the page keeps it, and Try the same
 choice again resends it, never recording it twice. Nothing
 resends it unasked. If no answer comes back, the page
 reloads the case once and never says the choice was not recorded. If the work
-changed first, the page moves to the current case and says nothing was
-recorded.
+changed first, the page moves to the same field of the current case and says
+nothing was recorded.
 
 ### Entering a value and choosing again
 
@@ -377,7 +378,9 @@ pin changed. A work returning to earlier content reads as new.
 ### Pinning a value
 
 Pressing a value's pin chooses that value and pins it, and the page stays on the
-field, saying so if only the choice was recorded. Pressing it again unpins. The
+field, saying so if only the choice was recorded. A pin never lands on a choice
+made since in another tab: it is refused, and the page says your choice changed.
+Pressing it again unpins. The
 pinned card says Pinned. A field pinned under `No change:` stays there. A
 Library row counts its work's pinned fields ([pinned
 fields](automation-policy.md#pinned-fields)).
@@ -620,7 +623,9 @@ Review write permissions opens from Activity or Library and grants nothing.
 Mechanical Librarian checks its database’s consistency (the backup check) and
 shows prepared work,
 the fields each library can write and the [write plan](write-plan.md). You can
-confirm only once that check passes and you include at least one library.
+confirm only once that check passes and you include at least one library. The
+page checks again by itself when a save interrupts the check, and when a library
+gets its first prepared change.
 
 The libraries you include stay included through Activity view switches, page
 updates and repeat checks.

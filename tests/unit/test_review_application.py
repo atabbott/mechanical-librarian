@@ -31,6 +31,7 @@ from mechanical_librarian.application.metadata_policy import (
 )
 from mechanical_librarian.application.operations import TimingRepository
 from mechanical_librarian.application.owner_settings import (
+    FileOwnerSettingsRepository,
     OwnerSettingsOperations,
     OwnerSettingsRepository,
 )
@@ -1235,13 +1236,52 @@ def test_confirming_automatic_wakes_the_guarded_scheduler_once(
         application.policy.confirm_automatic(_NOW)
     assert field_application.wakes == 0
 
-    def confirmed(_updated_at: int) -> str:
+    def confirmed(_updated_at: int, _libraries: tuple[str, ...] | None = None) -> str:
         repository.shadow_mode = "automatic"
         return "automatic"
 
     repository.activate_qualified_automatic = confirmed  # type: ignore[method-assign]
     assert application.policy.confirm_automatic(_NOW)["posture"] == "automatic"
     assert field_application.wakes == 1
+
+
+@pytest.mark.parametrize("from_file", (False, True), ids=("stored", "file"))
+def test_confirming_automatic_takes_the_libraries_of_the_settings_in_use(
+    repository: FakeReviewRepository, from_file: bool
+) -> None:
+    """A save can add a library while this app confirms, so stored settings
+    name the libraries themselves. A file's stand until the next start, and a
+    store beside the file can hold an older list (#3048)."""
+    settings = FileOwnerSettingsRepository(_settings_with("http://library"))
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        policy_libraries=(("audiobooks", None), ("ebooks", None)),
+        verify_password=lambda value: value == "correct horse",
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=30,
+        settings=OwnerSettingsOperations(
+            settings if from_file else cast("OwnerSettingsRepository", object())
+        ),
+    )
+    taken: list[tuple[str, ...] | None] = []
+
+    def confirmed(_updated_at: int, _libraries: tuple[str, ...] | None) -> str:
+        taken.append(_libraries)
+        repository.shadow_mode = "automatic"
+        return "automatic"
+
+    repository.activate_qualified_automatic = confirmed  # type: ignore[method-assign]
+    application.policy.confirm_automatic(_NOW)
+
+    assert taken == [("audiobooks", "ebooks") if from_file else None]
 
 
 def test_first_boot_presentation_survives_first_ready_until_terminal_measurement(

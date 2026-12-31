@@ -10732,10 +10732,16 @@ def test_activity_fresh_and_cached_public_projections_match_with_transient_repor
         repository.close()
 
 
-@pytest.mark.parametrize("intervening_commit", [False, True])
+@pytest.mark.parametrize(
+    ("intervening_commit", "expected"),
+    # This process's own commit leaves the check standing, by the rule a write
+    # claims by; another program's does not (#2654, #2990).
+    [(None, True), ("own", True), ("foreign", None)],
+)
 def test_permission_readiness_binds_fresh_check_to_its_snapshot(
     effects: _EffectEnvironment,
-    intervening_commit: bool,
+    intervening_commit: str | None,
+    expected: bool | None,
 ) -> None:
     reader = open_repository(
         effects.database_path,
@@ -10747,8 +10753,13 @@ def test_permission_readiness_binds_fresh_check_to_its_snapshot(
     observed = []
 
     def before_snapshot(statement):
-        if statement == "BEGIN" and intervening_commit:
+        if statement == "BEGIN" and intervening_commit == "own":
             effects.repository.set_field_effect_paused(True, effects.clock())
+        elif statement == "BEGIN" and intervening_commit == "foreign":
+            with closing(sqlite3.connect(effects.database_path)) as other:
+                other.execute("CREATE TABLE another_program(value)")
+                other.execute("DROP TABLE another_program")
+                other.commit()
 
     reader._connection.set_trace_callback(before_snapshot)
     try:
@@ -10759,9 +10770,9 @@ def test_permission_readiness_binds_fresh_check_to_its_snapshot(
             return {"backup_ready": ready}
 
         assert reader.field_effect_permission_readiness_snapshot(project) == {
-            "backup_ready": None if intervening_commit else True,
+            "backup_ready": expected,
         }
-        assert observed == [None if intervening_commit else True]
+        assert observed == [expected]
         assert not reader._connection.in_transaction
         reader._connection.set_trace_callback(None)
         assert reader.field_effect_permission_readiness_snapshot(project) == {
