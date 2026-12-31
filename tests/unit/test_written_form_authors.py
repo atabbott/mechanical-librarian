@@ -12,6 +12,7 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalResult,
     evaluate_report,
 )
+from mechanical_librarian.domain.written_form import names_may_be_one_person
 from tests.support.evidence_led_titles import isbn_title_report
 
 
@@ -365,3 +366,25 @@ def test_sources_naming_different_middle_initials_still_ask(order, current) -> N
     assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
     assert "contributor_names_written_alike" not in result.reasons
     assert result.selected_alternative_id is None
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "one_person"),
+    (
+        ("Lena Marsh", "Marsh, Lena", True),
+        ("L. Marsh", "Lena Marsh", True),
+        ("Lena May Marsh", "Lena Marsh", True),
+        ("Dr. Lena Marsh", "Lena Marsh", True),
+        ("Lena Marsh Jr.", "Lena Marsh", True),
+        ("Lena Marsh Jr.", "Lena Marsh Sr.", False),
+        ("Lena Marsh", "Lisa Marsh", False),
+        ("Lena May Marsh", "Lena Beth Marsh", False),
+        ("Lena Marsh", "Lena Finch", False),
+        ("Marsh", "Lena Marsh", False),
+    ),
+)
+def test_a_name_shortened_or_titled_may_be_one_person(
+    left: str, right: str, one_person: bool
+) -> None:
+    assert names_may_be_one_person(left, right) is one_person
+    assert names_may_be_one_person(right, left) is one_person

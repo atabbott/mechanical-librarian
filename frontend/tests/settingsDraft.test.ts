@@ -203,6 +203,7 @@ describe('a number in words', () => {
   it.each([
     ['server.library_polling_interval_seconds', 60, '1 minute'],
     ['limits.timeout_seconds', 1, '1 second'],
+    ['limits.audio_source_bytes', 1_073_741_824, `${(1024).toLocaleString()} MB (1 GB)`],
     ['limits.source_archive_bytes', 268_435_456, '256 MB'],
     // An emptied field reads as zero, with no smaller unit beside it.
     ['limits.source_archive_bytes', 0, '0 MB'],
@@ -249,6 +250,15 @@ describe('what Save would refuse', () => {
     const errors = validationErrors(document, secrets, withKeys(...keys))
 
     expect(errors.map((error) => error.fieldId)).toEqual(refused)
+  })
+
+  it('rejects a fractional request timeout within the numeric range', () => {
+    const draft = edited((value) => {
+      value.limits.timeout_seconds = 1.5
+    })
+    expect(
+      validationErrors(draft, {}, withKeys('connection.home.key', 'provider.hardcover.key')),
+    ).toMatchObject([{ fieldId: 'limits.timeout_seconds' }])
   })
 
   it('lists the problems in the order the sections are shown', () => {
@@ -347,6 +357,16 @@ describe('a source switched on or off', () => {
       book: ['hardcover', 'inventaire'],
       ebook: ['hardcover', 'inventaire'],
     })
+  })
+
+  it('puts a selected source in name order even when it comes first', () => {
+    const book = library(
+      edited((value) => {
+        library(value).provider_connections = ['open-library']
+      }),
+    )
+    tickSource(book, 'hardcover', true)
+    expect(book.provider_connections).toEqual(['hardcover', 'open-library'])
   })
 
   it('leaves every library when it is switched off, and does not remember them', () => {

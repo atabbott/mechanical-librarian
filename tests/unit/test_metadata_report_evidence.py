@@ -964,6 +964,7 @@ def test_rejected_cover_state_round_trips_in_serialized_report() -> None:
         ("title", "The Example: An Abridgement"),
         ("subtitle", "An Abridgment"),
         ("title", "The Abridged Example"),
+        ("title", "The Example, Abridged"),
         ("subtitle", "An Adapted Translation"),
     ),
 )
@@ -980,8 +981,9 @@ def test_rejected_cover_state_round_trips_in_serialized_report() -> None:
 def test_variant_marker_fails_closed_for_abridgement_nouns_and_preserves_token_boundaries(
     field, value, unmarked
 ) -> None:
-    assert work_title_has_variant_marker(value)
-    assert not work_title_has_variant_marker(unmarked)
+    subtitle = field == "subtitle"
+    assert work_title_has_variant_marker(value, subtitle=subtitle)
+    assert not work_title_has_variant_marker(unmarked, subtitle=subtitle)
 
 
 def test_closed_claim_vocabulary_is_exact() -> None:

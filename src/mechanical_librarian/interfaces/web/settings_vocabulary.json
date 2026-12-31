@@ -82,8 +82,8 @@
         "edition": ["title", "authors", "description", "language"]
       },
       "hardcover": {
-        "work": ["title", "series", "genres", "description", "tags", "cover"],
-        "edition": ["title", "series", "genres", "description", "language", "tags", "cover"]
+        "work": ["title", "authors", "series", "genres", "description", "tags", "cover"],
+        "edition": ["title", "authors", "series", "genres", "description", "language", "tags", "cover"]
       },
       "inventaire": {
         "work": ["title", "authors", "series", "cover"],
