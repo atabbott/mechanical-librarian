@@ -174,6 +174,10 @@ def test_a_title_written_differently_is_the_same_book(
         pytest.param(
             f"{LINKED_TITLE}: Book Three of the Harbour Saga", True, id="word"
         ),
+        pytest.param(f"{LINKED_TITLE} Book 3", True, id="no-mark"),
+        pytest.param(
+            f"{LINKED_TITLE} Volume Three of the Harbour Saga", True, id="no-mark-word"
+        ),
         pytest.param(f"{LINKED_TITLE} (Harbour Saga, #2)", False, id="same"),
         pytest.param(f"{LINKED_TITLE} (Harbour Saga Book 02)", False, id="same-zero"),
         pytest.param(
@@ -201,9 +205,27 @@ def test_a_linked_volume_is_not_another_number_of_its_series(
     assert _read_as_another(report) == {(other, other)}
 
 
-def test_a_book_in_two_series_has_a_number_in_each() -> None:
-    assert not labels_number_two_volumes("Harbour Saga, #2", "Tide Cycle, #3")
-    assert labels_number_two_volumes("The Harbour Saga, #2", "Harbour Saga, #3")
+@pytest.mark.parametrize(
+    ("other", "two_volumes"),
+    [
+        ("The Harbour Saga, #3", True),
+        ("Harbour Saga III", True),
+        ("Harbour Saga III (Unabridged)", True),
+        ("A Harbour Novel, Book 3", True),
+        ("Book 3", True),
+        ("Harbour Saga II", False),
+        ("Harbour Saga, #2.0", False),
+        # One book can be in two series, or in a series inside another.
+        ("Tide Cycle, #3", False),
+        ("A Harbour Saga Novel, Tide Book 1", False),
+        # A name that is written like a roman numeral.
+        ("Harbour Saga, Liv's Story", False),
+        ("Harbour Saga, Vi and the Tide", False),
+    ],
+)
+def test_labels_of_one_series_number_two_volumes(other: str, two_volumes: bool) -> None:
+    assert labels_number_two_volumes("Harbour Saga, #2", other) is two_volumes
+    assert labels_number_two_volumes(other, "Harbour Saga, #2") is two_volumes
 
 
 def test_a_files_names_without_a_role_do_not_decide_a_links_own(
