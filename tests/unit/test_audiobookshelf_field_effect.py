@@ -243,6 +243,26 @@ def test_a_series_list_landed_only_when_every_series_is_there(
     assert after.matches(plan, desired=True, check_version=True) is landed
 
 
+@pytest.mark.parametrize(
+    "held",
+    (
+        pytest.param(
+            [{"name": "example SAGA", "sequence": "3"}, *_SENT[1:]], id="case"
+        ),
+        pytest.param(_SENT[::-1], id="order"),
+    ),
+)
+def test_a_change_of_order_or_capitals_alone_never_landed_by_itself(
+    case: _Case, held: list[dict[str, object]]
+) -> None:
+    """Audiobookshelf ignores such a write, so the old value is no proof."""
+    case.detail["media"]["metadata"]["series"] = held
+    plan = _plan("series", held, _SENT)
+    assert not case.target.read(plan).matches(plan, desired=True, check_version=True)
+    case.detail["media"]["metadata"]["series"] = _SENT
+    assert case.target.read(plan).matches(plan, desired=True, check_version=True)
+
+
 def test_as_many_series_as_a_fill_may_hold_write_and_read_back(case: _Case) -> None:
     desired = [
         {"name": f"Series {index}", "sequence": str(index)} for index in range(16)

@@ -2006,7 +2006,8 @@ def _proven_series_disagrees(
     The candidate can be the only series of a safe combination because the
     other one's name or number stands in the title, which says nothing against
     it (#3014). A series that could not itself fill the field is no
-    disagreement.
+    disagreement. An ebook's list, written whole, is none with itself: one that
+    names a series and its trilogy keeps both (ADR-0119, #3074).
     """
     return any(
         not series_bundle_dominates(
@@ -2023,7 +2024,7 @@ def _proven_series_disagrees(
         is None
         for other in result.alternatives
         if other.value.kind is ProposalValueKind.SERIES
-        and other.alternative_id != candidate.alternative_id
+        and (report.audio is not None or other.alternative_id != candidate.alternative_id)
         for series in cast("tuple[TargetSeries, ...]", other.value.value)
     )
 

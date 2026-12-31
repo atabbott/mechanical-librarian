@@ -506,7 +506,7 @@ A list of several is left to you, to accept whole, when:
 - another list holds a series this one lacks;
 - the title gives one of them another number;
 - one is named after an author: it holds the author's name, or is that name or
-  a word of it with "verse" or "universe" and one source alone gives it. This
+  a word of it with "verse" or "universe" and one source alone gives the list. This
   also stops a series offered alone, on an audiobook too;
 - two of them differ only in ways Audiobookshelf does not keep, such as capitals;
 - a record that gives the list is not proven to be this book.

@@ -153,7 +153,9 @@ grammar names the rule it applied.
 
 - Status: proposed (2026-12-31)
 
-Decisions 5, 11 and 12 are built first for one case: an ebook with no series.
+Decisions 5 and 11, and the read-back of decision 12, are built first for one
+case: an ebook with no series. The rest of decision 12 stays in #987: keeping
+the spelling read back, and the write bound of 16.
 
 - **What is written.** The three fill options each write the whole list to it,
   in the source's order. They stay three choices for now. An audiobook still
@@ -165,12 +167,14 @@ Decisions 5, 11 and 12 are built first for one case: an ebook with no series.
   Audiobookshelf.
 - **Author groupings.** Decision 11 asks when the only series offered is an
   author's name with "verse" or "universe" and one source alone gives it. It
-  now also asks when such a series stands in a list, and a word of the author's
-  name is enough. A series that
-  holds the author's whole name asks as before (ADR-0070).
+  now also asks when such a series stands in a list that one source alone
+  gives, and a word of the author's name is enough. A series that holds the
+  author's whole name asks as before, however many sources give it (ADR-0070).
 - **Reading it back.** Decision 12's match applies to every series write, on
   both media: any order, names ignoring case, exact numbers. A list that comes
-  back this way is not read as the owner's change.
+  back this way is not read as the owner's change. A write that would change
+  only order or capitals is not called written, because Audiobookshelf ignores
+  it.
 - **Checking it.** For this rule only, a replay over a full library copy, with
   the values checked and the owner's acceptance, replaces the owner labels of
   ADR-0097's Decision 6 and ADR-0092.

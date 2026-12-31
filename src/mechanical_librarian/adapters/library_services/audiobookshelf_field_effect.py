@@ -177,6 +177,9 @@ class AudiobookshelfFieldEffectTarget:
         # with no markup or character reference left, so already-visible text
         # never matches by being decoded a second time, and markup the renderer
         # refuses, such as a script the service drops, never reads as landed.
+        # A series list lands in Audiobookshelf's own order and capitals. It
+        # ignores a write that changes only those, so there the old value
+        # reading as the new one is no proof that anything was written (#3074).
         shown = (
             visible_stored_description(plan.desired_value)
             if plan.destination == "description" and type(plan.desired_value) is str
@@ -188,7 +191,9 @@ class AudiobookshelfFieldEffectTarget:
             and not carries_markup(shown)
             and decoded_description(shown) == shown
         ) or (
-            plan.destination == "series" and series_landed(plan.desired_value, value)
+            plan.destination == "series"
+            and series_landed(plan.desired_value, value)
+            and not series_landed(plan.desired_value, plan.pre_value)
         )
         return TargetObservation(value, _observed_version(plan.destination, value), subtitle, landed)
 

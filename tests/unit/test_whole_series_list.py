@@ -26,6 +26,7 @@ from tests.support.proven_record_reports import (
 
 type _Pair = tuple[str, str | None]
 _HOUSE: _Pair = ("Slough House", "3")
+_FILLS = ("source_order", "primary_narrative", "all_qualified")
 
 
 def _series(report: MetadataReport, option: str = "source_order") -> RichFieldPreview:
@@ -110,12 +111,11 @@ def test_a_list_with_one_series_to_hold_is_asked_whole(
     )
 
 
-def test_a_title_giving_a_later_series_another_number_asks() -> None:
-    report = _listed(
-        _HOUSE, ("Spook Street", "2"), title="Real Tigers: Spook Street Book 4"
-    )
+@pytest.mark.parametrize("option", _FILLS)
+def test_a_subtitle_giving_a_later_series_another_number_asks(option: str) -> None:
+    record = _with_series(_candidate("catalogue"), _HOUSE, ("Spook Street", "2"))
 
-    field = _series(report)
+    field = _series(_ebook(record, subtitle="Spook Street Book 4"), option)
 
     assert (field.outcome, field.reason) == (
         "abstain",
@@ -123,14 +123,43 @@ def test_a_title_giving_a_later_series_another_number_asks() -> None:
     )
 
 
-@pytest.mark.parametrize("option", ["source_order", "primary_narrative"])
-def test_another_list_with_a_series_this_one_lacks_asks(option: str) -> None:
+@pytest.mark.parametrize("option", _FILLS)
+def test_another_proven_list_with_a_series_this_one_lacks_asks(option: str) -> None:
     report = _also_proven(
         _listed(_HOUSE, ("Spook Street", "2")),
         _with_series(_candidate("second"), _HOUSE, ("River Tales", "4")),
     )
 
     assert _series(report, option).outcome == "abstain"
+
+
+@pytest.mark.parametrize("option", _FILLS)
+def test_a_series_only_an_unproven_record_gives_asks_too(option: str) -> None:
+    """The title holds its name, so no safe combination offers it."""
+    title = "River Tales and Real Tigers"
+    report = _ebook(
+        _with_series(
+            _candidate("catalogue", title=title), _HOUSE, ("Spook Street", "2")
+        ),
+        _candidate("other-0", title=title, series=("River Tales", "4"), isbn=False),
+        title=title,
+    )
+
+    assert _series(report, option).outcome == "abstain"
+
+
+@pytest.mark.parametrize("option", ["source_order", "primary_narrative"])
+@pytest.mark.parametrize("other", [f"River Tales {letter}" for letter in "ABCDEFGH"])
+def test_two_lists_that_share_the_agreed_series_ask(option: str, other: str) -> None:
+    """Whichever list is read first, neither is the only one."""
+    report = _ebook(
+        _with_series(_candidate("catalogue"), _HOUSE, ("Spook Street", "2")),
+        _with_series(_candidate("other-0", isbn=False), _HOUSE, (other, "4")),
+    )
+
+    field = _series(report, option)
+
+    assert (field.outcome, field.reason) == ("abstain", "series_several_offered")
 
 
 def test_a_shorter_list_the_whole_one_covers_does_not_ask() -> None:
@@ -170,3 +199,17 @@ def test_an_audiobook_still_gets_the_first_series(option: str) -> None:
     )
 
     assert _pairs(_series(report, option)) == (_HOUSE,)
+
+
+@pytest.mark.parametrize("second", ["SLOUGH HOUSE", "Slough House Trilogy"])
+def test_an_audiobook_list_that_names_one_series_twice_still_asks(second: str) -> None:
+    report = _audiobook(
+        product=_audio_product(seriesSecondary={"name": second, "position": "1"})
+    )
+
+    field = _series(report)
+
+    assert (field.outcome, field.reason) == (
+        "abstain",
+        "series_conflicting_membership",
+    )
