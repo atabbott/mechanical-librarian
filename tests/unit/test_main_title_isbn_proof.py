@@ -257,17 +257,14 @@ def test_every_record_the_lookup_returned_is_of_the_same_work(
         ({"author": "Other Author"}, False),
         ({"title": "Slough House: Real Tigers"}, True),
         ({"title": "Real Tigers: The Complete Collection"}, False),
+        ({"title": "Real Tigers 2"}, False),
+        ({"title": "Real Tigers Returns"}, False),
+        ({"title": "Real Tigers Omnibus"}, False),
+        ({"title": "Real Tigers and Other Stories"}, False),
+        ({"title": "Tigers"}, False),
+        ({"title": "Dead Lions: Real Tigers"}, False),
         ({"title": "Real Tigers: A Novel"}, True),
         ({}, True),
-    ),
-    ids=(
-        "another",
-        "title",
-        "author",
-        "series_in_front",
-        "collection",
-        "a_novel",
-        "same",
     ),
 )
 def test_another_sources_record_of_the_isbn_may_not_name_another_book(

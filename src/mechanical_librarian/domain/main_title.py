@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import product
 from typing import Final
 
@@ -170,6 +171,7 @@ class TitleReading:
     whole: str
 
 
+@lru_cache(maxsize=1024)
 def _key(text: str) -> str:
     return " ".join(re.findall(r"\w+", title_key(text)))
 
@@ -189,6 +191,7 @@ def _numbered(label: str) -> str:
     return label
 
 
+@lru_cache(maxsize=1024)
 def series_key(name: str) -> str:
     """A series name's words, without a leading "The" or a closing "Series" or
     "Trilogy", as series values are compared."""
@@ -200,14 +203,27 @@ def series_key(name: str) -> str:
     return " ".join(words)
 
 
-def _name_key(name: str) -> str:
+def name_key(name: str) -> str:
     """A series name's words, also without a closing kind of book: "Tide Cycle"
     for "The Tide Cycle Mysteries"."""
     words = series_key(name).split()
     return " ".join(words[:-1] if words[1:] and words[-1] in _KIND_WORDS else words)
 
 
-def read_title(title: str, subtitles: Iterable[str] = ()) -> TitleReading:
+def titled_series_first(title: str, other: str, series: frozenset[str]) -> bool:
+    """Whether a title is only a known series' name and then the other title:
+    "Tide Cycle: The Salt Road" beside "The Salt Road"."""
+    one, two = read_title(title), read_title(other)
+    return (
+        len(one.labels) == 1
+        and name_key(" ".join(one.main)) in series
+        and series_key(one.labels[0].text) == series_key(" ".join(two.main))
+        and not two.labels
+    )
+
+
+@lru_cache(maxsize=256)
+def read_title(title: str, subtitles: tuple[str, ...] = ()) -> TitleReading:
     """Part a title into its own name and the labels around it.
 
     A label is a series and number in front ("Tide Cycle 02 - "), text in
@@ -271,10 +287,10 @@ def main_titles_agree(
     ):
         return False
     own, theirs = _only_on(book, record), _only_on(record, book)
-    stated = frozenset(_name_key(name) for name, _ in memberships)
-    listed = frozenset(map(_name_key, series_names)) | stated
+    stated = frozenset(name_key(name) for name, _ in memberships)
+    listed = frozenset(map(name_key, series_names)) | stated
     known = listed | _label_series(book) | _label_series(record)
-    main = _name_key(" ".join(book.main))
+    main = name_key(" ".join(book.main))
     if any(
         _another_book(label.text, main)
         for label in (*own, *theirs)
@@ -355,7 +371,7 @@ def _a_volumes_series(text: str, memberships: Memberships) -> bool:
     """Whether a label is only the name of a series the record numbers this
     book in, so "(Tide Cycle Trilogy)" names no set of books."""
     return any(
-        position is not None and _name_key(name) == _name_key(text)
+        position is not None and name_key(name) == name_key(text)
         for name, position in memberships
     )
 
@@ -391,13 +407,14 @@ def _names_a_series(label: Label, known: frozenset[str]) -> frozenset[str]:
         return frozenset()
     found = _SERIES_THEN_NUMBER.fullmatch(text) or _NUMBER_THEN_SERIES.fullmatch(text)
     if found is not None:
-        key = _name_key(found["series"])
+        key = name_key(found["series"])
         if key and (found["marker"] or label.bracket or key in known):
             return frozenset({key})
-    key = _name_key(text)
+    key = name_key(text)
     return frozenset({key}) if label.bracket or key in known else frozenset()
 
 
+@lru_cache(maxsize=256)
 def _says_no_name(text: str) -> bool:
     return (
         title_key(text) in GENERIC_SUBTITLES
@@ -426,7 +443,7 @@ def _brackets(labels: tuple[Label, ...], known: frozenset[str]) -> tuple[str, ..
         for label in labels
         if label.bracket
         and not _says_no_name(label.text)
-        and _name_key(label.text) not in known
+        and name_key(label.text) not in known
         and not volume_numbers_and_name(label.text)[0]
     )
 
@@ -436,6 +453,8 @@ __all__ = [
     "Memberships",
     "TitleReading",
     "main_titles_agree",
+    "name_key",
     "read_title",
     "series_key",
+    "titled_series_first",
 ]

@@ -34,6 +34,7 @@ import unicodedata
 from collections.abc import Iterable
 from dataclasses import replace
 from decimal import Decimal
+from functools import lru_cache
 from typing import Final, Literal
 
 from mechanical_librarian.domain.audio_inspection import AudioInspectionField
@@ -45,8 +46,10 @@ from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
 from mechanical_librarian.domain.field_outcomes import language_equivalence_class
 from mechanical_librarian.domain.main_title import (
     main_titles_agree,
+    name_key,
     read_title,
     series_key,
+    titled_series_first,
 )
 from mechanical_librarian.domain.metadata_report import (
     ASSERTED_ASIN_BASES,
@@ -393,6 +396,48 @@ def main_title_isbn_proof(
     subtitle or other name only the record gives refuses; one the file's own
     metadata or header states is the file's.
     """
+    if not _own_isbn_main_title(report, provider, candidate, for_series=for_series):
+        return False
+    families = {
+        lane.matched_family for lane in _own_isbn_lanes(report, provider, candidate)
+    }
+    same_isbn = [
+        (source, other)
+        for source in field_evidence_providers(report)
+        for other in source.candidates
+        if other is not candidate
+        and any(
+            lane.matched_family in families
+            for lane in _own_isbn_lanes(report, source, other)
+        )
+    ]
+    return (
+        _authors_agree(report, candidate) is True
+        or any(
+            _authors_agree(report, other) is True
+            and (
+                provider_candidate_represents_target_series_work(report, source, other)
+                or decorated_isbn_proof(report, source, other)
+                or _own_isbn_main_title(report, source, other)
+            )
+            for source, other in same_isbn
+        )
+    ) and not any(
+        _names_another_book(report, other)
+        for source, other in same_isbn
+        if source is not provider
+    )
+
+
+def _own_isbn_main_title(
+    report: MetadataReport,
+    provider: ProviderObservation,
+    candidate: ProviderCandidate,
+    *,
+    for_series: bool = False,
+) -> bool:
+    """`main_title_isbn_proof` on this source's own lookups: the main title
+    agrees, nobody else is named, and every record returned is of one work."""
     lanes = _own_isbn_lanes(report, provider, candidate)
     if (
         report.audio is not None
@@ -426,55 +471,28 @@ def main_title_isbn_proof(
                 or _authors_agree(report, other) is False
             ):
                 return False
-    families = {lane.matched_family for lane in lanes}
-    if any(
-        _names_another_book(report, other)
-        for source in field_evidence_providers(report)
-        if source is not provider
-        for other in source.candidates
-        if any(
-            lane.matched_family in families
-            for lane in _own_isbn_lanes(report, source, other)
-        )
-    ):
-        return False
-    named = _authors_agree(report, candidate)
-    return named is True or (
-        named is None
-        and any(
-            other is not candidate
-            and _authors_agree(report, other) is True
-            and any(
-                lane.matched_family in families
-                for lane in _own_isbn_lanes(report, source, other)
-            )
-            and record_proves_book(report, source, other)
-            for source in field_evidence_providers(report)
-            for other in source.candidates
-        )
-    )
+    return _authors_agree(report, candidate) is not False
 
 
 def _names_another_book(report: MetadataReport, other: ProviderCandidate) -> bool:
-    """Whether another source's record of the same ISBN is of another book:
-    its title gives the same main title to a volume, collection or guide,
-    neither title holds the other's main title, or it names somebody else.
+    """Whether another source's record of the same ISBN is of another book: it
+    names somebody else, or its title is not an edition of this one's.
 
-    It need not prove the book, so "Slough House: Real Tigers", a series in
-    front, says nothing against "Real Tigers"."""
+    It need not prove the book, so a stated series in front of the title
+    ("Slough House: Real Tigers") says nothing against it."""
     context = report_work_identity_context(report)
     if context is None:
         return True
     titles = _record_texts(other, frozenset({ClaimKind.TITLE}))
-    if any(
-        read_title(title).main == read_title(context[0]).main for title in titles
-    ) and not _main_title_agrees(report, other, printed=False, for_series=False):
-        return True
-    if titles and not any(
-        _holds_main_title(title, context[0]) or _holds_main_title(context[0], title)
-        for title in titles
+    if titles and not _main_title_agrees(
+        report, other, printed=False, for_series=False
     ):
-        return True
+        series = frozenset(map(name_key, _stated_series(report)))
+        if len(titles) != 1 or not (
+            titled_series_first(titles[0], context[0], series)
+            or titled_series_first(context[0], titles[0], series)
+        ):
+            return True
     named = any(
         claim.kind is ClaimKind.CREATOR
         and claim.value is not None
@@ -482,11 +500,6 @@ def _names_another_book(report: MetadataReport, other: ProviderCandidate) -> boo
         for claim in other.claims
     )
     return named and _authors_agree(report, other) is False
-
-
-def _holds_main_title(title: str, other: str) -> bool:
-    main = " ".join(read_title(other).main)
-    return bool(main) and f" {main} " in f" {' '.join(_words(title_key(title)))} "
 
 
 def _metadata_isbn(report: MetadataReport, family: str | None) -> bool:
@@ -597,9 +610,15 @@ def _authors_agree(report: MetadataReport, candidate: ProviderCandidate) -> bool
     ):
         return False
     names = tuple(claim.value for claim in stated if claim.value is not None)
-    authors = context[1]
+    return _same_people(names, context[1])
+
+
+@lru_cache(maxsize=256)
+def _same_people(names: tuple[str, ...], authors: tuple[str, ...]) -> bool | None:
+    """`_authors_agree` on the names alone."""
     if (
-        creator_sequence_methods(names, authors)
+        names == authors
+        or creator_sequence_methods(names, authors)
         or creators_agree(authors, names)
         or people_written_alike(authors, names, names_one_person)
     ):

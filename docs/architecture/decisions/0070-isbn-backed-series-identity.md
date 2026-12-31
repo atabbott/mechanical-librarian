@@ -210,17 +210,19 @@ These refuse, on either side:
 An ISBN the file's metadata or Kindle header states is the file's own. One only
 printed in the text can be another book's, so there any text only the record
 gives also refuses, but "A Novel", a series the evidence names, an edition,
-sales text or a tag. The bracketed or leading series no longer has to be one the
-record states, except to fill the series: a title that names another series than
-the record's leaves the series to the owner. A credited translator no longer
-prevents the comparison where item 4 already accepts the translation. A record
-that names no author, only some of the book's, more, or one by an initial
-proves the book only beside another record of the same ISBN that proves it with
-the authors named. Every other record the lookup returned must have the same
-main title, state only this ISBN, name nobody else and not be another resolved
-work. No other source's record of the ISBN may name somebody else, a title that
-shares no main title with the book's, or a volume or collection of it. An edition's own fields (ISBN, publisher, date, language) never read this
-proof, and item 5's list of several series keeps the strict proof.
+sales text or a tag. The bracketed or leading series no longer has to be one
+the record states, except to fill the series: a title that names another series
+than the record's leaves the series to the owner. A credited translator no
+longer prevents the comparison where item 4 already accepts the translation. A
+record that names no author, only some of the book's, more, or one by an
+initial proves the book only beside another record of the same ISBN that proves
+it with the authors named. Every other record the lookup returned must have the
+same main title, state only this ISBN, name nobody else and not be another
+resolved work. No other source's record of the ISBN may name somebody else, or
+a title these rules refuse, except one that only puts a stated series in front
+("Tide Cycle: The Salt Road"). An edition's own fields (ISBN, publisher, date,
+language) never read this proof, and item 5's list of several series keeps the
+strict proof.
 
 This is not a would-admit relaxation of the scalar engine's abstention gate
 (ADR-0092). ADR-0092's closed relaxations lower one support threshold of a
