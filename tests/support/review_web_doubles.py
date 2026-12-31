@@ -342,7 +342,7 @@ class FakeReviewRepository:
         return self.automatic_safety
 
     def activate_qualified_automatic(
-        self, _updated_at: int, _libraries: tuple[str, ...]
+        self, _updated_at: int, _libraries: tuple[str, ...] | None
     ) -> str:
         # Deliberately refused: the double seals no qualification, so it can
         # never confirm Automatic. Qualified confirmation is proved against

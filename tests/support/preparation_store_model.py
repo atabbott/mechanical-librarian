@@ -797,7 +797,7 @@ class PreparationStoreModel:
             return
         transition = self.root.metadata_policy_transition()
         if transition is not None and transition.state == "completed":
-            self.root.activate_qualified_automatic(self.now, names)
+            self.root.activate_qualified_automatic(self.now)
 
     def _do_retry_policy(self, _choice: int) -> None:
         """Retry the books the last policy save skipped, as its notice offers."""

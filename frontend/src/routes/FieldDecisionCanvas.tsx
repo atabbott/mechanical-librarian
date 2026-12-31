@@ -721,6 +721,7 @@ export function FieldDecisionCanvas({
       {selected.pinControl ? (
         <FieldPinFoot
           field={selected}
+          reviewCaseId={selectedReviewCaseId}
           pinOnScreen={pinOnScreen}
           pressed={pinStatusShown}
           status={

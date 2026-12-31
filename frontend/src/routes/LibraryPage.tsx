@@ -79,7 +79,7 @@ import { type ShowLibraryListing, useLibraryListing } from '../libraryVisit'
 import { LibraryWorks } from './LibraryWorks'
 import { useAutomaticHandling } from '../automaticHandling'
 import { RESTART_SENTENCE, workCount } from '../libraryWork'
-import { useAttentionQueue } from '../attentionQueue'
+import { useAttentionQueue, useUpcomingWork } from '../attentionQueue'
 import { useCaseSuccessor } from '../caseSuccessor'
 import { useLibrarySearchNavigation } from '../librarySearchNavigation'
 import { ContextualFields } from './ContextualFields'
@@ -516,12 +516,15 @@ export default function LibraryPage({
     new Set(
       attentionItems.slice(0, activeQueueIndex + 1).map((item) => `${item.id}:${item.destination}`),
     )
-  const upcomingWork = attention.isPlaceholderData
-    ? null
-    : (attentionItems.find(
-        (item) =>
-          item.id !== selectedReviewCaseId && !priorAttention.has(`${item.id}:${item.destination}`),
-      ) ?? null)
+  const { upcomingWork, upcomingRead } = useUpcomingWork(http, queryClient, {
+    q: search.q,
+    attentionCursor: search.attentionCursor,
+    attention,
+    attentionItems,
+    prior: priorAttention,
+    selected: selectedReviewCaseId,
+    complete: complete !== null,
+  })
   const nextWork = complete ? upcomingWork : null
   useNextCasePrefetch(
     http,
@@ -1408,7 +1411,7 @@ export default function LibraryPage({
                   fields={complete.fields}
                   writesActive={writesActive}
                   completionRegion={completionRegion}
-                  attention={attention}
+                  attention={upcomingRead}
                   hasNextWork={Boolean(nextWork)}
                   searching={Boolean(search.q)}
                   outsideSearch={

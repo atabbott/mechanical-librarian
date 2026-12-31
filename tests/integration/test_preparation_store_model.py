@@ -362,6 +362,30 @@ def test_a_library_added_back_is_decided_in_automatic_confirmed_without_it(
         model.close()
 
 
+@pytest.mark.parametrize("named", (False, True), ids=("stored", "file"))
+def test_automatic_decides_the_libraries_of_the_settings_in_use(
+    tmp_path: Path, named: bool
+) -> None:
+    """Stored settings name the libraries. Where a file does, a store beside it
+    can still hold an older list, which decides nothing (#3048)."""
+    model = PreparationStoreModel(tmp_path / "store.sqlite3")
+    try:
+        for step in (*_TWO_PREPARED, Step(2, "save_library", 1)):
+            model.play(step)
+        model.root.activate_qualified_automatic(
+            model.now, ("fiction",) if named else None
+        )
+        assert model.root._connection.execute(
+            "SELECT DISTINCT library_name,stage FROM review_preparation_work "
+            "ORDER BY library_name"
+        ).fetchall() == [
+            ("ebooks", "complete" if named else "projection"),
+            ("fiction", "projection" if named else "complete"),
+        ]
+    finally:
+        model.close()
+
+
 def _policies_of_books(model: PreparationStoreModel, library: str) -> set[str]:
     """The policies a library's books, none with a case, are proposed under."""
     works = model.root._connection.execute(

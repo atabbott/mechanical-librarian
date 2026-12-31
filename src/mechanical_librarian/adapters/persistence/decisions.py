@@ -1451,8 +1451,6 @@ class SQLiteDecisionRepository(ConnectionScoped):
         if refused:
             raise HumanDecisionError("pin_change_waiting")
         if pinned_over is not None:
-            # An answer the page shows from an earlier case, while its write
-            # is in flight (#2264), is none of this case's.
             shown_here = self._connection.execute(
                 "SELECT decision_id FROM human_decisions WHERE decision_id=:shown "
                 "AND review_case_id=:review_case_id AND destination=:destination",
@@ -1462,6 +1460,11 @@ class SQLiteDecisionRepository(ConnectionScoped):
                 None if outcome == "withdraw" else standing
             ):
                 raise HumanDecisionError("answer_changed")
+            if shown_here is None and pinned_over[0] is not None:
+                # The page shows the owner's answer from an earlier case while
+                # its write is in flight (#2264). A pin here would keep the
+                # library's value instead and drop that answer (#3048).
+                raise HumanDecisionError("pin_change_waiting")
         shown = pinned_field_fingerprint(case, decision.destination)
         fingerprint = (
             chosen_value_fingerprint(decision.destination, json.loads(selected))

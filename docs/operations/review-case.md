@@ -304,7 +304,9 @@ body is refused before parsing.
   Narrators keep the owner's order.
 - A pin is refused with `409 pin_change_waiting` while a change to the field
   that is not the owner's standing answer waits to be written or was written
-  and not yet read back by a scan, or while the owner's choice of the advised
+  and not yet read back by a scan, while the field shows the owner's choice from
+  the review this one replaced because its write is not finished, or while the
+  owner's choice of the advised
   description stands; the field's `change_written` is true while the refusal
   waits only for that scan, because nothing of the change is still to be
   written. A pin is refused with

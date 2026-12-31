@@ -43,6 +43,11 @@ class OwnerSettingsOperations:
     def __init__(self, repository: OwnerSettingsRepository) -> None:
         self._repository = repository
 
+    @property
+    def stored(self) -> bool:
+        """Whether the application store holds the settings in use, not a file."""
+        return not isinstance(self._repository, FileOwnerSettingsRepository)
+
     def read(self) -> SettingsView:
         return self._repository.read()
 

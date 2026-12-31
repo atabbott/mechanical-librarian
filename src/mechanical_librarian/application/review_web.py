@@ -2647,7 +2647,10 @@ class InspectCurrentReviewCase:
                 context.case,
                 destination,
                 pin_state,
-                change_waiting=destination in snapshot.change_waiting_destinations,
+                # So does an earlier case's answer shown while its write is in
+                # flight (#2264): the store refuses a pin over it.
+                change_waiting=destination in snapshot.change_waiting_destinations
+                or (decision is None and shown is not None),
             ),
         )
 

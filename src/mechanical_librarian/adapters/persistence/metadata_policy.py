@@ -326,8 +326,8 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
     ) -> str:
         """Confirm Preview only when every requested automatic option is sealed.
 
-        Only the works of ``libraries``, the names Settings lists, are decided
-        again; None decides every library's.
+        Only the works of ``libraries``, the configured names, are decided
+        again; None takes the names the stored settings list.
         """
         if type(updated_at) is not int or updated_at < 0:
             raise MetadataReportError("automatic posture request is invalid")

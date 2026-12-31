@@ -12119,6 +12119,126 @@ describe('Library route', () => {
     ])
   })
 
+  it.each([
+    { queue: 'its last page', offered: 'earlier' },
+    { queue: 'more pages', offered: 'later' },
+    { queue: 'a later page', offered: 'earlier' },
+    { queue: 'a later page whose start fails once', offered: 'earlier' },
+    { queue: 'a later page, nothing before it', offered: null },
+  ])(
+    'offers another work that still asks when the queue is on $queue',
+    async ({ queue, offered }) => {
+      const more = queue === 'more pages'
+      const paged = queue.startsWith('a later page')
+      let fails = queue.endsWith('fails once')
+      const user = userEvent.setup()
+      const titleField = detail.fields[0]
+      if (!titleField) throw new Error('attention queue fixture requires a title field')
+      const current = { ...detail, id: 'case-1', current: true, fields: [titleField] }
+      const settled = {
+        ...current,
+        fields: [
+          {
+            ...titleField,
+            needsDecision: false,
+            choices: [
+              { kind: 'current' as const, value: 'Old title', support: [], selected: true },
+            ],
+          },
+        ],
+      }
+      const asking = (id: string, title: string) => ({
+        id,
+        destination: 'title' as const,
+        title,
+        authors: [],
+        library: 'Books',
+        mediaKind: 'epub' as const,
+        notices: [],
+        provenance: [],
+        workAttentionCount: 1,
+      })
+      const earlier = asking('case-earlier', 'Earlier queue work')
+      const later = asking('case-later', 'Later queue work')
+      let decided = false
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getAttention: vi.fn(async (search: { cursor?: string }) => {
+          const own = decided ? [] : [asking('case-1', 'A Book')]
+          const total = (decided ? 0 : 1) + (offered === null ? 0 : more ? 2 : 1)
+          if (search.cursor === 'later') return { total, items: [later] }
+          if (search.cursor === 'own') return { total, items: own }
+          if (paged && fails) {
+            fails = false
+            throw new Error('the start of the queue was not read')
+          }
+          return {
+            total,
+            items: [...(offered === null ? [] : [earlier]), ...(paged ? [] : own)],
+            ...(more ? { nextCursor: 'later' } : {}),
+          }
+        }),
+        getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async (id: string) =>
+          id === 'case-1' ? (decided ? settled : current) : { ...current, id },
+        ),
+        recordDecision: vi.fn(async () => {
+          decided = true
+          return {
+            confirmation: { status: 'confirmed' as const, case: settled },
+            invalidation_sequences: [],
+            schema_version: 'human-decision-ack-v2' as const,
+            actor: 'owner',
+            application: 'apply' as const,
+            application_reason: null,
+            decision_id: 'decision-last-in-queue',
+            destination: 'title' as const,
+            occurred_at: 1,
+            outcome: 'keep_current' as const,
+            proposal_id: titleField.proposalId,
+            review_case_id: 'case-1',
+            selected_value: null,
+            target_fingerprint: titleField.targetFingerprint,
+          }
+        }),
+      }
+      const { queryClient, router } = renderRoute(
+        `/library?lens=needs_attention&attention=open&preview=case-1&field=title${paged ? '&attentionCursor=own' : ''}`,
+        http,
+      )
+      await screen.findByRole('button', { name: paged ? /, A Book$/u : /, Earlier queue work$/u })
+      if (paged) {
+        // The queue's start as read earlier, with a work decided since.
+        queryClient.setQueryData(['attention', 'workspace', null, null], {
+          pages: [{ items: [asking('case-decided', 'Decided work')] }],
+          pageParams: [undefined],
+        })
+        // The start is read only once this work is complete.
+        expect(http.getAttention).toHaveBeenCalledOnce()
+      }
+      await user.click(
+        await screen.findByRole('radio', { name: 'Choose current value: Old title' }),
+      )
+      expect(await screen.findByText('Review complete')).toBeVisible()
+      if (offered === null) {
+        expect(await screen.findByText('No other work needs you.')).toBeVisible()
+        expect(screen.queryByRole('button', { name: 'Review next work' })).toBeNull()
+        expect(vi.mocked(http.getCaseDetail).mock.calls.map(([id]) => id)).not.toContain(
+          'case-decided',
+        )
+        return
+      }
+      if (queue.endsWith('fails once'))
+        await user.click(await screen.findByRole('button', { name: 'Try again' }))
+      const next = await screen.findByRole('button', { name: 'Review next work' })
+      expect(screen.queryByText('No other work needs you.')).toBeNull()
+      await user.click(next)
+      await waitFor(() =>
+        expect(router.state.location.search).toMatchObject({ preview: `case-${offered}` }),
+      )
+      expect(router.state.location.search.attentionCursor).toBe(more ? 'later' : undefined)
+    },
+  )
+
   it('retains completion identity and a return path after the completed work leaves its lens', async () => {
     const user = userEvent.setup()
     const titleField = detail.fields[0]
