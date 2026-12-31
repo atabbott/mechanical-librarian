@@ -274,7 +274,7 @@ question aside, unanswered, until you put it back, restore skipped questions or
 leave Attention. The review counts confirmed answers and skips in this view.
 Confirmed answers advance within scope; failures stay put. Review last answer
 reopens the recorded choice, and Return to review goes back. After a confirmed
-answer the recorded field stays named above the next question.
+answer the recorded field stays named while you stay on that work.
 
 ## Deciding a field
 

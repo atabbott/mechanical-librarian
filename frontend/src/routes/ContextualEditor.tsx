@@ -96,7 +96,10 @@ export function ContextualEditor({
   }, [progress, setSaved, close, store, key])
   const value = draft.value.normalize('NFC').replace(/\s+/gu, ' ').trim()
   const clearing = !value && currentField?.ownerControl?.clear === true
-  const update = (value: string) => setSaved(value === draft.original ? null : { ...draft, value })
+  const update = (value: string) => {
+    setProblem('')
+    setSaved(value === draft.original ? null : { ...draft, value })
+  }
   const sendClear = () => {
     if (
       busy ||
@@ -255,13 +258,15 @@ export function ContextualEditor({
                 type="button"
                 disabled={busy || !eligible}
                 className="contextual-review"
-                onClick={() => {
-                  if (currentField)
-                    setSaved({
-                      ...draft,
-                      original: currentText(currentField),
-                      authority: binding(currentField, caseId),
-                    })
+                onClick={(event) => {
+                  if (!currentField) return
+                  setSaved({
+                    ...draft,
+                    original: currentText(currentField),
+                    authority: binding(currentField, caseId),
+                  })
+                  // This button goes with the notice; the draft takes focus.
+                  event.currentTarget.form?.querySelector('input')?.focus()
                 }}
               >
                 I reviewed the current value
@@ -329,11 +334,15 @@ function ContextualDialog({
     element?.querySelector<HTMLInputElement>('input')?.focus()
     return () => {
       element?.close()
-      if (opener?.isConnected) opener.focus({ preventScroll: true })
-      else
-        document
-          .querySelector<HTMLElement>('.field-filmstrip [aria-current="true"]')
-          ?.focus({ preventScroll: true })
+      if (opener?.isConnected) {
+        opener.focus({ preventScroll: true })
+        return
+      }
+      // A recorded field leaves the list its Edit was in. The ribbon takes
+      // focus and comes into view, with the line that names the answer.
+      const tab = document.querySelector<HTMLElement>('.field-filmstrip [aria-current="true"]')
+      tab?.focus({ preventScroll: true })
+      tab?.scrollIntoView({ block: 'center', inline: 'nearest' })
     }
   }, [])
   return createPortal(

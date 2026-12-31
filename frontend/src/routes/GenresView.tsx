@@ -744,15 +744,26 @@ function GenresPage() {
   const shown = useRef(opened)
   // A library switch closes what was open, but focus stays on the picker.
   const switching = useRef(false)
+  // A row beyond the names read so far has no heading until its own read lands.
+  const awaitingTitle = useRef(false)
   useEffect(() => {
     const before = shown.current
     shown.current = opened
     const switched = switching.current
     switching.current = false
     if (before === opened || switched) return
+    awaitingTitle.current = opened !== undefined && titleRef.current === null
     if (opened !== undefined) titleRef.current?.focus()
     else if (before !== undefined) (rows.current.get(before) ?? listTitle.current)?.focus()
   }, [opened])
+  useEffect(() => {
+    if (!awaitingTitle.current || !titleRef.current) return
+    awaitingTitle.current = false
+    const at = document.activeElement
+    // Focus the owner has since moved elsewhere stays there.
+    if (at === null || at === document.body || at === rows.current.get(opened ?? ''))
+      titleRef.current.focus()
+  }, [opened, resumed.data])
 
   const go = (next: Open | undefined, replace = false) =>
     navigate({

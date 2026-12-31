@@ -1117,8 +1117,8 @@ html[data-reduced-motion='always-reduced'] *,html[data-reduced-motion='always-re
 .automatic-resolution-row [role='alert'] { color:var(--danger); font-weight:650; }
 
 /* One contextual field, with its work and the still-selected question behind it. */
-.contextual-editor-heading { display:flex; align-items:center; gap:.5rem; }
-.contextual-editor-heading h2 { flex:1; min-width:0; margin:0; }
+.contextual-editor-heading { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; }
+.contextual-editor-heading h2 { flex:1 1 auto; margin:0; }
 .contextual-editor .contextual-close { min-height:44px; padding:.4rem .5rem; border-color:transparent; background:transparent; color:var(--soft); }
 .contextual-editor .contextual-work { font-family:Georgia,serif; overflow-wrap:anywhere; color:var(--soft); }
 .contextual-editor .owner-entry { padding:0; border:0; background:transparent; }

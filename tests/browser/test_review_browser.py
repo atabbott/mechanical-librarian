@@ -11683,6 +11683,11 @@ def test_contextual_publisher_edit_keeps_the_attention_question(width: int) -> N
         expect(dialog).to_have_count(0)
         expect(genres).to_have_attribute("aria-current", "true")
         expect(genres).to_be_focused()
+        # Publisher leaves its list, so what says it was recorded is in view.
+        expect(genres).to_be_in_viewport(ratio=1)
+        expect(page.get_by_text("Publisher recorded.", exact=True)).to_be_in_viewport(
+            ratio=1
+        )
         assert _attention_destinations(page, case_id) == before
         assert parse_qs(urlparse(page.url).query)["field"] == ["genres"]
 
@@ -16308,7 +16313,9 @@ def test_attention_review_skips_restore_at_the_end_without_recording(
         expect(navigation).to_contain_text("This review: 0 answered · 1 skipped")
         navigation.get_by_role("button", name="Skip for now").click()
         expect(navigation).to_contain_text("This review: 0 answered · 2 skipped")
-        expect(navigation).to_contain_text("You’ve reached the end")
+        expect(navigation).to_contain_text(
+            "Only skipped questions remain in this view."
+        )
         navigation.get_by_role("button", name="Put back in this review").click()
         expect(navigation).to_contain_text("This review: 0 answered · 1 skipped")
         navigation.get_by_role("button", name="Restore skipped questions").click()

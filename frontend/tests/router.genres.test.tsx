@@ -1156,6 +1156,10 @@ describe('Library → Genres route (#1347)', () => {
     await user.type(field, 'zep')
     await user.click(await screen.findByRole('button', { name: /^Zeppelin Tales/u }))
     expect(await detail('Zeppelin Tales')).toBeVisible()
+    // Its heading arrives with its own read, and takes focus then (#2966).
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: 'Zeppelin Tales' })).toHaveFocus(),
+    )
     await user.clear(field)
     expect(await list('Unknown names')).toBeVisible()
     expect(await detail('Zeppelin Tales')).toBeVisible()

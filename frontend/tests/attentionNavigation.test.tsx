@@ -1,9 +1,16 @@
 import { act, renderHook } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
+import type * as Router from '../src/router'
 import type { CaseDetailView, LibrarySearch } from '../src/api/http'
 import { useAttentionNavigation } from '../src/attentionNavigation'
 import type { useAttentionQueue } from '../src/attentionQueue'
 import { attentionItem } from './fixtures'
+
+// The review session reads a skipped case's successor through the context.
+vi.mock('../src/router', async (load) => ({
+  ...(await load<typeof Router>()),
+  useReviewContext: () => ({ http: {} }),
+}))
 
 const row = (id: string) => ({ ...attentionItem({ id }), attentionCursor: undefined })
 type Queue = ReturnType<typeof useAttentionQueue>

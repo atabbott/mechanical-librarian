@@ -406,6 +406,16 @@ describe('the focused contextual editor', () => {
     })
   })
 
+  it('drops a refused value’s message once the value changes', async () => {
+    const view = show([editablePublisher])
+    await openPanel(view.details)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Record this value' }))
+    expect(screen.getByText('That is already the current value.')).toBeVisible()
+    await userEvent.type(screen.getByRole('textbox'), ' Two')
+    expect(screen.queryByText('That is already the current value.')).toBeNull()
+  })
+
   it('compares original, current and draft and requires explicit review after a change', async () => {
     const view = show([editablePublisher])
     await openPanel(view.details)
@@ -427,6 +437,8 @@ describe('the focused contextual editor', () => {
     expect(screen.getByRole('button', { name: 'Record this value' })).toBeDisabled()
     expect(view.choose).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: 'I reviewed the current value' }))
+    // The pressed button is gone, so the draft holds focus inside the dialog.
+    expect(screen.getByRole('textbox')).toHaveFocus()
     expect(view.choose).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: 'Record this value' }))
     expect(view.choose).toHaveBeenCalledExactlyOnceWith(refreshed, 'owner_entered', {

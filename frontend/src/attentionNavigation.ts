@@ -141,7 +141,7 @@ export const useAttentionNavigation = ({
               text: session.pendingSkips
                 ? 'Skipped questions still need to be checked.'
                 : skipping || session.skipped.length
-                  ? 'You’ve reached the end of the questions not skipped in this view.'
+                  ? 'Only skipped questions remain in this view.'
                   : answered
                     ? 'No questions remain in this view.'
                     : 'Last question in this view.',

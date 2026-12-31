@@ -50,6 +50,8 @@ def test_motion_confirmation_disclosure_and_live_reduction(
         page.goto(f"{origin}/library?lens=all&preview={case_id}")
         choices = page.locator('.decision-canvas [role="radio"]')
         choices.first.wait_for()
+        stepped = page.locator(".library-workspace[data-step-to]")
+        expect(stepped).to_have_count(0)
         # A mounted identity and ribbon survive the confirmed answer.
         page.locator(".selected-work-header").evaluate(
             "node => node.dataset.motionIdentity = 'kept'"
@@ -76,6 +78,11 @@ def test_motion_confirmation_disclosure_and_live_reduction(
         expect(receipt).to_be_visible()
         page.reload()
         expect(page.locator(".field-receipt")).to_be_empty()
+        if width == 900:
+            # Library opens a work of its own here; the owner took no step.
+            page.goto(f"{origin}/library?lens=all")
+            page.locator(".selected-work-header").wait_for()
+            expect(stepped).to_have_count(0)
         if width == 390:
             page.goto(f"{origin}/library?lens=all")
             works = page.locator(".library-works")

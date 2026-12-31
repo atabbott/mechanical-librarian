@@ -170,3 +170,30 @@ it('keeps an independent way-back warning outside the replaceable short reason',
     'restore it in Audiobookshelf',
   )
 })
+
+it('says once why a cover is asked again while the explanation is open', async () => {
+  const base = detail.fields[0]
+  if (!base) throw new Error('fixture requires a field')
+  renderRoute('/library?lens=all&preview=case-1&field=cover', {
+    ...createHttp(),
+    getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+      ...detail,
+      fields: [
+        {
+          ...base,
+          destination: 'cover',
+          askedAgain: {
+            reason: 'question_changed',
+            earlier: { outcome: 'keep_current', value: null, occurred_at: 11 },
+          },
+        },
+      ],
+    })),
+  })
+  await userEvent.setup().click(await screen.findByRole('button', { name: 'Why again?' }))
+  // The stylesheet hides this line while the explanation is open.
+  expect(document.querySelector('.asked-again-short-reason')).not.toBeEmptyDOMElement()
+  expect(document.querySelector('.asked-again-explanation p:nth-child(3)')).toHaveTextContent(
+    /^Check the cover pictures below\.$/u,
+  )
+})

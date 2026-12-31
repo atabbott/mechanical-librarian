@@ -570,7 +570,7 @@ export function FieldDecisionCanvas({
                 explanation={returningExplanation}
                 next={
                   selected.destination === 'cover'
-                    ? 'Check the cover pictures below. Only available choices can be selected.'
+                    ? 'Check the cover pictures below.'
                     : askedAgainNextAction(
                         selected.destination,
                         Boolean(
@@ -609,13 +609,7 @@ export function FieldDecisionCanvas({
                   onError={() => setFailedPicture(askedAgainPictureShown.url)}
                 />
               ) : null}
-              <span
-                className={
-                  returningExplanation && selected.destination !== 'cover'
-                    ? 'asked-again-short-reason'
-                    : undefined
-                }
-              >
+              <span className={returningExplanation ? 'asked-again-short-reason' : undefined}>
                 {questionReason(selected, mediaKind)}
               </span>
               {wayBackSentence ? ` ${wayBackSentence}` : ''}

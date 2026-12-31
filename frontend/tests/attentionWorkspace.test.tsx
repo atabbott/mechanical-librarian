@@ -560,9 +560,7 @@ it('sets aside only the current question, restores the last skip and preserves o
   await user.click(screen.getByRole('button', { name: 'Previous question' }))
   await waitFor(() => expect(router.state.location.search.field).toBe('title'))
   await user.click(screen.getByRole('button', { name: 'Skip for now' }))
-  expect(
-    await screen.findByText('You’ve reached the end of the questions not skipped in this view.'),
-  ).toBeVisible()
+  expect(await screen.findByText('Only skipped questions remain in this view.')).toBeVisible()
   expect(screen.getByText('This review: 0 answered · 2 skipped')).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Put back in this review' }))
   expect(screen.getByText('This review: 0 answered · 1 skipped')).toBeVisible()
