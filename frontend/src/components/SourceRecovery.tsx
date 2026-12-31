@@ -39,9 +39,7 @@ const RecoveryLine = ({
       {' · '}
       {needsYou(entry, now.getTime()) ? 'Needs you' : 'Automatic retry'}
       <br />
-      {throttleLine(entry, now)
-        .replace(' Otherwise fix the source, then retry.', '')
-        .replace('Fix the source, then retry.', '')}
+      {throttleLine(entry, now, entry.remedy !== null)}
       {entry.remedy ? <> {remedyLabel(entry.remedy)}.</> : null}
     </p>
   )

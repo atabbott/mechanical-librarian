@@ -9587,7 +9587,7 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 page.get_by_role("button", name="Add Audible").click()
                 page.get_by_role("button", name="Add Audnexus").click()
                 expect(
-                    page.get_by_role("heading", name="Audible audible_catalog")
+                    page.get_by_role("heading", name="Audible")
                 ).to_be_visible()
                 expect(
                     page.get_by_role("heading", name="Audnexus audnexus")
@@ -9886,11 +9886,11 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 assert page.get_by_role("button", name="Save settings").count() == 0
                 choose_section("Metadata sources")
                 expect(
-                    page.get_by_role("heading", name="Audible audible_catalog")
+                    page.get_by_role("heading", name="Audible")
                 ).to_be_visible()
                 # Each cover source shows its saved value read-only.
                 for heading in (
-                    "Audible audible_catalog",
+                    "Audible",
                     "Inventaire",
                 ):
                     expect(

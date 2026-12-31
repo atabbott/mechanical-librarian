@@ -35,13 +35,17 @@ export const providerLabels: Readonly<Record<string, string>> = settingsVocabula
 const wakesOnAnswer = ({ reasons }: ProviderThrottleEntry) =>
   (reasons.includes('authentication') || reasons.includes('authorization')) &&
   !reasons.includes('configuration')
-export const throttleWhen = (entry: ProviderThrottleEntry, now: Date) =>
+export const throttleWhen = (entry: ProviderThrottleEntry, now: Date, inline = false) =>
   entry.state === 'checking'
     ? 'Retrying now.'
     : entry.state === 'dormant'
       ? wakesOnAnswer(entry)
-        ? 'Retried once the source answers another lookup. Otherwise fix the source, then retry.'
-        : 'No automatic retry. Fix the source, then retry.'
+        ? inline
+          ? 'Retried once the source answers another lookup.'
+          : 'Retried once the source answers another lookup. Otherwise fix the source, then retry.'
+        : inline
+          ? 'No automatic retry.'
+          : 'No automatic retry. Fix the source, then retry.'
       : entry.state === 'exhausted'
         ? 'No automatic retry remains.'
         : entry.next_retry_at === null || entry.next_retry_at * 1000 <= now.getTime()
@@ -51,13 +55,13 @@ export const throttleWhen = (entry: ProviderThrottleEntry, now: Date) =>
  * The entry's sentences after its heading, as the notice and the popover both
  * say them. A throttled source with nothing waiting yet states no count.
  */
-export const throttleLine = (entry: ProviderThrottleEntry, now: Date) => {
+export const throttleLine = (entry: ProviderThrottleEntry, now: Date, inline = false) => {
   const reason = throttleReasonCopy.find(([code]) => entry.reasons.includes(code))
   const count =
     entry.deferred > 0
       ? `${entry.deferred.toLocaleString()} ${entry.deferred === 1 ? 'lookup' : 'lookups'} waiting. `
       : ''
-  return `${reason ? `${reason[1]} ` : ''}${count}${throttleWhen(entry, now)}`
+  return `${reason ? `${reason[1]} ` : ''}${count}${throttleWhen(entry, now, inline)}`
 }
 export const remedyLabel = (remedy: NonNullable<ProviderThrottleEntry['remedy']>) =>
   remedy === 'add_api_key' ? 'Add a Google Books API key' : 'Check the source’s API key'
