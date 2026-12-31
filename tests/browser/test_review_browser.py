@@ -12475,6 +12475,42 @@ def test_a_card_pressed_on_a_page_that_missed_an_update_says_so(press, width):
         expect(page.get_by_text(said, exact=True)).to_have_count(0)
 
 
+@pytest.mark.parametrize("width", (1440, 390))
+def test_a_refused_choice_is_shown_under_choices_taller_than_the_window(width):
+    """Long choices put the line under them below the window: the page goes
+    just far enough to show it, and focus stays on the field (#2949)."""
+    with _owner_page(
+        genre_fixture=("Fantasy",),
+        genre_current=("Drama",),
+        owner_write=True,
+        owner_library_change=True,
+    ) as (page, origin, case_id):
+        page.set_viewport_size({"width": width, "height": 844})
+        page.route("**/api/v1/updates**", lambda route: route.abort())
+        page.goto(f"{origin}/library?lens=all&preview={case_id}&field=genres")
+        page.evaluate(
+            """() => {
+              const tall = new CSSStyleSheet()
+              tall.replaceSync('.decision-canvas article {min-height: 900px !important}')
+              document.adoptedStyleSheets = [tall]
+            }"""
+        )
+        cards = page.locator(".decision-canvas").get_by_role("radio")
+        with page.expect_response(
+            lambda response: response.url.endswith("/decisions")
+        ) as answered:
+            cards.filter(has_text="Fantasy").click()
+        assert answered.value.status == 409
+        page.wait_for_url(lambda url: "preview=" in url and case_id not in url)
+        notice = page.locator(".decision-canvas").get_by_text(
+            "Not recorded. The work changed. Review it again.", exact=True
+        )
+        heading = page.locator(".decision-canvas > header h3")
+        expect(heading).to_be_focused()
+        expect(notice).to_be_in_viewport(ratio=1)
+        expect(heading).not_to_be_in_viewport()
+
+
 @pytest.mark.parametrize("named", (False, True), ids=("unnamed", "named"))
 @pytest.mark.parametrize(
     "library_last", (False, True), ids=("library-first", "library-last")

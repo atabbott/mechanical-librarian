@@ -476,10 +476,14 @@ export default function LibraryPage({
     if (!shownCaseId || headingFocus.current !== shownCaseId) return
     headingFocus.current = null
     // On a phone the cards and what is said under them sit below the first
-    // screen, so the field is brought to the top (#2949).
-    requestAnimationFrame(() =>
-      focusFieldHeading()?.scrollIntoView({ block: compactWidth() ? 'start' : 'nearest' }),
-    )
+    // screen, so the field is brought to the top (#2949). Under choices taller
+    // than the window, the page then goes just far enough to show what is said.
+    requestAnimationFrame(() => {
+      focusFieldHeading()?.scrollIntoView({ block: compactWidth() ? 'start' : 'nearest' })
+      document
+        .querySelector('.decision-canvas > .decision-failure')
+        ?.scrollIntoView({ block: 'nearest' })
+    })
   }, [shownCaseId])
   // An owner write settles after its decision recorded. The case topic is not
   // published then, so while one is in flight each Activity frame re-reads the
