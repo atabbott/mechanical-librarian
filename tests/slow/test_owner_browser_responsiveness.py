@@ -686,7 +686,7 @@ def test_complete_cover_rendered_owner_journey(tmp_path: Path) -> None:
                                     ).to_be_visible(),
                                 )
                                 page.get_by_role(
-                                    "button", name="Close", exact=True
+                                    "button", name="All works", exact=True
                                 ).click()
                                 status_button = page.get_by_role(
                                     "button",

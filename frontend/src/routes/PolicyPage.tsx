@@ -38,7 +38,7 @@ import { FinishTray } from '../components/FinishTray'
 import { SegmentedControl } from '../components/SegmentedControl'
 import { destinationLabel, listPhrase } from '../labels'
 import { useLibraryName } from '../libraryNames'
-import { PolicySafety } from './PolicySafety'
+import { PolicyAutomatic } from './PolicyAutomatic'
 import { policyRoute, useReviewContext } from '../router'
 import type { PolicyCritical } from '../router'
 import {
@@ -224,7 +224,10 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
             ? 'Hold released. Automatic decides again once nothing else pauses or holds it.'
             : 'Updated.',
       })
-      if (action === 'automatic-safety/recover') safetySummaryRef.current?.focus()
+      // Changing mode disables the button that was pressed, or removes it, as
+      // releasing a hold does. The mode's own line keeps focus in the panel.
+      if (action === 'automatic-safety/recover' || action.startsWith('preview-mode/'))
+        safetySummaryRef.current?.focus()
       // The dismissed update took its focused button with it, and a retry that
       // reconciles the failures will take its own.
       if (action.endsWith('/acknowledge')) finishMessageRef.current?.focus()
@@ -679,6 +682,7 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
       finishMessageRef.current?.focus({ preventScroll: true })
   }, [noticeShown])
 
+  const enteredPolicy = useRef(false)
   useEffect(() => {
     const held = document.activeElement
     const frame = requestAnimationFrame(() => {
@@ -692,9 +696,15 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
               } as Record<string, string>
             )[window.location.hash]
           : undefined
-      const descriptionLink = linked !== undefined
-      const target = document.getElementById(linked ?? `policy-${activeChapter}`)
-      if (focusChapter(target, held) && descriptionLink) target?.scrollIntoView({ block: 'start' })
+      const entry = !enteredPolicy.current && activeChapter === 'identity' && !linked
+      enteredPolicy.current = true
+      const target = document.getElementById(
+        entry ? 'policy-heading' : (linked ?? `policy-${activeChapter}`),
+      )
+      if (focusChapter(target, held)) {
+        if (entry) window.scrollTo({ top: 0 })
+        else target?.scrollIntoView({ block: 'start' })
+      }
     })
     return () => cancelAnimationFrame(frame)
   }, [activeChapter])
@@ -742,9 +752,19 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
     <div className="cm-policy-route" data-route-focus tabIndex={-1}>
       <header className="cm-page-heading">
         <div>
-          <h1>Library policy</h1>
+          <h1 id="policy-heading" tabIndex={-1}>
+            Library policy
+          </h1>
         </div>
       </header>
+      <PolicyAutomatic
+        state={data.state}
+        posture={posture}
+        safety={safety}
+        pending={command.isPending}
+        summaryRef={safetySummaryRef}
+        run={runAuxiliary}
+      />
       <div className="cm-policy-editor">
         <aside className="cm-policy-sidebar">
           <header>
@@ -792,13 +812,6 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
             })}
           </nav>
           {changedFields.length ? <p className="cm-policy-chapter-legend">Changed fields</p> : null}
-          <PolicySafety
-            posture={posture}
-            safety={safety}
-            pending={command.isPending}
-            summaryRef={safetySummaryRef}
-            run={runAuxiliary}
-          />
         </aside>
         <section className="cm-policy-content" id={`policy-${activeChapter}`} tabIndex={-1}>
           <header>

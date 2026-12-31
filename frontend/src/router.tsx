@@ -23,12 +23,14 @@ import {
   useState,
 } from 'react'
 
+import type { SettingsView } from './api/http'
 import type { ComponentPropsWithRef } from 'react'
 import type { createMemoryHistory } from '@tanstack/react-router'
 import {
   ApiError,
   BuildMismatchError,
   SessionExpiredError,
+  TARGET_DESTINATIONS,
   refusalCopy,
   uncertainWriteOutcome,
 } from './api/http'
@@ -66,14 +68,12 @@ import { handoffNeedsLibraryNames } from './writeConsent'
 import { type ShowLibraryListing, useLibraryVisit } from './libraryVisit'
 import { DirectEntryFallback, RouteFailure, RoutePending } from './components/RouteStates'
 import {
-  entryKey,
   fileManagedRetry,
   needsYou,
   nextNoticeAt,
-  providerLabels,
-  remedyLabel,
+  sourceCandidates,
+  sourceRecordId,
   retryRecovered,
-  throttleLine,
   timerDelay,
   useProviderRetry,
 } from './providerThrottling'
@@ -105,6 +105,9 @@ export interface RouterContext {
 }
 const bounded = (value: unknown) =>
   typeof value === 'string' && value.length > 0 && value.length <= 128 ? value : undefined
+// Reasons are exact API prose, whose schema has no string-length bound.
+const attentionReasonSearch = (value: unknown) =>
+  typeof value === 'string' && value.length > 0 ? value : undefined
 const libraryLens = (value: unknown): LibraryLens =>
   value === 'flagged' ||
   value === 'new' ||
@@ -230,6 +233,9 @@ export const normalizeLibrarySearch = (search: Record<string, unknown>): Library
   const q = bounded(search.q)
   const cursor = bounded(search.cursor)
   const attentionCursor = bounded(search.attentionCursor)
+  const attentionLibrary = bounded(search.attentionLibrary)
+  const attentionField = TARGET_DESTINATIONS.find((name) => name === search.attentionField)
+  const attentionReason = attentionReasonSearch(search.attentionReason)
   const preview = bounded(search.preview)
   // A work with no current review case has no case identity to preview, so its
   // selection is owned by its own key rather than by borrowing ``preview``.
@@ -246,6 +252,10 @@ export const normalizeLibrarySearch = (search: Record<string, unknown>): Library
     ...(field ? { field } : {}),
     ...(preparation ? { preparation } : {}),
     ...(search.attention === 'open' ? { attention: 'open' } : {}),
+    ...(attentionLibrary ? { attentionLibrary } : {}),
+    ...(attentionField ? { attentionField } : {}),
+    ...(attentionReason ? { attentionReason } : {}),
+    ...(search.attentionDetail === 'open' ? { attentionDetail: 'open' } : {}),
   }
 }
 export const normalizeDetailSearch = (search: Record<string, unknown>): DetailSearch => {
@@ -255,6 +265,9 @@ export const normalizeDetailSearch = (search: Record<string, unknown>): DetailSe
   const q = bounded(search.q)
   const cursor = bounded(search.cursor)
   const attentionCursor = bounded(search.attentionCursor)
+  const attentionLibrary = bounded(search.attentionLibrary)
+  const attentionField = TARGET_DESTINATIONS.find((name) => name === search.attentionField)
+  const attentionReason = attentionReasonSearch(search.attentionReason)
   const preparation = bounded(search.preparation)
   return {
     ...(field ? { field } : {}),
@@ -265,6 +278,10 @@ export const normalizeDetailSearch = (search: Record<string, unknown>): DetailSe
     ...(attentionCursor ? { attentionCursor } : {}),
     ...(preparation ? { preparation } : {}),
     ...(search.attention === 'open' ? { attention: 'open' } : {}),
+    ...(attentionLibrary ? { attentionLibrary } : {}),
+    ...(attentionField ? { attentionField } : {}),
+    ...(attentionReason ? { attentionReason } : {}),
+    ...(search.attentionDetail === 'open' ? { attentionDetail: 'open' } : {}),
   }
 }
 export const normalizePolicySearch = (search: Record<string, unknown>): PolicySearch => ({
@@ -769,17 +786,19 @@ export const PreparationNotice = ({ routeIdentity }: { routeIdentity: string }) 
  * the server composes the projection, so an outcome is announced into a region
  * that already exists. Empty, none of them takes any space.
  */
-export const ProviderThrottleNotice = () => {
+export const ProviderThrottleNotice = ({ settings }: { settings: SettingsView['document'] }) => {
   const { data, queryClient, http } = usePreparation()
   const container = useRef<HTMLElement>(null)
   const controlFocused = useRef(false)
   const throttling = data?.provider_throttling ?? null
   const [clock, setClock] = useState(0)
   const now = new Date()
-  // Only the entries that need the owner; routine waits live in the masthead.
+  // Separate owner waits from routine retries; details live beside the source.
   const entries = (throttling?.entries ?? []).filter((entry) => needsYou(entry, now.getTime()))
+  const targetEntry = entries.length === 1 ? entries[0] : undefined
+  const candidates = targetEntry ? sourceCandidates(targetEntry, settings) : []
+  const targetSource = candidates.length === 1 ? candidates[0] : undefined
   const retryable = (throttling?.entries ?? []).some((entry) => entry.deferred > 0)
-  const names = useLibraryName(http, entries.length > 0)
   const retry = useProviderRetry(http, queryClient, throttling, 'notice')
   const pressedHere = retry.press?.origin === 'notice'
   const status = pressedHere ? retry.status : ''
@@ -822,8 +841,8 @@ export const ProviderThrottleNotice = () => {
   return (
     <section
       ref={container}
-      className={`provider-throttle-notice${entries.length || status || refusal ? '' : ' is-empty'}`}
-      aria-label={entries.length ? 'Source lookups waiting to retry' : undefined}
+      className={`provider-throttle-notice settings-source-status-bar${throttling?.entries.length || status || refusal ? '' : ' is-empty'}`}
+      aria-label={throttling?.entries.length ? 'Source lookups waiting to retry' : undefined}
       onFocus={() => {
         controlFocused.current = true
       }}
@@ -832,28 +851,19 @@ export const ProviderThrottleNotice = () => {
         if (event.relatedTarget !== null || document.hasFocus()) controlFocused.current = false
       }}
     >
-      {entries.length ? (
-        <ul>
-          {entries.map((entry) => (
-            <li key={entryKey(entry)}>
-              <span>
-                <strong>
-                  {providerLabels[entry.adapter]} · {names.name(entry.library)}:
-                </strong>{' '}
-                {throttleLine(entry, now)}
-              </span>
-              {entry.remedy ? (
-                <>
-                  {' '}
-                  <Link to="/settings" search={{ group: 'providers' }}>
-                    {/* The ring hugs this text, not the padded target. */}
-                    <span>{remedyLabel(entry.remedy)}</span>
-                  </Link>
-                </>
-              ) : null}
-            </li>
-          ))}
-        </ul>
+      {throttling && throttling.entries.length > 0 ? (
+        <Link
+          className="settings-source-status"
+          to="/settings"
+          search={{ group: 'providers' }}
+          hash={targetSource ? sourceRecordId(targetSource.name) : ''}
+        >
+          <strong>Metadata sources</strong>{' '}
+          <span>
+            {entries.length} {entries.length === 1 ? 'needs' : 'need'} you ·{' '}
+            {throttling.entries.length - entries.length} retrying
+          </span>
+        </Link>
       ) : null}
       {/* Mounted whenever the projection exists, so before any outcome. */}
       {throttling ? (

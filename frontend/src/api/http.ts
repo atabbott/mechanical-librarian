@@ -355,6 +355,10 @@ export interface LibrarySearch {
   work?: string
   field?: string
   attention?: 'open'
+  attentionLibrary?: string
+  attentionField?: string
+  attentionReason?: string
+  attentionDetail?: 'open'
   preparation?: string
 }
 export interface AttentionSearch {
@@ -366,6 +370,10 @@ export interface DetailSearch {
   cursor?: string
   attentionCursor?: string
   attention?: 'open'
+  attentionLibrary?: string
+  attentionField?: string
+  attentionReason?: string
+  attentionDetail?: 'open'
   preparation?: string
   field?: string
   lens: LibraryLens

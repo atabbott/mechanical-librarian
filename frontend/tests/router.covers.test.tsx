@@ -1750,11 +1750,11 @@ describe('Measured cover rules (#1363)', () => {
     expect(show).toHaveTextContent('All')
     await user.click(show)
     // Only the faults present, in the copy table's order; a fill has none.
-    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
-      'All',
-      'Sharper copy available',
-      'Under 300 px',
-    ])
+    expect(
+      within(screen.getByRole('listbox', { name: 'Show' }))
+        .getAllByRole('option')
+        .map((option) => option.textContent),
+    ).toEqual(['All', 'Sharper copy available', 'Under 300 px'])
     await user.click(screen.getByRole('option', { name: 'Sharper copy available' }))
     await waitFor(() => expect(list()).toHaveLength(1))
     expect(list()[0]).toHaveTextContent(/^Third Book/u)
@@ -1831,11 +1831,11 @@ describe('Measured cover rules (#1363)', () => {
     expect(screen.getByRole('button', { name: /Next/u })).toBeVisible()
     await user.click(screen.getByRole('combobox', { name: 'Show' }))
     // A fault on no row of this page is listed: the options are the tab's.
-    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
-      'All',
-      'Sharper copy available',
-      'Under 300 px',
-    ])
+    expect(
+      within(screen.getByRole('listbox', { name: 'Show' }))
+        .getAllByRole('option')
+        .map((option) => option.textContent),
+    ).toEqual(['All', 'Sharper copy available', 'Under 300 px'])
     await user.click(screen.getByRole('option', { name: 'Sharper copy available' }))
     // A new Show keeps the search and starts at the first page.
     await waitFor(() =>
@@ -1883,7 +1883,9 @@ describe('Measured cover rules (#1363)', () => {
     await waitFor(() => expect(router.state.location.search.show).toBe('sharper_copy'))
     expect(router.state.location.search.cover).toBe('case-2')
     await user.click(screen.getByRole('combobox', { name: 'Show' }))
-    await user.click(screen.getByRole('option', { name: 'All' }))
+    await user.click(
+      within(screen.getByRole('listbox', { name: 'Show' })).getByRole('option', { name: 'All' }),
+    )
     await waitFor(() => expect(router.state.location.search.show).toBeUndefined())
     expect(router.state.location.search.cover).toBe('case-2')
   })
@@ -2351,11 +2353,11 @@ describe('Measured cover rules (#1363)', () => {
       within(first).getByText('Mechanical Librarian could not read the previous cover.'),
     ).toBeVisible()
     await user.click(screen.getByRole('combobox', { name: 'Show' }))
-    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
-      'All',
-      'Under 300 px',
-      'Unreadable image',
-    ])
+    expect(
+      within(screen.getByRole('listbox', { name: 'Show' }))
+        .getAllByRole('option')
+        .map((option) => option.textContent),
+    ).toEqual(['All', 'Under 300 px', 'Unreadable image'])
   })
 
   it('says a filled unreadable cover had no image (#1866)', async () => {
@@ -5744,7 +5746,11 @@ describe('Switching by taste (#1372 part 5)', () => {
     expect(within(rule).queryByRole('list')).toBeNull()
     const show = screen.getByRole('combobox', { name: 'Show' })
     await user.click(show)
-    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
+    expect(
+      within(screen.getByRole('listbox', { name: 'Show' }))
+        .getAllByRole('option')
+        .map((option) => option.textContent),
+    ).toEqual([
       'All',
       'Taste profile version\u00a02',
       'Taste profile version\u00a01',

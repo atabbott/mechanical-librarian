@@ -7168,14 +7168,17 @@ describe('Library progress on Activity', () => {
         .map((link) => link.getAttribute('href')),
     ).toEqual([
       '/library?lens=no_attention_needed',
-      '/library?lens=needs_attention',
+      '/library?lens=needs_attention&attention=open',
       '/library?lens=preparation_failed',
       '/library?lens=not_matched',
     ])
     expect(within(region).getByText('By library')).toBeVisible()
     expect(within(region).getByText('Fields that need you')).toBeVisible()
-    // Only the totals link; the library and field rows are plain text.
-    expect(within(region).getAllByRole('link')).toHaveLength(4)
+    const scoped = within(region)
+      .getAllByRole('link')
+      .map((link) => link.getAttribute('href'))
+    expect(scoped).toContain('/library?lens=all&attention=open&attentionField=cover')
+    expect(scoped.some((href) => href?.includes('attentionLibrary='))).toBe(true)
   })
 
   it('shows placeholders while counting, then a retry line after a failed read', async () => {

@@ -55,7 +55,8 @@ are decided.
 ## New since your last visit
 
 While works have arrived since your last visit, Library has a New lens,
-straight after All, with their count: "New 2". With nothing new the lens is
+straight after All, with their count: "New 2", or "New (2)" in the phone
+filter picker. With nothing new the lens is
 not there. Chosen, it lists those works in All's order under "2 new works
 since your last visit", or "1 new work since your last visit". Under a search
 the status reads "Found 1 of 2 works". A screen reader also hears "new since

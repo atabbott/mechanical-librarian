@@ -15,8 +15,12 @@ from typing import Any
 import pytest
 
 from mechanical_librarian.adapters.persistence import review_preparation
+from mechanical_librarian.adapters.persistence.genre_lists import (
+    current_library_resolution,
+)
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
+    ResolvedMetadataPolicy,
     resolve_policy,
 )
 from mechanical_librarian.domain.metadata_report import MetadataReport
@@ -209,6 +213,53 @@ def test_a_changed_policy_has_the_finished_book_checked_again(
         assert _work(library) == ("proposal", "queued")
         _settle(library, 61)
         assert _state(library)[:3] == ("complete", "complete", "case")
+
+
+@pytest.mark.parametrize(
+    ("changed", "checked"),
+    [
+        pytest.param({}, _WIDE, id="another-library"),
+        pytest.param({"description_fill": "google_visible_text"}, None, id="option"),
+        pytest.param({"date_precision": "full_date"}, _WIDE, id="not-filled"),
+    ],
+)
+def test_a_checked_book_is_checked_again_where_its_own_fills_change(
+    finished: Prepared, changed: dict[str, str], checked: str | None
+) -> None:
+    """Another library's policy changes beside this one's in every case."""
+    with finished(
+        amend=lambda _report_: _report(
+            _refused(_synopsis(identity="elsewhere"), identity="elsewhere"),
+            actionable=False,
+            authors=("Someone Else",),
+        )
+    ) as library:
+        _save(library, _WIDE, at=40)
+        _settle(library, 41)
+        assert _state(library) == ("complete", "complete", "no_case", _WIDE)
+        connection = library.root._connection
+        active = current_library_resolution(connection, "ebooks")
+        assert active is not None
+
+        def policy(name: str, options: dict[str, str]) -> ResolvedMetadataPolicy:
+            return resolve_policy(
+                MetadataPolicyProfile.create(
+                    "Changed",
+                    {**dict(active.options), **options},
+                    dict(active.destinations),
+                ),
+                name,
+            )
+
+        review_preparation.forget_checked_levels(
+            connection,
+            [
+                policy("ebooks", changed),
+                policy("more", {"description_fill": "google_visible_text"}),
+            ],
+        )
+
+        assert _state(library)[3] == checked
 
 
 def test_a_library_not_listed_waits_for_its_next_scan(finished: Prepared) -> None:
