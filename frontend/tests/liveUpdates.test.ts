@@ -1700,6 +1700,19 @@ describe('live invalidation', () => {
     stop()
   })
 
+  it('defers eviction when the tab hides between a case frame and its flush', () => {
+    const tab = collectionHarness()
+    const key = ['review-case', CASE]
+    tab.client.setQueryData(key, 'earlier detail')
+    tab.send({ sequence: 1, topic: 'case', subject: CASE })
+    tab.hide()
+    tab.flushCoalesced()
+    expect(tab.client.getQueryData(key)).toBe('earlier detail')
+    tab.show()
+    tab.flushCoalesced()
+    expect(tab.client.getQueryData(key)).toBeUndefined()
+  })
+
   it('does no hidden-tab work and takes one snapshot-authoritative foreground resync', () => {
     const queryClient = new QueryClient()
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined)
