@@ -651,6 +651,8 @@ export default function LibraryPage({
         }
         setMovingFrom(null)
         setSuccessorPending(null)
+        // The owner opened another work while the successor was looked for.
+        if (currentSearch.current.preview !== predecessor) return
       }
       if (selected?.destination === 'cover') {
         staleCover.open(

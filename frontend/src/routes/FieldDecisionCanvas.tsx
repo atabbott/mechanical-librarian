@@ -679,7 +679,7 @@ export function FieldDecisionCanvas({
         </p>
       ) : null}
       {cardNotice ? (
-        <p className="choice-status" role="status">
+        <p className="decision-failure" role="status">
           {cardNotice}
         </p>
       ) : null}

@@ -4555,7 +4555,7 @@ const permissionHistory = activity({
   ],
 })
 
-it.each([false, null, 'error'] as const)(
+it.each([false, 'error'] as const)(
   'keeps %s readiness distinct and requires explicit retry',
   async (outcome) => {
     const user = userEvent.setup()
@@ -4566,11 +4566,9 @@ it.each([false, null, 'error'] as const)(
         new ApiError(503, 'unavailable'),
       )
     else
-      // An unread backup is asked for three times more before it is said (#2990).
-      for (let ask = 0; ask < (outcome === null ? 4 : 1); ask += 1)
-        vi.mocked(http.getActivityPermissionReadiness).mockResolvedValueOnce(
-          permissionReadiness(permissionHistory, outcome),
-        )
+      vi.mocked(http.getActivityPermissionReadiness).mockResolvedValueOnce(
+        permissionReadiness(permissionHistory, outcome),
+      )
     vi.mocked(http.getActivityPermissionReadiness).mockResolvedValue(
       permissionReadiness(permissionHistory),
     )
@@ -4581,14 +4579,10 @@ it.each([false, null, 'error'] as const)(
       await screen.findByText(
         outcome === false
           ? 'The backup check did not pass. Check again before turning writes on.'
-          : outcome === null
-            ? 'The backup check did not finish. Check again before turning writes on.'
-            : 'The check before giving permission did not run, so none was given. Try again.',
-        {},
-        { timeout: 6000 },
+          : 'The check before giving permission did not run, so none was given. Try again.',
       ),
     ).toBeVisible()
-    expect(http.getActivityPermissionReadiness).toHaveBeenCalledTimes(outcome === null ? 4 : 1)
+    expect(http.getActivityPermissionReadiness).toHaveBeenCalledOnce()
     expect(screen.getByRole('button', { name: 'Confirm write permissions' })).toBeDisabled()
     // Every check that has run reads Check again, whatever it found (#1765).
     expect(screen.queryByRole('button', { name: 'Retry permission check' })).toBeNull()
@@ -4599,21 +4593,71 @@ it.each([false, null, 'error'] as const)(
   },
 )
 
-it('asks again by itself while the backup is being read (#2990)', async () => {
-  const user = userEvent.setup()
-  const http = createHttp()
-  vi.mocked(http.getActivity).mockResolvedValue(permissionHistory)
-  vi.mocked(http.getActivityPermissionReadiness)
-    .mockResolvedValueOnce(permissionReadiness(permissionHistory, null))
-    .mockResolvedValue(permissionReadiness(permissionHistory))
-  renderRoute('/activity', http)
-  await user.click(await screen.findByRole('button', { name: 'Review write permissions' }))
-  await waitFor(() => expect(http.getActivityPermissionReadiness).toHaveBeenCalledOnce())
-  expect(await screen.findByText('Checking the backup and write permissions…')).toBeVisible()
-  expect(await screen.findByText('Backup checked.')).toBeVisible()
-  expect(screen.getByRole('checkbox')).toBeEnabled()
-  expect(http.getActivityPermissionReadiness).toHaveBeenCalledTimes(2)
-})
+// Under fake timers: runs the clock a millisecond at a time until `check` holds.
+const tickUntil = async (check: () => void) => {
+  for (let tick = 0; tick < 100; tick += 1) {
+    try {
+      check()
+      return
+    } catch {
+      await act(() => vi.advanceTimersByTimeAsync(1))
+    }
+  }
+  check()
+}
+// Under fake timers: opens the permission check and runs the frame it waits for.
+const openPermissionCheck = async (http: ReviewHttp) => {
+  const open = await vi.waitFor(
+    () => screen.getByRole('button', { name: 'Review write permissions' }),
+    { interval: 0 },
+  )
+  fireEvent.click(open)
+  await tickUntil(() => expect(http.getActivityPermissionReadiness).toHaveBeenCalled())
+  expect(http.getActivityPermissionReadiness).toHaveBeenCalledOnce()
+}
+
+it.each([
+  { settles: true, said: 'Backup checked.' },
+  {
+    settles: false,
+    said: 'The backup check did not finish. Check again before turning writes on.',
+  },
+])(
+  'asks three times more while the backup is being read, then says: $said (#2990)',
+  async ({ settles, said }) => {
+    vi.useFakeTimers()
+    try {
+      const http = createHttp()
+      const readiness = vi.mocked(http.getActivityPermissionReadiness)
+      vi.mocked(http.getActivity).mockResolvedValue(permissionHistory)
+      readiness.mockResolvedValue(permissionReadiness(permissionHistory, null))
+      renderRoute('/activity', http)
+      await openPermissionCheck(http)
+      for (const [asked, wait] of [500, 1_000, 2_000].entries()) {
+        expect(screen.getByText('Checking the backup and write permissions…')).toBeVisible()
+        if (asked === 2 && settles)
+          readiness.mockResolvedValue(permissionReadiness(permissionHistory))
+        await act(() => vi.advanceTimersByTimeAsync(wait - 1))
+        expect(readiness).toHaveBeenCalledTimes(asked + 1)
+        await act(() => vi.advanceTimersByTimeAsync(1))
+        expect(readiness).toHaveBeenCalledTimes(asked + 2)
+      }
+      await tickUntil(() => expect(screen.getByText(said)).toBeVisible())
+      await act(() => vi.advanceTimersByTimeAsync(10_000))
+      expect(readiness).toHaveBeenCalledTimes(4)
+      if (settles) expect(screen.getByRole('checkbox')).toBeEnabled()
+      else {
+        expect(screen.getByRole('checkbox')).toBeDisabled()
+        readiness.mockResolvedValue(permissionReadiness(permissionHistory))
+        fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+        await tickUntil(() => expect(screen.getByRole('checkbox')).toBeEnabled())
+        expect(screen.getByRole('checkbox')).not.toBeChecked()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  },
+)
 
 it('checks again once Activity shows the first prepared change (#2995)', async () => {
   const user = userEvent.setup()
@@ -4655,11 +4699,12 @@ it('checks again once Activity shows the first prepared change (#2995)', async (
 })
 
 it('reads Activity again as preparation moves while a checked library has no change (#2995)', async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true })
+  vi.useFakeTimers()
   try {
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     const http = createHttp()
     const updates = createLiveStream()
+    const reads = vi.mocked(http.getActivity)
+    const readiness = vi.mocked(http.getActivityPermissionReadiness)
     const empty = {
       ...permissionHistory,
       configured_libraries: permissionHistory.configured_libraries.map((item) => ({
@@ -4667,31 +4712,43 @@ it('reads Activity again as preparation moves while a checked library has no cha
         prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
       })),
     }
-    vi.mocked(http.getActivity).mockResolvedValue(empty)
-    vi.mocked(http.getActivityPermissionReadiness).mockResolvedValue(permissionReadiness(empty))
+    reads.mockResolvedValue(empty)
+    readiness.mockResolvedValue(permissionReadiness(empty))
     renderRoute('/activity', http, updates)
-    await user.click(await screen.findByRole('button', { name: 'Review write permissions' }))
-    await screen.findByText('Backup checked.')
+    await openPermissionCheck(http)
+    const checkedAt = performance.now()
+    await tickUntil(() => expect(screen.getByText('Backup checked.')).toBeVisible())
     expect(screen.getByRole('checkbox')).toBeDisabled()
-    const move = async () => {
+    const move = () =>
       act(() => {
         updates.announce({ sequence: 1, subject: null, topic: 'preparation' })
         updates.announce({ sequence: 2, subject: null, topic: 'library' })
       })
-      await act(() => vi.advanceTimersByTimeAsync(5_000))
+    const readFiveSecondsAfter = async (from: number) => {
+      const before = reads.mock.calls.length
+      await act(() => vi.advanceTimersByTimeAsync(from + 4_999 - performance.now()))
+      expect(reads).toHaveBeenCalledTimes(before)
+      await act(() => vi.advanceTimersByTimeAsync(1))
+      expect(reads).toHaveBeenCalledTimes(before + 1)
     }
-    const reads = vi.mocked(http.getActivity).mock.calls.length
-    vi.mocked(http.getActivity).mockResolvedValue(permissionHistory)
-    vi.mocked(http.getActivityPermissionReadiness).mockResolvedValue(
-      permissionReadiness(permissionHistory),
-    )
-    await move()
-    await waitFor(() => expect(screen.getByRole('checkbox')).toBeEnabled())
-    expect(http.getActivity).toHaveBeenCalledTimes(reads + 1)
+    // The check itself asks once, for a change prepared while it ran.
+    await readFiveSecondsAfter(checkedAt)
+    const settled = reads.mock.calls.length
+    await act(() => vi.advanceTimersByTimeAsync(20_000))
+    expect(reads).toHaveBeenCalledTimes(settled)
+    expect(readiness).toHaveBeenCalledOnce()
+    reads.mockResolvedValue(permissionHistory)
+    readiness.mockResolvedValue(permissionReadiness(permissionHistory))
+    move()
+    await readFiveSecondsAfter(performance.now())
+    await tickUntil(() => expect(screen.getByRole('checkbox')).toBeEnabled())
+    expect(readiness).toHaveBeenCalledTimes(2)
     // Every checked library has a change now, so preparation reads nothing more.
-    await move()
-    expect(http.getActivity).toHaveBeenCalledTimes(reads + 1)
-    expect(http.getActivityPermissionReadiness).toHaveBeenCalledTimes(2)
+    const prepared = reads.mock.calls.length
+    move()
+    await act(() => vi.advanceTimersByTimeAsync(20_000))
+    expect(reads).toHaveBeenCalledTimes(prepared)
+    expect(readiness).toHaveBeenCalledTimes(2)
   } finally {
     vi.useRealTimers()
   }

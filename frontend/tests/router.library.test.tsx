@@ -10371,6 +10371,31 @@ describe('Library route', () => {
     })
   })
 
+  it('keeps the work opened while a stale choice looks for its successor (#2949)', async () => {
+    const user = userEvent.setup()
+    let release: (successor: string | null) => void = () => undefined
+    const getCaseSuccessor = vi.fn<ReviewHttp['getCaseSuccessor']>(
+      () =>
+        new Promise((resolve) => {
+          release = resolve
+        }),
+    )
+    const { router } = renderRoute('/library?lens=all&preview=case-1&field=title', {
+      ...createHttp(),
+      recordDecision: vi.fn<ReviewHttp['recordDecision']>(async () => {
+        throw new ApiError(409, 'stale')
+      }),
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async (id: string) => ({ ...detail, id })),
+      getCaseSuccessor,
+    })
+    await user.click(await screen.findByRole('radio', { name: 'Choose proposed value: New title' }))
+    await waitFor(() => expect(getCaseSuccessor).toHaveBeenCalledOnce())
+    await act(() => router.navigate({ to: '/library', search: { lens: 'all', preview: 'case-2' } }))
+    await act(async () => release(null))
+    await routeSettled()
+    expect(router.state.location.search).toEqual({ lens: 'all', preview: 'case-2' })
+  })
+
   it('clears a stale attempt before reopening its actionable current field', async () => {
     const user = userEvent.setup()
     const recordDecision = vi.fn<ReviewHttp['recordDecision']>(async () => {

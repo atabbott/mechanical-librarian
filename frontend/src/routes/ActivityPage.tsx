@@ -412,26 +412,31 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   }, [query.isFetching])
   // Preparing a change announces no activity, so while a checked library has
   // none, preparation's own updates have Activity read again, at most once in
-  // five seconds (#2995).
+  // five seconds (#2995). So does the check itself, once: a change prepared
+  // while it ran announced itself before anything here listened.
   const awaitingFirstChange =
     consentOpen &&
     permission?.configured_libraries.some((item) => preparedChanges(item) === 0) === true
+  const checkedAt = draft?.checkedAt
   useEffect(() => {
-    if (!updates || !awaitingFirstChange) return
+    if (!updates || !awaitingFirstChange || checkedAt === undefined) return
     let timer: number | null = null
-    const stop = updates.subscribe((update) => {
-      if (update.topic !== 'preparation' && update.topic !== 'library') return
+    const readSoon = () => {
       timer ??= window.setTimeout(() => {
         timer = null
         if (document.visibilityState !== 'hidden')
           void invalidateBackgroundQueries(queryClient, { queryKey: ['activity'] })
       }, 5_000)
+    }
+    readSoon()
+    const stop = updates.subscribe((update) => {
+      if (update.topic === 'preparation' || update.topic === 'library') readSoon()
     })
     return () => {
       stop()
       if (timer !== null) window.clearTimeout(timer)
     }
-  }, [awaitingFirstChange, queryClient, updates])
+  }, [awaitingFirstChange, checkedAt, queryClient, updates])
   // A library with nothing prepared when it was checked can't be ticked. Once
   // Activity shows its first prepared change, the check runs again by itself,
   // once for each library until the owner presses it (#2995).
