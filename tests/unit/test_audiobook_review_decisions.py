@@ -34,6 +34,7 @@ from mechanical_librarian.domain import (
     proposal_set,
     shadow_outcome,
 )
+from mechanical_librarian.domain.audiobook_corroboration import other_recording_asin
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     F46_AUDIOBOOK_IDENTITIES,
     F46_PASSING_AUTOMATIC_OPTIONS,
@@ -2989,6 +2990,12 @@ def test_a_narrator_replacement_disjoint_from_the_files_own_cast_is_asked(
         # The words must be the edition's own name.
         ((), "The Edition of 1900", False),
         ((), "A Sea Story (booktrack edition)", True),
+        # Any title that names Booktrack is one of its own releases (#3079).
+        ((), "Booktrack Soundtrack Edition", True),
+        ((), "Booktrack-Edition", True),
+        ((), "Booktrack  Edition", True),
+        ((), "Booktrack", True),
+        ((), "Booktracker", False),
     ),
 )
 def test_an_asin_of_another_version_of_the_recording_is_left_to_the_owner(
@@ -3002,6 +3009,21 @@ def test_an_asin_of_another_version_of_the_recording_is_left_to_the_owner(
         if asked
         else ("automatic", "candidate", "preserve_exact:audiobook_asin_fill")
     )
+
+
+def test_another_version_holds_back_only_its_own_record_and_the_asin():
+    """No other record's ASIN and no other field waits for the owner (#3079)."""
+    report = corroborated_audiobook_report(subtitle="Booktrack", isbn="9780306406157")
+    outcomes = _recording_outcomes(report, ("asin", "isbn_form"))
+    assert _routing(outcomes["asin"])[0] == "ask"
+    assert _routing(outcomes["isbn"])[:2] == ("automatic", "candidate")
+    asin = next(
+        claim.value
+        for claim in report.providers[0].candidates[0].claims
+        if claim.kind is ClaimKind.ASIN
+    )
+    assert other_recording_asin(report, asin)
+    assert not other_recording_asin(report, "B000000000")
 
 
 @pytest.mark.parametrize(
