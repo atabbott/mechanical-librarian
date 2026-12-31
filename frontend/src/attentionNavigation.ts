@@ -181,7 +181,7 @@ export const useAttentionNavigation = ({
     },
     canSkip: queue.attentionItems.some(isOpen),
     queued: index >= 0,
-    busy: busy || locatingAnswer,
+    busy: busy || locatingAnswer || session.opening,
     locatingAnswer,
     beginAnswer: (key: string, destination: string) => {
       session.beginAnswer(key, selectedNeedsAttention && destination === selectedDestination)

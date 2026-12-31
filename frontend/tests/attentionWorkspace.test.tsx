@@ -3,7 +3,15 @@ import userEvent from '@testing-library/user-event'
 import { beforeAll, expect, it, vi } from 'vitest'
 import { ApiError, BuildMismatchError, type ReviewHttp } from '../src/api/http'
 import { normalizeDetailSearch, normalizeLibrarySearch } from '../src/router'
-import { attentionItem, createHttp, detail, loadRouteModules, renderRoute } from './fixtures'
+import {
+  attentionItem,
+  createHttp,
+  createLiveStream,
+  detail,
+  library,
+  loadRouteModules,
+  renderRoute,
+} from './fixtures'
 
 beforeAll(loadRouteModules)
 
@@ -759,4 +767,86 @@ it('counts the choice once when choosing and pinning the current value', async (
   ])
   expect(screen.getByText('This review: 1 answered · 0 skipped')).toBeVisible()
   expect(router.state.location.search.preview).toBe('case-1')
+})
+
+const answeredThenNext = async () => {
+  const user = userEvent.setup()
+  const updates = createLiveStream()
+  const http = createHttp()
+  const record = http.recordDecision
+  const page = { decided: false, replaced: false }
+  http.getAttention = vi.fn(async () => ({
+    total: page.decided ? 1 : 2,
+    items: [
+      ...(page.decided ? [] : [attentionItem()]),
+      attentionItem({ id: 'case-2', title: 'Second Book' }),
+    ],
+  }))
+  http.getLibrary = vi.fn(async () => ({
+    ...library,
+    works: library.works.map((work) =>
+      page.replaced && work.reviewCaseId === 'case-1'
+        ? { ...work, id: 'case-9', reviewCaseId: 'case-9' }
+        : work,
+    ),
+  }))
+  http.getCaseDetail = vi.fn<ReviewHttp['getCaseDetail']>(async (id) => {
+    if (page.replaced && id === 'case-1') throw new ApiError(409, 'stale')
+    return { ...detail, id }
+  })
+  http.recordDecision = vi.fn<ReviewHttp['recordDecision']>(async (id, command) => {
+    page.decided = true
+    return record(id, command)
+  })
+  http.getCaseSuccessor = vi.fn<ReviewHttp['getCaseSuccessor']>(async (id) =>
+    page.replaced && id === 'case-1' ? 'case-9' : null,
+  )
+  const { router } = renderRoute(
+    '/library?attention=open&preview=case-1&field=title',
+    http,
+    updates,
+  )
+  await user.click(await screen.findByRole('radio', { name: 'Choose proposed value: New title' }))
+  await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'))
+  return { http, page, router, updates, user }
+}
+
+it('keeps the way back when a rescan replaces the answer while it is open', async () => {
+  const { page, router, updates, user } = await answeredThenNext()
+  await user.click(await screen.findByRole('button', { name: 'Review last answer' }))
+  await waitFor(() => expect(router.state.location.search.preview).toBe('case-1'))
+  expect(await screen.findByRole('button', { name: 'Return to review' })).toBeEnabled()
+  page.replaced = true
+  await act(async () => {
+    updates.announce({ sequence: 1, subject: null, topic: 'library' })
+  })
+  await waitFor(() => expect(router.state.location.search.preview).toBe('case-9'))
+  await user.click(await screen.findByRole('button', { name: 'Return to review' }))
+  await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'))
+  expect(await screen.findByRole('button', { name: 'Review last answer' })).toBeEnabled()
+})
+
+it('leaves the owner on a question answered while their last answer is looked up', async () => {
+  const { http, router, user } = await answeredThenNext()
+  let release: (successor: string | null) => void = () => undefined
+  http.getCaseSuccessor = vi.fn<ReviewHttp['getCaseSuccessor']>(
+    () => new Promise((resolve) => (release = resolve)),
+  )
+  let recorded: () => void = () => undefined
+  const record = vi.mocked(http.recordDecision)
+  const recorder = record.getMockImplementation()
+  record.mockImplementation(async (...args) => {
+    await new Promise<void>((resolve) => (recorded = resolve))
+    if (!recorder) throw new Error('recorder required')
+    return recorder(...args)
+  })
+  await user.click(await screen.findByRole('button', { name: 'Review last answer' }))
+  await screen.findByText('Opening that question…')
+  await user.click(await screen.findByRole('radio', { name: 'Choose proposed value: New title' }))
+  await waitFor(() => expect(record).toHaveBeenCalledTimes(2))
+  await act(async () => release(null))
+  expect(router.state.location.search.preview).toBe('case-2')
+  expect(screen.queryByRole('button', { name: 'Return to review' })).toBeNull()
+  await act(async () => recorded())
+  expect(await screen.findByText(/2 answered/u)).toBeVisible()
 })

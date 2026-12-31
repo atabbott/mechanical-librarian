@@ -1,3 +1,5 @@
+import { useLayoutEffect } from 'react'
+
 import type { useAttentionNavigation } from '../attentionNavigation'
 
 /** The queue's read-only traversal controls, separate from the full field ribbon. */
@@ -7,14 +9,18 @@ export const QuestionNavigation = ({
 }: {
   navigation: ReturnType<typeof useAttentionNavigation>
   recording: boolean
-}) =>
-  !navigation.queued &&
-  !navigation.busy &&
-  !navigation.notice &&
-  !navigation.session.count &&
-  !navigation.session.returnPlace &&
-  !navigation.session.skipped.length &&
-  !navigation.session.pendingSkips ? null : (
+}) => {
+  const { interrupt } = navigation.session
+  useLayoutEffect(() => {
+    if (recording) interrupt()
+  }, [recording, interrupt])
+  return !navigation.queued &&
+    !navigation.busy &&
+    !navigation.notice &&
+    !navigation.session.count &&
+    !navigation.session.returnPlace &&
+    !navigation.session.skipped.length &&
+    !navigation.session.pendingSkips ? null : (
     <nav className="attention-navigation" aria-label="Question navigation">
       <div className="attention-session-summary">
         <p role="status">
@@ -98,9 +104,12 @@ export const QuestionNavigation = ({
         </button>
       ) : null}
       {navigation.busy ? (
-        <p role="status">Loading matching questions…</p>
+        <p role="status">
+          {navigation.session.opening ? 'Opening that question…' : 'Loading matching questions…'}
+        </p>
       ) : navigation.notice && !navigation.session.returnPlace ? (
         <p role="status">{navigation.notice}</p>
       ) : null}
     </nav>
   )
+}

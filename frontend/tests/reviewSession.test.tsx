@@ -118,7 +118,10 @@ it('keeps the way back when the answer being reviewed moves to the case that rep
   await act(async () => session().reviewLast())
   rerender({ ids: ['b', 'c'], preview: 'a' })
   const moves = { a: 'a2' }
-  // The new case is read before it names its field.
+  // The move is recorded before the address follows it, and the new case is
+  // read before it names its field.
+  rerender({ ids: ['b', 'c'], preview: 'a', moves })
+  expect(session().returnPlace).not.toBeNull()
   rerender({ ids: ['b', 'c'], preview: 'a2', moves, field: undefined })
   expect(session().returnPlace).not.toBeNull()
   rerender({ ids: ['b', 'c'], preview: 'a2', moves })
@@ -184,4 +187,43 @@ it('under a search follows a skip to its new case, and keeps one it cannot find'
   rerender({ ids: ['a2', 'c'], preview: 'c' })
   await waitFor(() => expect(session().pendingSkips).toBe(0))
   expect(session().skipped.map((item) => item.id)).toEqual(['a2'])
+})
+
+it('holds the question controls while an answer is looked up, and yields to a command of the owner’s', async () => {
+  const { record, rerender, result, select, session } = setup({ ids: ['a', 'b'], preview: 'a' })
+  record('a', 'accept')
+  rerender({ ids: ['b', 'c'], preview: 'b' })
+  let answer: (id: string | null) => void = () => undefined
+  successor.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+  const page = render(<QuestionNavigation navigation={result.current} recording={false} />)
+  const show = (recording = false) =>
+    page.rerender(<QuestionNavigation navigation={result.current} recording={recording} />)
+  let review: Promise<void> | undefined
+  act(() => {
+    review = session().reviewLast()
+  })
+  show()
+  expect(screen.getByText('Opening that question…')).toBeVisible()
+  for (const name of ['Review last answer', 'Next question', 'Skip for now'])
+    expect(screen.getByRole('button', { name })).toBeDisabled()
+  show(true)
+  show()
+  await act(async () => {
+    answer(null)
+    await review
+  })
+  show()
+  expect(select).not.toHaveBeenCalled()
+  expect(session().returnPlace).toBeNull()
+  expect(screen.getByRole('button', { name: 'Skip for now' })).toBeEnabled()
+})
+
+it('lets go of a way back whose answer never opened', async () => {
+  const { record, rerender, session } = setup({ ids: ['a', 'b'], preview: 'a' })
+  record('a', 'accept')
+  rerender({ ids: ['b', 'c'], preview: 'b' })
+  await act(async () => session().reviewLast())
+  expect(session().returnPlace).not.toBeNull()
+  rerender({ ids: ['b', 'c'], preview: 'c' })
+  expect(session().returnPlace).toBeNull()
 })

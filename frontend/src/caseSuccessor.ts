@@ -23,6 +23,20 @@ import type { RouterContext } from './router'
 // rest go unnamed, and the server is asked for the successor instead (#2758).
 const maxCoalescedSuccessorCandidates = 50
 
+/** Every case replaced while open this visit, with the case that replaced it. */
+export const useCaseMoves = () => {
+  const [caseMoves, setCaseMoves] = useState<Readonly<Record<string, string>>>({})
+  // The newest case has no entry of its own, so following entries always ends.
+  const recordMove = useCallback((predecessor: string, successor: string) => {
+    if (predecessor === successor) return
+    setCaseMoves((moves) => ({
+      ...Object.fromEntries(Object.entries(moves).filter(([left]) => left !== successor)),
+      [predecessor]: successor,
+    }))
+  }, [])
+  return { caseMoves, recordMove }
+}
+
 export const useCaseSuccessor = ({
   preview,
   http,
@@ -36,6 +50,7 @@ export const useCaseSuccessor = ({
   ownerField,
   noticeMovedOwner,
   followed,
+  recordMove,
 }: {
   /** The URL's selected case. */
   preview: string | undefined
@@ -57,6 +72,7 @@ export const useCaseSuccessor = ({
   noticeMovedOwner: (caseId: string, destination: string, text: string) => void
   /** The case waits for its book link and is followed in place instead (#2219). */
   followed: boolean
+  recordMove: ReturnType<typeof useCaseMoves>['recordMove']
 }) => {
   const drafts = useContext(DraftContext)
   const selectedTargetRef = useRef<{
@@ -72,16 +88,13 @@ export const useCaseSuccessor = ({
   const [reconciledSuccessorIdentity, setReconciledSuccessorIdentity] = useState<string | null>(
     null,
   )
-  // Every move this visit, by the case left. The newest case has no entry of
-  // its own, so following entries always ends.
-  const [caseMoves, setCaseMoves] = useState<Readonly<Record<string, string>>>({})
-  const followSuccessor = useCallback((predecessor: string, successor: string) => {
-    setReconciledSuccessorIdentity(successor)
-    setCaseMoves((moves) => ({
-      ...Object.fromEntries(Object.entries(moves).filter(([left]) => left !== successor)),
-      [predecessor]: successor,
-    }))
-  }, [])
+  const followSuccessor = useCallback(
+    (predecessor: string, successor: string) => {
+      setReconciledSuccessorIdentity(successor)
+      recordMove(predecessor, successor)
+    },
+    [recordMove],
+  )
   const [activeLineageGeneration, setActiveLineageGeneration] = useState<number | null>(null)
   const [lineageReconciliation, setLineageReconciliation] = useState<{
     predecessor: string
@@ -339,7 +352,6 @@ export const useCaseSuccessor = ({
   return {
     activeLineageReconciliation,
     reconciledSuccessorIdentity,
-    caseMoves,
     followSuccessor,
     movingFrom,
     setMovingFrom,

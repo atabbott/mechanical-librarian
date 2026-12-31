@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { LibrarySearch, DecisionCommand } from './api/http'
 import { matchesAttention, type useAttentionQueue } from './attentionQueue'
+import { librarySearchIdentity } from './libraryPreparation'
 import { useReviewContext } from './router'
 import type { AttentionQueueItem } from './routes/AttentionRail'
 
@@ -54,13 +55,21 @@ export const useReviewSession = (
     matchesAttention(item, search) && (!search.q || item.q === search.q)
   const scopedAnswers = answers.filter(inScope)
   const last = scopedAnswers.at(-1)
-  // The way back stands until the owner leaves the answer it opened. A case
-  // still being read names no field yet, and has not been left.
-  const inspecting =
-    returnPlace !== null &&
-    search.preview === now(returnPlace.inspected.id) &&
-    (selectedDestination === undefined || selectedDestination === returnPlace.inspected.destination)
-  if (returnPlace && (returnPlace.scope !== scope || (returnPlace.reached && !inspecting)))
+  // A move is recorded before the address follows it, so both sides follow it
+  // here. A case still being read names no field yet, and a field that settled
+  // out of the ribbon stays in the address: neither has been left.
+  const at = (place: Pick<Place, 'id' | 'destination'>) =>
+    search.preview !== undefined &&
+    now(search.preview) === now(place.id) &&
+    (selectedDestination === undefined ||
+      [selectedDestination, search.field].includes(place.destination))
+  // The way back stands until the owner leaves the answer it opened, or goes
+  // anywhere but there.
+  const inspecting = returnPlace !== null && at(returnPlace.inspected)
+  if (
+    returnPlace &&
+    (returnPlace.scope !== scope || (!inspecting && (returnPlace.reached || !at(returnPlace))))
+  )
     setReturnPlace(null)
   else if (inspecting && !returnPlace.reached) setReturnPlace({ ...returnPlace, reached: true })
   if (open !== (search.attention === 'open')) {
@@ -137,19 +146,24 @@ export const useReviewSession = (
   const putBack = (id: string | undefined, destination: string | undefined) =>
     setSkips((items) => items.filter((item) => item.id !== id || item.destination !== destination))
   const go = (place: Place) => select(place.id, place.destination, place.attentionCursor)
-  const view = JSON.stringify([search.preview, selectedDestination, scope])
+  const [opening, setOpening] = useState(false)
+  const view = librarySearchIdentity(search)
   const shown = useRef(view)
   useLayoutEffect(() => {
     shown.current = view
   }, [view])
+  const interruptions = useRef(0)
   // A case replaced since the owner left it is refused when read, so a question
   // no longer in the queue is opened on the case that has it now. Undefined when
-  // the owner went elsewhere meanwhile.
+  // the owner went elsewhere, or recorded something, meanwhile.
   const currentCase = async (place: Place) => {
     const id = now(place.id)
     if (loadedItems.some((row) => row.id === id && row.destination === place.destination)) return id
+    const began = interruptions.current
+    setOpening(true)
     const successor = await http.getCaseSuccessor(id).catch(() => null)
-    return shown.current === view ? (successor ?? id) : undefined
+    setOpening(false)
+    return shown.current === view && interruptions.current === began ? (successor ?? id) : undefined
   }
   const confirm = (item: Kept) => {
     const { id, destination } = item
@@ -190,6 +204,12 @@ export const useReviewSession = (
     // Another search's questions stay on screen while it reads; none opens then.
     waiting: attention.isPlaceholderData,
     returnPlace: returnPlace?.scope === scope ? returnPlace : null,
+    /** A question is being looked up before it opens. */
+    opening,
+    /** The owner's own command comes before a question still being looked up. */
+    interrupt: () => {
+      interruptions.current += 1
+    },
     putBack,
     skip: (item: AttentionQueueItem) =>
       setSkips([
@@ -197,7 +217,10 @@ export const useReviewSession = (
         { ...item, q: search.q },
       ]),
     last:
-      last && last.id === search.preview && last.destination === selectedDestination
+      last &&
+      search.preview &&
+      last.id === now(search.preview) &&
+      last.destination === selectedDestination
         ? undefined
         : last,
     reviewLast: async () => {

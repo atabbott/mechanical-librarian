@@ -7,6 +7,7 @@ import type { DecisionCommand } from '../api/http'
 import { contextualEditable, sameSelectedValue } from '../fieldDecision'
 import { displayValue } from '../api/http'
 import type { ChoiceProgress, ReviewField } from '../fieldDecision'
+import { focusOpenTab } from '../focus'
 import { destinationLabel } from '../labels'
 import { DraftContext, useDraftIndicator, useSessionDraft } from '../sessionDraft'
 
@@ -356,9 +357,7 @@ function ContextualDialog({
       }
       // A recorded field leaves the list its Edit was in. The ribbon takes
       // focus and comes into view, with the line that names the answer.
-      const tab = document.querySelector<HTMLElement>('.field-filmstrip [aria-current="true"]')
-      tab?.focus({ preventScroll: true })
-      tab?.scrollIntoView({ block: 'center', inline: 'nearest' })
+      focusOpenTab()?.scrollIntoView({ block: 'center', inline: 'nearest' })
     }
   }, [])
   return createPortal(

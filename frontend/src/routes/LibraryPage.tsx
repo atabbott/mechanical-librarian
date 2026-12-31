@@ -81,7 +81,7 @@ import { LibraryWorks, type ListPosition } from './LibraryWorks'
 import { useAutomaticHandling } from '../automaticHandling'
 import { RESTART_SENTENCE, workCount } from '../libraryWork'
 import { useAttentionQueue, useUpcomingWork } from '../attentionQueue'
-import { useCaseSuccessor } from '../caseSuccessor'
+import { useCaseMoves, useCaseSuccessor } from '../caseSuccessor'
 import { useLibrarySearchNavigation } from '../librarySearchNavigation'
 import { ContextualFields } from './ContextualFields'
 import { FieldFilmstrip } from './FieldFilmstrip'
@@ -334,6 +334,7 @@ export default function LibraryPage({
     // met is shown with its retry, not read again because the page mounted.
     retryOnMount: false,
   })
+  const { caseMoves, recordMove } = useCaseMoves()
   // While no preparation has read the work's book link, its new options are
   // brought in place. Its Library row gives the header its cover, and Find this
   // book or its link, from the header's first frame (#1477, #2219).
@@ -354,6 +355,7 @@ export default function LibraryPage({
     updates,
     queryClient,
     navigate,
+    recordMove,
   })
   const queue = useAttentionQueue(
     http,
@@ -409,7 +411,6 @@ export default function LibraryPage({
   const {
     activeLineageReconciliation,
     reconciledSuccessorIdentity,
-    caseMoves,
     followSuccessor,
     movingFrom,
     setMovingFrom,
@@ -428,6 +429,7 @@ export default function LibraryPage({
     ownerField,
     noticeMovedOwner,
     followed: linkPending !== null,
+    recordMove,
   })
   useDraftSuccessors(http, (predecessor, successor) => {
     if (router.latestLocation.pathname !== '/library' || search.preview !== predecessor) return

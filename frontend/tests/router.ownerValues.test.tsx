@@ -3005,6 +3005,29 @@ it('edits a contextual Publisher without moving the selected ribbon field', asyn
   expect(await screen.findByRole('region', { name: 'Your value for Publisher' })).toBeVisible()
 })
 
+it('moves focus to the open tab when a withdrawn field leaves the ribbon', async () => {
+  const user = userEvent.setup()
+  const entered: Field = {
+    ...enteredTitle,
+    destination: 'publisher',
+    humanDecision: enteredTitle.humanDecision && {
+      ...enteredTitle.humanDecision,
+      destination: 'publisher',
+    },
+  }
+  let fields: readonly Field[] = [contextTitle, entered]
+  const http = owner(() => fields)
+  renderRoute('/library?lens=all&preview=case-1&field=publisher', http)
+  const panel = await screen.findByRole('region', { name: 'Your value for Publisher' })
+  fields = [contextTitle, contextualPublisher]
+  await user.click(within(panel).getByRole('button', { name: 'Withdraw' }))
+  await waitFor(() =>
+    expect(screen.queryByRole('region', { name: 'Your value for Publisher' })).toBeNull(),
+  )
+  const rail = screen.getByRole('navigation', { name: 'Review fields' })
+  await waitFor(() => expect(within(rail).getByRole('button', { name: /^Title/u })).toHaveFocus())
+})
+
 it('allows a corrected contextual value after a definitive refusal', async () => {
   const http = owner(
     () => [contextTitle, contextualPublisher],

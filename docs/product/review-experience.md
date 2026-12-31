@@ -265,17 +265,17 @@ selectors and shows their active count. Clear filters works while closed.
 Scope survives selection, Evidence, History and Back. All works restores the
 full list; progress links open matching queues.
 
-Counts distinguish questions and works, saying “loaded” until exhausted.
-Load more attention reads further pages, which may introduce reasons, and
-focuses the first new row. Empty scopes offer Clear filters without claiming
-global completion.
+Counts distinguish questions and works, saying “loaded” until exhausted. Load
+more attention reads further pages, which may introduce reasons, and focuses
+the first new row. Empty scopes offer Clear filters without claiming
+completion.
 
 Previous and Next question only navigate. Skip for now sets one question aside,
-unanswered, until you put it back, restore skipped questions or leave
-Attention. The review counts this view's confirmed answers and skips. Confirmed
-answers advance within scope; failures stay put. Review last answer reopens the
-recorded choice, and Return to review goes back. The recorded field stays named
-on that work. The final answer, full ribbon and editor stay available.
+unanswered, until you restore it or leave Attention. The review counts this
+view's confirmed answers and skips. Confirmed answers advance within scope;
+failures stay put. Review last answer reopens the recorded choice, and Return
+to review goes back. The recorded field stays named on that work. The final
+answer, full ribbon and editor stay available.
 
 ## Deciding a field
 
@@ -301,8 +301,9 @@ Empty fields with no proposal sit behind one `Show N more fields` tab, and
 fields with nothing to decide in one closed panel headed `No change:` and their
 names. The heading counts any field waiting, unavailable or pinned; each row
 gives its value and reason, unchanged rows a pin. An unchanged Subtitle or
-Publisher also has Edit, which opens over the selected field and keeps its
-draft in this tab. If the field changes meanwhile, review it before recording.
+Publisher, unless pinned or set to Ignore, has Edit. It opens over the selected
+field, keeping its draft in this tab. If the field changes, review it before
+recording.
 
 The canvas shows the question, its reason and choices under Keep current value
 and Choose a new value. Cards carry known sources, Evidence and a pin.
@@ -312,7 +313,7 @@ Writing to your library appears only for a recorded change. Notices do not
 repeat reasons or write safeguards; disclosures never choose values.
 
 On a returning field or cover, Why again? shows the earlier answer and day,
-what changed, if known, and what you can do now.
+what changed or that it is unknown, and what you can do now.
 
 At a wider [Book matching](../reference/configuration.md#book-matching) value,
 a field needing you may offer "same title and author" values.
