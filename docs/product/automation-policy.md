@@ -524,7 +524,8 @@ the source's work title or only edition title, or add to the work title one
 parenthesised series name the same record states
 ([ADR-0070](../architecture/decisions/0070-isbn-backed-series-identity.md)).
 Every record that lookup returned must qualify, except for an empty field
-offered one series ([Empty fields](#empty-fields)).
+offered one series ([Empty fields](#empty-fields)). A list of several is written
+only when every record giving it passes this stricter rule.
 
 Audiobook Add keeps current memberships; Replace refuses conflicting numbers.
 
