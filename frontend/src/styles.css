@@ -1732,17 +1732,23 @@ html[data-reduced-motion='always-reduced'] .preparation-run-state { animation:no
    book, the Switched list and the All wall. On a phone the list comes first
    and an open book replaces it, with Back to works. */
 .library-view-switch { margin:0; }
-/* Library's page title, with Works and Covers beside it as the page's two views. */
+.library-view-picker, .library-lens-picker { display:none; }
+.library-search-filters { display:contents; }
+/* Library's page title and its view navigation. */
 .library-title { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem 1.25rem; min-width:0; }
 .library-title h1 { margin:0; }
-/* A pill on one row; wrapped, with four views on a narrow screen with enlarged
-   text, a rounded box its buttons stay inside. */
+/* Desktop segments wrap inside their rounded track when text grows. */
 .library-view-switch .cm-segmented, .activity-view-switch .cm-segmented { display:inline-flex; flex-wrap:wrap; max-width:100%; border-radius:1.6rem; }
 /* The side padding gives way on a narrow screen with enlarged text, so the switch never widens the page. */
 .library-view-switch .cm-segmented button, .activity-view-switch .cm-segmented button { flex:1 1 auto; padding:.4rem min(1rem, 3vw); border-radius:999px; font-size:.85rem; }
-/* Phones: the six views as even rows of three, two or one, as wide as the
-   text allows, rather than a ragged second row (#1347). */
-@media (max-width:760px) { .library-title:has(> .library-view-switch) { flex:1 1 100%; } .library-view-switch { flex:1 1 100%; min-width:0; } .library-view-switch .cm-segmented { display:grid; grid-template-columns:repeat(auto-fill,minmax(max(30%,5.75rem),1fr)); width:100%; border-radius:1.4rem; } }
+/* Phones use one labelled view picker, leaving room for the work list. */
+@media (max-width:760px) {
+  .library-title:has(> .library-view-switch) { flex:1 1 100%; align-items:end; gap:.5rem 1rem; }
+  .library-view-switch { flex:1 1 9rem; min-width:0; }
+  .library-view-switch .cm-segmented { display:none; }
+  .library-view-picker { display:grid; gap:.2rem; margin:0; color:var(--soft); font-size:.75rem; }
+  :is(.library-view-picker, .library-lens-picker) select { width:100%; min-width:0; min-height:44px; padding:.4rem .6rem; border:1px solid var(--line-strong); border-radius:.5rem; background:var(--surface); color:var(--ink); font:inherit; font-size:1rem; }
+}
 .covers-tabs { display:flex; flex-wrap:wrap; gap:.4rem; margin-bottom:.75rem; }
 .covers-tabs button { min-height:44px; padding:.45rem .8rem; border:1px solid var(--line); border-radius:.65rem; color:var(--soft); background:var(--surface); }
 .covers-tabs button[aria-pressed='true'] { color:var(--surface); background:var(--accent-strong); border-color:var(--accent-strong); }
@@ -2098,9 +2104,12 @@ dialog.first-review-guide.covers-intro { width:min(34rem,calc(100vw - 2rem)); }
   .variant-m-workspace .owner-entry { overflow-x:clip; }
   .variant-m-workspace .workspace-detail { padding-inline:0; border-top:0; background:transparent; }
   .variant-m-workspace .compact-workspace-back { margin-inline:0; }
-  /* The counts sit under the title beside the cover, which can then be larger. */
-  .selected-work-header { display:grid; grid-template-columns:84px minmax(0,1fr); column-gap:16px; row-gap:12px; align-items:start; }
-  :root .selected-work-header > .library-book-mark.has-cover { grid-row:1 / span 2; width:84px; max-height:132px; align-self:stretch; }
+  /* A small identity mark leaves the title and field choices in reach. */
+  .selected-work-header { display:grid; grid-template-columns:48px minmax(0,1fr); column-gap:12px; row-gap:8px; align-items:start; padding-bottom:.75rem; }
+  :root .selected-work-header > .library-book-mark.has-cover { grid-row:1 / span 2; width:48px; max-height:72px; align-self:start; }
+  .selected-work-header h2 { font-size:1.25rem; }
+  .selected-work-status { gap:1rem; }
+  .selected-work-status dd { font-size:1.1rem; }
   .selected-work-header > div, .selected-work-header > .selected-work-status { grid-column:2; width:auto; }
   .selected-work-header > .selected-work-diagnostics { grid-column:1 / -1; }
   .cm-activity-event-group article > button { justify-self:end; width:6.5rem; }
@@ -2321,7 +2330,7 @@ dialog.first-review-guide::backdrop { background:rgb(23 32 30 / .42); }
   .cm-library-handoff.is-routine .cm-library-handoff-action { flex-direction:row; justify-content:space-between; gap:0 .5rem; }
   .cm-library-handoff.is-routine .cm-library-handoff-action > a { display:inline-flex; min-height:44px; padding:0; border:0; color:var(--accent-strong); align-items:center; background:none; }
   .cm-library-handoff.is-routine .cm-library-handoff-action > a:hover { background:var(--surface); }
-  .variant-m-workspace .library-workspace:not(.covers-frame) .library-works { padding:.75rem; }
+  .variant-m-workspace .library-workspace:not(.covers-frame) .library-works { padding:.5rem 0; }
   .library-works .preparation-summary-box { margin-bottom:.65rem; }
   .preparation-summary-box > .state-completed_clean { min-height:44px; padding:.45rem .6rem; gap:.45rem; }
   .preparation-summary.state-completed_clean > span:last-child { display:flex; align-items:baseline; flex-wrap:wrap; gap:.15rem .45rem; }
@@ -2330,6 +2339,11 @@ dialog.first-review-guide::backdrop { background:rgb(23 32 30 / .42); }
   .library-works-heading { flex-direction:row; flex-wrap:wrap; align-items:baseline; gap:.25rem .6rem; }
   .library-works .lenses { margin-block:.15rem; }
   .library-works .library-search { margin-top:.25rem; }
+  .library-works > .lenses { display:none; }
+  .library-search-filters { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; margin-block:.25rem .5rem; }
+  .library-search-filters > .library-search { flex:1 1 8rem; min-width:0; margin:0; }
+  .library-lens-picker { display:block; flex:0 1 9.5rem; max-width:100%; margin:0; }
+  .library-lens-picker select { font-size:.875rem; }
 }
 @media (max-width:760px) {
   .activity-library-progress h2 { font-size:1.25rem; }
