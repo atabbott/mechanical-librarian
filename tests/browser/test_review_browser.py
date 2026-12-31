@@ -10154,6 +10154,11 @@ def test_retained_decoration_is_visible_through_real_library(component, long_com
                         assert panel_id is not None
                         panel = page.locator("[id='" + panel_id + "']")
                         expect(panel).to_be_visible()
+                        # It opens with a brief movement (#1517): measure it at rest.
+                        panel.evaluate(
+                            "node => Promise.allSettled("
+                            "node.getAnimations().map(({ finished }) => finished))"
+                        )
                         toggle_box = evidence.bounding_box()
                         panel_box = panel.bounding_box()
                         assert toggle_box is not None and panel_box is not None
