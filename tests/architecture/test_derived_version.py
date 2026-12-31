@@ -314,6 +314,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # title, subtitle or series only the wider Book matching offers asks in
     # Attention and Library as on its page (#3050).
     90: ("b353034bb56457a16adbe5760149df06e4ecafb4116197c3ab54691e49ced1f7", 3014),
+    # An ebook with no series gets every series of the one list, and a series
+    # one source names after an author's universe asks (#3074;
+    # deterministic-shadow-decision-policy-v50).
+    92: ("fd34ea335169b4ac620f1faed123f2937bd2209e05c5bc2eac82d69de177ef3c", 3074),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

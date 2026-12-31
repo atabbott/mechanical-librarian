@@ -238,8 +238,11 @@ def test_unselected_inapplicable_subset_does_not_veto_selected_bundle(option):
     )
     field = _automatic_series_preview(report, option)
     assert field == _automatic_series_preview(selected, option)
-    # Reached only once every selected source has qualified (#2932).
-    assert field.reason == "series_several_offered"
+    # The whole selected list fills, once every selected source has qualified.
+    assert field.desired_value == (
+        {"name": "Unrelated umbrella", "sequence": "8"},
+        {"name": "Reading Order", "sequence": "2"},
+    )
 
 
 @pytest.mark.parametrize(
@@ -788,19 +791,19 @@ _TWO = (("Reading Order", "2"), ("Wider World", "8"))
 
 
 @_FILLS
-def test_several_series_on_an_empty_ebook_are_left_to_the_owner(option: str) -> None:
-    report = _isbn_series_report(series=_TWO)
-    field = _automatic_series_preview(report, option)
-    assert (field.outcome, field.reason, field.desired_value) == (
-        "abstain",
-        "series_several_offered",
-        None,
-    )
-    # One series is filled as before, and Ask me still shows its preview.
-    assert _automatic_series_preview(_isbn_series_report(), option).desired_value == (
+def test_an_empty_ebook_gets_every_series_of_the_one_list(option: str) -> None:
+    report = _isbn_series_report(series=(*_TWO, ("Unnumbered Tales", None)))
+    whole = (
         {"name": "Reading Order", "sequence": "2"},
+        {"name": "Wider World", "sequence": "8"},
+        {"name": "Unnumbered Tales", "sequence": None},
     )
-    assert _preview_field(report, "series", option).outcome == "projected"
+    for field in (
+        _automatic_series_preview(report, option),
+        _preview_field(report, "series", option),
+    ):
+        assert (field.outcome, field.desired_value) == ("projected", whole)
+        assert not field.narrowed_for_target
 
 
 @_FILLS

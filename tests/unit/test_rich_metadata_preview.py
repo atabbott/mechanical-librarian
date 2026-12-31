@@ -2654,23 +2654,20 @@ def test_series_modes_use_one_admitted_tuple_and_never_synthesize(option: str) -
         ).fields
         if value.field == "series"
     )
-    assert ({"name": "Reading Order", "sequence": "2"},) == field.desired_value
+    # An ebook with no series takes every series of the one list (#3074).
+    assert (
+        {"name": "Reading Order", "sequence": "2"},
+        {"name": "Publication Order", "sequence": None},
+    ) == field.desired_value
     assert alt.alternative_id == field.source_candidate_id
-    if option == "all_qualified":
-        assert field.narrowed_for_target
-        assert (
-            {"name": "Reading Order", "sequence": "2"},
-            {"name": "Publication Order", "sequence": None},
-        ) == field.qualified_value
+    assert (field.narrowed_for_target, field.qualified_value) == (False, None)
 
 
 @pytest.mark.parametrize(
     "option",
     ("primary_narrative", "source_order", "all_qualified"),
 )
-def test_automatic_series_projection_preserves_qualified_memberships_and_prefers_one(
-    option,
-) -> None:
+def test_an_automatic_series_fill_is_the_whole_list_for_an_ebook_only(option) -> None:
     candidate = {
         "kind": "series",
         "value": [
@@ -2678,12 +2675,15 @@ def test_automatic_series_projection_preserves_qualified_memberships_and_prefers
             {"name": "Publication Order", "sequence": None},
         ],
     }
+    assert candidate == project_f20_automatic_decision_value(
+        "series", option, candidate
+    )
     assert {
         "kind": "series",
-        "value": [
-            {"name": "Reading Order", "sequence": "2"},
-        ],
-    } == project_f20_automatic_decision_value("series", option, candidate)
+        "value": [{"name": "Reading Order", "sequence": "2"}],
+    } == project_audiobook_automatic_decision_value(
+        "series", "series", f"{option}:audiobook_series_fill", candidate, None
+    )
     assert 2 == len(candidate["value"])
 
 

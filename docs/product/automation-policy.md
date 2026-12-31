@@ -497,13 +497,24 @@ series names. Known positions must agree exactly or as unsigned
 decimals. Names are never fuzzy-matched, sources never ranked and numbers
 never guessed.
 
-Under `primary_narrative`, `source_order` and `all_qualified`, an automatic
-fill writes one series. When the chosen list has several, an audiobook gets the
-first listed. An ebook is left to you, because Automatic cannot add the others
-later
+Under `primary_narrative`, `source_order` and `all_qualified`, an ebook with no
+series gets every series of the chosen list, in its order, with the numbers the
+source gives. An audiobook gets the first listed
 ([ADR-0119](../architecture/decisions/0119-one-identity-for-each-series.md)).
-You can accept the whole list. An empty series is also left to you when two
-records proven to be this book name different ones.
+A list of several is left to you, to accept whole, when:
+
+- another list holds a series this one lacks;
+- the title gives one of them another number;
+- one is named after an author: it holds the author's name, or is that name or
+  a word of it with "verse" or "universe" and one source alone gives it. This
+  also stops a series offered alone, on an audiobook too;
+- two of them differ only in ways Audiobookshelf does not keep, such as capitals;
+- a record that gives the list is not proven to be this book.
+
+Audiobookshelf keeps series in its own order and may use another book's
+capitals. The same names and numbers count as written, and are not read as a
+change of yours. An empty series is also left to you when two records proven to
+be this book name different ones.
 
 Otherwise, `primary_narrative` and `source_order` first fill an empty series
 with the one the evidence agrees on. Two independent sources give its name and
@@ -512,8 +523,8 @@ the book's title names the series beside its own title, as in "Title: Saga
 Book 3" but not "Children of Saga". Audible and Audnexus count as one. Another
 number for it in a source, the title or the subtitle, a source title naming a
 collection, a name ending in "verse" or "universe", and the refusals under
-[Empty fields](#empty-fields) stop this rule. An ebook also needs a list
-offering that series alone
+[Empty fields](#empty-fields) stop this rule. An ebook offered that series only
+with others gets the one list that holds them, as above
 ([ADR-0097](../architecture/decisions/0097-keep-the-bibliographic-combination-gate.md)).
 
 A series source must describe this work. A record already admitted as this work

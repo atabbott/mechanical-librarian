@@ -71,6 +71,7 @@ from mechanical_librarian.domain.metadata_report import (
     report_work_identity_context,
 )
 from mechanical_librarian.domain.proposal_set import (
+    ONE_WITNESS,
     LevelEvidence,
     names_another_book_than_the_link,
     owner_link_holds,
@@ -889,7 +890,7 @@ def proven_record_refusal(
     ``records`` are the provider records the value's alternative cites.
     ``offered`` is a series value's memberships. ``every`` keeps main's rule
     that every record is proven, strictly, for a list of several series
-    (#987).
+    (ADR-0119, #3074).
     """
     held = tuple(dict.fromkeys(records))
     if not held:
@@ -934,7 +935,7 @@ def proven_record_refusal(
             )
         ):
             return "series_position_in_collection"
-        if len(offered) == 1 and _author_grouping(report, held, offered[0].name):
+        if len(offered) == 1 and author_grouping(report, held, offered[0].name):
             return "series_author_grouping"
     proven = proof_records(report, held, level=level, every=every)
     if not proven or (every and proven != held):
@@ -1153,10 +1154,14 @@ def _words(text: str) -> list[str]:
 _WORD: Final = re.compile(r"\w+")
 
 
-def _author_grouping(
+def author_grouping(
     report: MetadataReport, records: tuple[Record, ...], series: str
 ) -> bool:
-    """Whether a series name holds a whole author name (#987 tells them apart)."""
+    """Whether a series name groups an author's books (ADR-0119, decision 11).
+
+    It holds a whole author name, or it is an author's name or one word of it
+    followed by "verse" or "universe" and one source alone gives it.
+    """
     authors = next(
         (
             field.value
@@ -1170,7 +1175,19 @@ def _author_grouping(
     names = [value for value in authors if type(value) is str]
     for _, candidate in records:
         names.extend(_record_texts(candidate, frozenset({ClaimKind.CREATOR})))
-    key = f" {' '.join(_words(series))} "
+    series_words = _words(series)
+    key = f" {' '.join(series_words)} "
+    # "The Herronverse", "Herron Universe" and "Herron's Universe" run together.
+    joined = "".join(series_words[series_words[:1] == ["the"] :])
+    alone = (
+        len(
+            {
+                ONE_WITNESS.get(provider.authority or "", provider.authority)
+                for provider, _ in records
+            }
+        )
+        == 1
+    )
     for name in names:
         for form in (comparison_author(name), comma_inverted_name(name)):
             if form is None:
@@ -1179,6 +1196,12 @@ def _author_grouping(
             # Either name order: "Ada Example" and "Example Ada".
             orders = {tuple(words), tuple(reversed(words))} if words else set()
             if any(f" {' '.join(order)} " in key for order in orders):
+                return True
+            if alone and any(
+                joined == f"{stem}{ending}"
+                for stem in {*words, *("".join(order) for order in orders)}
+                for ending in ("verse", "sverse", "universe", "suniverse")
+            ):
                 return True
     return False
 
@@ -1189,6 +1212,7 @@ __all__ = [
     "REFUSAL_PRECEDENCE",
     "ProvenRecordField",
     "any_failed_lookup_kind",
+    "author_grouping",
     "book_titles",
     "decorated_isbn_proof",
     "failed_lookup_kind",

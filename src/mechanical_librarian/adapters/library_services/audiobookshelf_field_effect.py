@@ -36,6 +36,7 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectError,
     FieldEffectPlan,
     field_value_version,
+    series_landed,
 )
 
 # Every form Audiobookshelf leaves an empty field in reads as no value: `null`,
@@ -186,6 +187,8 @@ class AudiobookshelfFieldEffectTarget:
             and shown == value
             and not carries_markup(shown)
             and decoded_description(shown) == shown
+        ) or (
+            plan.destination == "series" and series_landed(plan.desired_value, value)
         )
         return TargetObservation(value, _observed_version(plan.destination, value), subtitle, landed)
 

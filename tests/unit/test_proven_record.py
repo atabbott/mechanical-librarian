@@ -1640,10 +1640,8 @@ def test_an_audiobook_author_grouping_series_refuses() -> None:
 
 
 def test_several_series_keep_the_every_record_proven_rule() -> None:
-    """A list of several series is not widened; it waits for #987.
-
-    An ebook's proven list is then left to the owner (ADR-0119).
-    """
+    """A list of several series fills an ebook only where every record that
+    gives it is proven (ADR-0119, #3074)."""
 
     def two(provider: str) -> ProviderCandidate:
         candidate = _candidate(provider)
@@ -1670,7 +1668,11 @@ def test_several_series_keep_the_every_record_proven_rule() -> None:
     alone = _preview(_ebook(two("catalogue")))["series"]
     beside = _preview(_ebook(two("catalogue"), two("other-0")))["series"]
 
-    assert alone[:2] == ("abstain", "series_several_offered")
+    assert alone[0] == "projected"
+    assert alone[2] == (
+        {"name": "Slough House", "sequence": "3"},
+        {"name": "Second Series", "sequence": "1"},
+    )
     assert beside[:2] == ("abstain", "target_work_applicability_unproved")
 
 

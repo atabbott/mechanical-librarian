@@ -783,7 +783,7 @@
       "asked_again": null,
       "automatic_decision": {
         "candidate_id": null,
-        "decision_id": "automatic_decision_08b77adba93820d0fab7835ca96872c3abbdb19fb5761be8fd89b60ce5f96b08",
+        "decision_id": "automatic_decision_1d4eb059ae5fd942df56d7141704fb84d8e02788238172c2888fa45cc12dafdb",
         "destination": "description",
         "occurred_at": 4,
         "outcome": "keep_current",

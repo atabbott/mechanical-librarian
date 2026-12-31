@@ -21,6 +21,10 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** An ebook with no series now gets every
+  series a source lists for it, with their numbers, where it used to ask. It
+  still asks when sources list different series or one is named after the
+  author. An audiobook still gets the first (#3074).
 - **Derived regeneration required.** When two sources that are both this book
   give different series, Automatic now asks. It could write one of them when
   the title held the other's name, as "Tide Cycle and the Glass Harbour" holds

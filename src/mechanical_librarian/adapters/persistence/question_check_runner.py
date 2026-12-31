@@ -40,11 +40,13 @@ from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.decision_question import (
     DecisionQuestion,
     asked_offer_part,
+    target_part,
     value_target_part,
 )
 from mechanical_librarian.domain.field_effect import (
     FieldEffectError,
     project_decision_value,
+    series_landed,
 )
 from mechanical_librarian.domain.human_decision import (
     HumanDecision,
@@ -446,6 +448,30 @@ def _chosen_target(destination: str, document: object) -> str | None:
     return value_target_part(destination, (chosen,))
 
 
+def _landed_series_target(
+    case: ReviewCase, written: tuple[object] | None
+) -> str | None:
+    """The target half of the series ``case`` read, where they are the ones
+    the answer wrote in Audiobookshelf's own order and capitals (#3074)."""
+    fields = case.target.get("fields")
+    field = next(
+        (
+            value
+            for value in (fields if type(fields) is list else ())
+            if type(value) is dict and value.get("destination") == "series"
+        ),
+        None,
+    )
+    if (
+        written is None
+        or field is None
+        or field.get("state") != "value"
+        or not series_landed(written[0], field.get("value"))
+    ):
+        return None
+    return target_part("series", field)
+
+
 def _check_answer(
     connection: sqlite3.Connection,
     case: ReviewCase,
@@ -487,7 +513,13 @@ def _check_answer(
                 offered=offered,
             ),
             seen_target_digest=cast("str | None", row[7]),
-            unchanged_target=None if unchanged is None else unchanged[0],
+            unchanged_target=(
+                _landed_series_target(case, written)
+                if destination == "series"
+                else None
+                if unchanged is None
+                else unchanged[0]
+            ),
             read_during_write=existing == "deferred",
             chosen_target_digest=(
                 None if offered else _chosen_target(destination, row[11])
