@@ -1220,7 +1220,17 @@ def _project_at(
         and destination == "automatic"
         and target.state in EMPTY_TARGET_STATES
     ):
-        references = _series_fill(report, candidate, retained_claims, level)[1]
+        # The records of the first proof that fills, as the abstention reads it.
+        references = next(
+            cited
+            for main_title in (False, True)
+            if (
+                cited := _series_fill(
+                    report, candidate, retained_claims, level, main_title=main_title
+                )[1]
+            )
+            or main_title
+        )
     if field == "subtitle" and destination == "automatic":
         # The corroborating local claim is the decisive eligibility evidence;
         # the durable record cites it alongside the provider claim.

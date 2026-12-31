@@ -51,6 +51,7 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.owner_link import OwnerLinkScope, owner_link_claim
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.rich_metadata_preview import (
+    RichFieldPreview,
     compile_rich_metadata_preview,
 )
 from tests.support.audiobook_providers import audio_target
@@ -802,13 +803,15 @@ def _also_proven(report: MetadataReport, record: ProviderCandidate) -> MetadataR
 _FIELDS = ("series", "description_fill", "genres")
 
 
-def _preview(report: MetadataReport) -> dict[str, tuple[object, ...]]:
+def _preview_fields(
+    report: MetadataReport, series: str
+) -> tuple[RichFieldPreview, ...]:
     options = dict(MetadataPolicyProfile.builtin().options)
     options.update(
         {
             "description_fill": "safe_plain_text",
             "genres": "fill_empty",
-            "series": "source_order",
+            "series": series,
         }
     )
     destinations = dict(MetadataPolicyProfile.builtin().destinations)
@@ -818,13 +821,29 @@ def _preview(report: MetadataReport) -> dict[str, tuple[object, ...]]:
         report.target.library,
     )
     proposal = evaluate_report(report, policy.resolved_id, destinations)
-    return {
-        field.field: (field.outcome, field.reason, field.desired_value)
+    return tuple(
+        field
         for field in compile_rich_metadata_preview(
             policy, report, proposal, starter_genre_list()
         ).fields
         if field.field in _FIELDS
+    )
+
+
+def _preview(report: MetadataReport) -> dict[str, tuple[object, ...]]:
+    return {
+        field.field: (field.outcome, field.reason, field.desired_value)
+        for field in _preview_fields(report, "source_order")
     }
+
+
+def _series_citations(report: MetadataReport, option: str) -> tuple[str, ...]:
+    """What a filled series cites under one series option, or nothing."""
+    return next(
+        field.source_evidence_references if field.outcome == "projected" else ()
+        for field in _preview_fields(report, option)
+        if field.field == "series"
+    )
 
 
 def _filled(fields: dict[str, tuple[object, ...]]) -> dict[str, str]:

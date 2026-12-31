@@ -487,10 +487,10 @@ def _names_another_book(report: MetadataReport, other: ProviderCandidate) -> boo
     names somebody else, or its edition's title is not this one's.
 
     It need not prove the book. A stated series in front of the title ("Slough
-    House: Real Tigers") says nothing against it, nor does a work titled in its
-    first language beside an edition of this title, nor a series in brackets
-    that only the book's own title gives. A title that holds this one with
-    other words ("Real Tigers Omnibus") still does."""
+    House: Real Tigers") says nothing against it, nor does a work titled
+    otherwise, as in its first language, beside an edition of this title, nor a
+    series in brackets that only the book's own title gives. A title that holds
+    this one with other words ("Real Tigers Omnibus") still does."""
     context = report_work_identity_context(report)
     if context is None:
         return True

@@ -212,13 +212,16 @@ def name_key(name: str) -> str:
 
 def titled_series_first(title: str, other: str, series: frozenset[str]) -> bool:
     """Whether a title is only a known series' name and then the other title:
-    "Tide Cycle: The Salt Road" beside "The Salt Road"."""
+    "Tide Cycle: The Salt Road" beside "The Salt Road (Tide Cycle)"."""
     one, two = read_title(title), read_title(other)
     return (
         len(one.labels) == 1
         and name_key(" ".join(one.main)) in series
         and series_key(one.labels[0].text) == series_key(" ".join(two.main))
-        and not two.labels
+        and all(
+            label.bracket and not volume_numbers_and_name(label.text)[0]
+            for label in two.labels
+        )
     )
 
 

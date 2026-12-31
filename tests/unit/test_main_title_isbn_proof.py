@@ -35,6 +35,7 @@ from tests.support.proven_record_reports import (
     _own_asin_audiobook,
     _preview,
     _refusals,
+    _series_citations,
 )
 
 _UNPROVED = "target_work_applicability_unproved"
@@ -141,14 +142,23 @@ def test_another_source_is_read_by_the_title_of_its_edition(
     assert main_title_isbn_proof(both, source, source.candidates[0]) is proves
 
 
-def test_a_set_the_books_own_title_names_is_no_dispute() -> None:
+@pytest.mark.parametrize(
+    ("label", "other"),
+    (
+        ("Slough House Trilogy", _candidate("second", "ol-1", series=None)),
+        ("Slough House", _candidate("second", "ol-1", title=f"Slough House: {_TITLE}")),
+    ),
+)
+def test_a_series_the_books_own_title_names_is_no_dispute(
+    label: str, other: ProviderCandidate
+) -> None:
     """The book's label names its series, which the other source leaves out."""
     report = _ebook(
         _candidate("catalogue", title="Real Tigers: A Novel"),
-        title="Real Tigers (Slough House Trilogy)",
+        title=f"{_TITLE} ({label})",
         isbn_basis="package_metadata",
     )
-    both = _also_proven(report, _candidate("second", "ol-1", series=None))
+    both = _also_proven(report, other)
     source = next(value for value in both.providers if value.provider == "catalogue")
 
     assert main_title_isbn_proof(both, source, source.candidates[0])
@@ -387,3 +397,18 @@ def test_the_proof_is_never_strict_and_reads_a_series_more_closely() -> None:
     assert not record_proves_book(report, provider, record, field="series")
     assert not record_proves_book(report, provider, record, strict=True)
     assert TargetSeries(*_SERIES).name == "Slough House"
+
+
+@pytest.mark.parametrize("option", ("source_order", "primary_narrative"))
+def test_a_series_that_filled_before_cites_only_the_records_it_did(option: str) -> None:
+    strict = _ebook(_candidate("catalogue"), isbn_basis="package_metadata")
+    loose = _candidate("second", "ol-1", title="Real Tigers: A Thriller of Spies")
+
+    before = _series_citations(strict, option)
+    assert before
+    assert _series_citations(_also_proven(strict, loose), option) == before
+    alone = _ebook(
+        _candidate("catalogue", title="Real Tigers: A Thriller of Spies"),
+        isbn_basis="package_metadata",
+    )
+    assert _series_citations(alone, option)
