@@ -4664,11 +4664,16 @@ def test_library_toolbar_is_one_and_selection_never_moves_the_workspace() -> Non
             handoff = page.locator(".cm-library-handoff")
             assert handoff.get_by_role("link").count() == 2
             styles = []
-            # This fixture is preparing, so both full labels stay visible at
-            # every width; settled phone labels have separate coverage (#3028).
+            # Preparing keeps its explanation. Phone links use their short
+            # visible labels while retaining the full accessible action names.
             for label in ("Review write permissions", "Review write activity"):
                 link = handoff.get_by_role("link", name=label, exact=True)
-                expect(link).to_have_text(label, use_inner_text=True)
+                shown = (
+                    label.removeprefix("Review ").capitalize()
+                    if width <= 760
+                    else label
+                )
+                expect(link).to_have_text(shown, use_inner_text=True)
                 styles.append(
                     link.evaluate(
                         "node => { const s = getComputedStyle(node); return [s.fontSize, s.fontWeight, s.fontFamily, s.textDecorationLine, node.getBoundingClientRect().height]; }"
@@ -7358,7 +7363,7 @@ def test_mobile_works_keeps_search_status_and_books_in_reach(
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:
-            page = browser.new_page(viewport={"width": width, "height": 844})
+            page = browser.new_page(viewport={"width": width, "height": 720})
             page.emulate_media(
                 color_scheme=cast("Any", scheme), reduced_motion="reduce"
             )
@@ -7385,8 +7390,33 @@ def test_mobile_works_keeps_search_status_and_books_in_reach(
                 page.get_by_role("link", name="Review write activity")
             ).to_be_visible()
             page.evaluate("document.fonts.ready")
+            handoff = page.locator(".cm-library-handoff.is-compact.is-off")
+            explanation = handoff.locator("p")
+            expect(explanation).to_contain_text("Preparation continues meanwhile.")
+            expect(explanation).to_be_visible()
+            expect(page.locator(".library-source-cue")).to_be_visible()
+            permission = handoff.get_by_role("link", name="Review write permissions")
+            activity = handoff.get_by_role("link", name="Review write activity")
+            expect(permission).to_have_text("Write permissions", use_inner_text=True)
+            expect(activity).to_have_text("Write activity", use_inner_text=True)
+            permission_box = permission.bounding_box()
+            activity_box = activity.bounding_box()
+            explanation_box = explanation.bounding_box()
+            assert permission_box and activity_box and explanation_box
+            assert abs(permission_box["y"] - activity_box["y"]) <= 1
+            assert min(permission_box["height"], activity_box["height"]) >= 44
+            assert (
+                0
+                <= permission_box["y"]
+                - (explanation_box["y"] + explanation_box["height"])
+                <= 8
+            )
+            heading_box = page.locator("#library-works-title").bounding_box()
+            works_box = page.locator(".library-works").bounding_box()
+            assert heading_box and works_box
+            assert 4 <= heading_box["x"] - works_box["x"] <= 8
             title = first.locator(".library-work-title").bounding_box()
-            assert title and title["y"] + title["height"] <= 844
+            assert title and title["y"] + title["height"] <= 700
             assert page.evaluate("document.documentElement.scrollWidth") <= width
             first.click()
             expect(page.locator(".selected-work-header")).to_be_visible()

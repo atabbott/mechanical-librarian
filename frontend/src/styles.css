@@ -2325,11 +2325,11 @@ dialog.first-review-guide::backdrop { background:rgb(23 32 30 / .42); }
 @media (max-width:760px) {
   .variant-m-workspace .library-header { gap:.5rem; padding-bottom:.6rem; margin-bottom:.6rem; }
   .library-header .cm-library-handoff.is-routine { padding:.55rem .65rem 0; gap:.1rem; }
-  .cm-library-handoff.is-routine .handoff-short { display:inline; }
-  .cm-library-handoff.is-routine :is(p, .handoff-long) { display:none; }
-  .cm-library-handoff.is-routine .cm-library-handoff-action { flex-direction:row; justify-content:space-between; gap:0 .5rem; }
-  .cm-library-handoff.is-routine .cm-library-handoff-action > a { display:inline-flex; min-height:44px; padding:0; border:0; color:var(--accent-strong); align-items:center; background:none; }
-  .cm-library-handoff.is-routine .cm-library-handoff-action > a:hover { background:var(--surface); }
+  .cm-library-handoff.is-compact.is-off .handoff-short { display:inline; }
+  .cm-library-handoff.is-routine p, .cm-library-handoff.is-compact.is-off .handoff-long { display:none; }
+  .cm-library-handoff.is-compact.is-off .cm-library-handoff-action { flex-direction:row; justify-content:space-between; gap:0 .5rem; }
+  .cm-library-handoff.is-compact.is-off .cm-library-handoff-action > a { display:inline-flex; min-height:44px; padding:0; border:0; color:var(--accent-strong); align-items:center; background:none; }
+  .cm-library-handoff.is-compact.is-off .cm-library-handoff-action > a:hover { background:var(--surface); }
   .variant-m-workspace .library-workspace:not(.covers-frame) .library-works { padding:.5rem 0; }
   .library-works .preparation-summary-box { margin-bottom:.65rem; }
   .preparation-summary-box > .state-completed_clean { min-height:44px; padding:.45rem .6rem; gap:.45rem; }
@@ -2340,6 +2340,7 @@ dialog.first-review-guide::backdrop { background:rgb(23 32 30 / .42); }
   .library-works .lenses { margin-block:.15rem; }
   .library-works .library-search { margin-top:.25rem; }
   .library-works > .lenses { display:none; }
+  .library-works:has(> .library-search-filters) > .library-works-heading { padding-inline:.375rem; }
   .library-search-filters { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; margin-block:.25rem .5rem; }
   .library-search-filters > .library-search { flex:1 1 8rem; min-width:0; margin:0; }
   .library-lens-picker { display:block; flex:0 1 9.5rem; max-width:100%; margin:0; }
