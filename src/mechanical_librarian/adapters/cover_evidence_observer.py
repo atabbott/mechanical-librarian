@@ -48,6 +48,7 @@ from mechanical_librarian.domain.cover_rules import CoverMeasures, same_art
 from mechanical_librarian.domain.metadata_report import (
     ProviderObservation,
     ProviderStatus,
+    TargetFieldState,
 )
 
 if TYPE_CHECKING:
@@ -113,10 +114,23 @@ class CoverEvidenceObserver:
         aggregate = now + 60.0 if aggregate_deadline is None else aggregate_deadline
         deadline = CoverDeadline(aggregate, min(now + 20.0, aggregate))
         if target.cover is None:
+            # No handle means no request. Only a known-empty declaration
+            # establishes absence (ADR-0094). Keep the original field state.
+            declaration = target.fields[-1].state
+            if declaration in {
+                TargetFieldState.MISSING,
+                TargetFieldState.NULL,
+                TargetFieldState.EMPTY,
+            }:
+                state = CoverSourceState.ABSENT
+            elif declaration is TargetFieldState.MALFORMED:
+                state = CoverSourceState.INVALID_DECLARATION
+            else:
+                state = CoverSourceState.UNAVAILABLE
             source = CoverSource(
-                cover_source_id(CoverSourceKind.ABS, "absent"),
+                cover_source_id(CoverSourceKind.ABS, state.value),
                 CoverSourceKind.ABS,
-                CoverSourceState.ABSENT,
+                state,
             )
             return (source, *local_sources)
         source_id = cover_source_id(CoverSourceKind.ABS, target.cover.identity)
