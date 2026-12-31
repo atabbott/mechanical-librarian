@@ -677,9 +677,8 @@ audiobook
 Audiobook ASIN and ISBN operations need a confirmed link to the recording and
 valid canonical values. ASIN fills only under `preserve_exact`. Automatic
 leaves it to you when file and record narrators share no name, or the record's
-title says Booktrack Edition. An audiobook
-ISBN is not publisher-verified. Identifiers Evidence lists as not voting never
-confirm a value.
+title says Booktrack. An audiobook ISBN is not publisher-verified. Identifiers
+Evidence lists as not voting never confirm a value.
 
 An empty ebook ISBN does not ask when sources offer two or more editions'
 ISBNs and the file does not single one out. An audiobook ASIN that a source

@@ -26,6 +26,9 @@ brackets are GitHub issues.
   skip without deciding, and advance after a confirmed answer while keeping
   the full field ribbon and editor (#3055, #2815).
 
+- **Derived regeneration required.** Automatic leaves an audiobook's ASIN to you
+  when the record's title or subtitle holds the word Booktrack, not only
+  "Booktrack Edition" (#3079).
 - **Derived regeneration required.** A new install fills an audiobook's empty
   ASIN by itself once the recording is confirmed. Automatic leaves the ASIN to
   you when the file's narrators share no name with the record's, or when the
