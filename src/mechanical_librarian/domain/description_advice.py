@@ -192,7 +192,9 @@ def _proven_descriptions(report: MetadataReport) -> tuple[str, ...]:
     Records state the same text when their canonical description text is
     equal; the text the adviser reads is each proven record's own. An audiobook's records
     in another language are left out first, as the preview's #1317 gate
-    leaves them out, so they neither prove nor refuse a text.
+    leaves them out, so they neither prove nor refuse a text. A record proven
+    only by its main title and authors is read where no other text is, so an
+    answered request is not asked again with more texts (#3075).
     """
     known = frozenset() if report.audio is None else item_languages(report)
     stated: dict[str, list[tuple[ProviderObservation, ProviderCandidate, str]]] = {}
@@ -216,22 +218,29 @@ def _proven_descriptions(report: MetadataReport) -> tuple[str, ...]:
                     stated.setdefault(key, []).append(
                         (provider, candidate, claim.value)
                     )
-    return tuple(
-        sorted(
-            {
-                value
-                for records in stated.values()
-                if proven_record_refusal(
-                    report,
-                    ((provider, candidate) for provider, candidate, _ in records),
-                    "description",
-                )
-                is None
-                for provider, candidate, value in records
-                if record_proves_book(report, provider, candidate)
-            }
+
+    def proven(*, main_title: bool) -> tuple[str, ...]:
+        return tuple(
+            sorted(
+                {
+                    value
+                    for records in stated.values()
+                    if proven_record_refusal(
+                        report,
+                        ((provider, candidate) for provider, candidate, _ in records),
+                        "description",
+                        main_title=main_title,
+                    )
+                    is None
+                    for provider, candidate, value in records
+                    if record_proves_book(
+                        report, provider, candidate, main_title=main_title
+                    )
+                }
+            )
         )
-    )
+
+    return proven(main_title=False) or proven(main_title=True)
 
 
 class DescriptionAdviceOutput(_Closed):

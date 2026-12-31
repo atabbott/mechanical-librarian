@@ -10,6 +10,7 @@ from dataclasses import replace
 
 import pytest
 
+from mechanical_librarian.domain.description_advice import _proven_descriptions
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     MetadataReport,
@@ -24,6 +25,7 @@ from tests.support.proposal_evidence import _claim
 from tests.support.proven_record_reports import (
     _ALL_FILLED,
     _AUTHOR,
+    _DESCRIPTION,
     _SERIES,
     _TITLE,
     _also_proven,
@@ -113,17 +115,62 @@ def test_a_record_may_state_its_title_for_its_work_and_its_edition(
     assert _proof(report) is proves
 
 
-def test_a_second_source_stating_its_title_twice_agrees() -> None:
+@pytest.mark.parametrize(
+    ("work", "edition", "proves"),
+    (
+        (_TITLE, _TITLE, True),
+        ("Echte Tiger", _TITLE, True),
+        (_TITLE, "Dead Lions", False),
+        ("Real Tigers Omnibus", _TITLE, False),
+        ("Real Tigers: The Complete Collection", _TITLE, False),
+    ),
+)
+def test_another_source_is_read_by_the_title_of_its_edition(
+    work: str, edition: str, proves: bool
+) -> None:
+    """A work may be titled in its first language beside this edition of it."""
     report = _ebook(
         _candidate("catalogue", title="Real Tigers: A Thriller of Spies"),
         isbn_basis="package_metadata",
     )
-    for edition, proves in ((_TITLE, True), ("Dead Lions", False)):
-        both = _also_proven(report, _candidate("second", "ol-1", edition_title=edition))
-        source = next(
-            value for value in both.providers if value.provider == "catalogue"
-        )
-        assert main_title_isbn_proof(both, source, source.candidates[0]) is proves
+    both = _also_proven(
+        report, _candidate("second", "ol-1", title=work, edition_title=edition)
+    )
+    source = next(value for value in both.providers if value.provider == "catalogue")
+
+    assert main_title_isbn_proof(both, source, source.candidates[0]) is proves
+
+
+def test_a_set_the_books_own_title_names_is_no_dispute() -> None:
+    """The book's label names its series, which the other source leaves out."""
+    report = _ebook(
+        _candidate("catalogue", title="Real Tigers: A Novel"),
+        title="Real Tigers (Slough House Trilogy)",
+        isbn_basis="package_metadata",
+    )
+    both = _also_proven(report, _candidate("second", "ol-1", series=None))
+    source = next(value for value in both.providers if value.provider == "catalogue")
+
+    assert main_title_isbn_proof(both, source, source.candidates[0])
+
+
+def test_a_record_proven_only_by_its_main_title_never_displaces_another() -> None:
+    """Hardcover's text comes first, but not from a record only this proves."""
+    loose = _candidate(
+        "catalogue",
+        title="Real Tigers: A Thriller of Spies",
+        description="A short note on the same book, with little to say of its story.",
+    )
+    alone = _ebook(loose, isbn_basis="package_metadata")
+    plain = _candidate("second", "ol-1")
+    both = _also_proven(alone, plain)
+
+    assert _filled(_preview(alone)) == _ALL_FILLED
+    fields = _preview(both)
+    assert _filled(fields) == _ALL_FILLED
+    assert fields["description_fill"][2] == _DESCRIPTION
+    assert _proven_descriptions(both) == (_DESCRIPTION,)
+    assert len(_proven_descriptions(alone)) == 1
 
 
 def test_a_series_in_the_records_title_leaves_only_the_series_asking() -> None:

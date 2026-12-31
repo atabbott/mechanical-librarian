@@ -229,6 +229,17 @@ def _automatic_work_evidence(
         _target_empty(report, TargetDestination.DESCRIPTION)
         or _ebook_description_missing(report)
     ):
+        # A record proven only by its main title and authors fills what no other
+        # record does, and never takes the place of one that would (#3075).
+        first = _fill_evidence(
+            report, result, retained_claims, level, "description", main_title=False
+        )
+        if (
+            report.audio is not None
+            or _automatic_description_candidate(result, first, retained_claims)[0]
+            is not None
+        ):
+            return first
         return _fill_evidence(report, result, retained_claims, level, "description")
 
     def represents(provider: ProviderObservation, candidate: ProviderCandidate) -> bool:
@@ -273,6 +284,8 @@ def _automatic_genre_evidence(
     result: ProposalResult,
     retained_claims: dict[str, _RetainedClaim],
     level: LevelEvidence | None = None,
+    *,
+    main_title: bool = True,
 ) -> _AutomaticWorkEvidence:
     """Remove only genre evidence that explicitly contradicts the target work.
 
@@ -288,9 +301,16 @@ def _automatic_genre_evidence(
     # A record the book's own ISBN or ASIN lookup returned and that proves
     # the book contradicts no empty field, so its list still competes (#1311).
     kept = _uncontradicted_genre_evidence(
-        report, result, retained_claims, level, identifier_lookups=True
+        report,
+        result,
+        retained_claims,
+        level,
+        identifier_lookups=True,
+        main_title=main_title,
     )
-    filled = _fill_evidence(report, result, retained_claims, level, "genres")
+    filled = _fill_evidence(
+        report, result, retained_claims, level, "genres", main_title=main_title
+    )
     competing = tuple(
         alternative
         for alternative in kept.alternatives
@@ -317,6 +337,7 @@ def _uncontradicted_genre_evidence(
     level: LevelEvidence | None,
     *,
     identifier_lookups: bool = False,
+    main_title: bool = True,
 ) -> _AutomaticWorkEvidence:
     """Main's genre evidence: every list some record does not contradict.
 
@@ -336,7 +357,11 @@ def _uncontradicted_genre_evidence(
             or context is None
             or (
                 _competes_for_empty_genres(
-                    report, retained.provider, retained.candidate, level
+                    report,
+                    retained.provider,
+                    retained.candidate,
+                    level,
+                    main_title=main_title,
                 )
                 if identifier_lookups
                 else (
@@ -365,6 +390,8 @@ def _competes_for_empty_genres(
     provider: ProviderObservation,
     candidate: ProviderCandidate,
     level: LevelEvidence | None,
+    *,
+    main_title: bool,
 ) -> bool:
     """Whether a record's genre list competes for an empty field (#1311).
 
@@ -378,7 +405,7 @@ def _competes_for_empty_genres(
     ):
         return True
     return own_identifier_lookup(report, provider, candidate) and record_proves_book(
-        report, provider, candidate, level
+        report, provider, candidate, level, main_title=main_title
     )
 
 
@@ -429,6 +456,8 @@ def _fill_evidence(
     retained_claims: dict[str, _RetainedClaim],
     level: LevelEvidence | None,
     field: Literal["description", "genres"],
+    *,
+    main_title: bool = True,
 ) -> _AutomaticWorkEvidence:
     """An empty description or genres field's automatic evidence (#1311).
 
@@ -464,7 +493,9 @@ def _fill_evidence(
             refusals.append("candidate_language_differs")
             continue
         records = _cited_records(kept, retained_claims)
-        reason = proven_record_refusal(report, records, field, level=level)
+        reason = proven_record_refusal(
+            report, records, field, level=level, main_title=main_title
+        )
         if reason is not None:
             refusals.append(reason)
             continue
@@ -472,7 +503,7 @@ def _fill_evidence(
         references[alternative.alternative_id] = _proof_references(
             kept,
             retained_claims,
-            proof_records(report, records, level=level),
+            proof_records(report, records, level=level, main_title=main_title),
         )
     sources = tuple(
         candidate
@@ -480,7 +511,9 @@ def _fill_evidence(
         for candidate in (
             provider.candidates if level is None else level.candidates(provider)
         )
-        if record_proves_book(report, provider, candidate, level)
+        if record_proves_book(
+            report, provider, candidate, level, main_title=main_title
+        )
         and not (
             known and source_language_differs(candidate, known, taxonomy=taxonomy)
         )
@@ -681,10 +714,34 @@ def select_automatic_taxonomy_candidate(
     option: str,
     level: LevelEvidence | None = None,
 ) -> tuple[ProposalAlternative | None, _AutomaticWorkEvidence]:
-    """Select qualified taxonomy evidence without changing a preserved target."""
+    """Select qualified taxonomy evidence without changing a preserved target.
+
+    An ebook's genre list that fills without a record proven only by its main
+    title and authors keeps filling beside one (#3075).
+    """
+    if field == "genres" and report.audio is None:
+        candidate, evidence = _taxonomy_candidate(
+            report, result, field, option, level, main_title=False
+        )
+        if candidate is not None:
+            return candidate, evidence
+    return _taxonomy_candidate(report, result, field, option, level)
+
+
+def _taxonomy_candidate(
+    report: MetadataReport,
+    result: ProposalResult,
+    field: str,
+    option: str,
+    level: LevelEvidence | None,
+    *,
+    main_title: bool = True,
+) -> tuple[ProposalAlternative | None, _AutomaticWorkEvidence]:
     retained = _retained_claims(report, level)
     evidence = (
-        _automatic_genre_evidence(report, result, retained, level)
+        _automatic_genre_evidence(
+            report, result, retained, level, main_title=main_title
+        )
         if field == "genres"
         else _automatic_work_evidence(report, result, retained, level)
     )
@@ -1244,8 +1301,16 @@ def _agreed_series_fill(
         key=lambda value: (-len(value.correlations), value.alternative_id),
     )
     # Two records proven to be this book that give different series ask,
-    # however many sources agree on one of them (#3014).
-    if _proven_series_disagrees(report, result, offer, retained_claims, level):
+    # however many sources agree on one of them (#3014). One proven only by its
+    # main title and authors disputes only what fills through such a proof.
+    if _proven_series_disagrees(
+        report,
+        result,
+        offer,
+        retained_claims,
+        level,
+        main_title=agreed_series(report, level, main_title=False) is None,
+    ):
         return _abstain(
             field,
             option,
@@ -1923,11 +1988,23 @@ def _automatic_series_abstention(
     ):
         return "series_membership_incomplete"
     if target.state in EMPTY_TARGET_STATES:
-        reason, _ = _series_fill(report, candidate, retained_claims, level)
-        if reason is None and _proven_series_disagrees(
-            report, result, candidate, retained_claims, level
-        ):
-            return "series_conflicting_membership"
+        # A record proven only by its main title and authors adds a series and
+        # disputes none that fills without it (#3075).
+        for main_title in (False, True):
+            reason, _ = _series_fill(
+                report, candidate, retained_claims, level, main_title=main_title
+            )
+            if reason is None and _proven_series_disagrees(
+                report,
+                result,
+                candidate,
+                retained_claims,
+                level,
+                main_title=main_title,
+            ):
+                reason = "series_conflicting_membership"
+            if reason is None:
+                return None
         return reason
     if any(
         not provider_candidate_represents_target_series_work(report, provider, source)
@@ -1944,6 +2021,8 @@ def _series_fill(
     candidate: ProposalAlternative,
     retained_claims: dict[str, _RetainedClaim],
     level: LevelEvidence | None,
+    *,
+    main_title: bool = True,
 ) -> tuple[str | None, tuple[str, ...]]:
     """An empty series value's refusal and the references its fill cites (#1311).
 
@@ -1953,14 +2032,25 @@ def _series_fill(
     every = len(offered) != 1
     records = _cited_records(candidate.evidence_references, retained_claims)
     reason = proven_record_refusal(
-        report, records, "series", level=level, offered=offered, every=every
+        report,
+        records,
+        "series",
+        level=level,
+        offered=offered,
+        every=every,
+        main_title=main_title,
     )
     if reason is None and not every and title_gives_another_number(report, offered[0]):
         reason = "series_conflicting_membership"
     if reason is not None:
         return reason, ()
     cited = proof_records(
-        report, records, level=level, every=every, field="series"
+        report,
+        records,
+        level=level,
+        every=every,
+        field="series",
+        main_title=main_title,
     )
     return None, _proof_references(
         candidate.evidence_references, retained_claims, cited
@@ -1973,6 +2063,8 @@ def _proven_series_disagrees(
     candidate: ProposalAlternative,
     retained_claims: dict[str, _RetainedClaim],
     level: LevelEvidence | None,
+    *,
+    main_title: bool,
 ) -> bool:
     """Whether a record that is this book gives a series the candidate lacks.
 
@@ -1992,6 +2084,7 @@ def _proven_series_disagrees(
             "series",
             level=level,
             offered=(series,),
+            main_title=main_title,
         )
         is None
         for other in result.alternatives

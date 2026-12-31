@@ -41,7 +41,10 @@ from mechanical_librarian.domain.audio_inspection import AudioInspectionField
 from mechanical_librarian.domain.audiobook_corroboration import (
     provider_claim_edition_asins,
 )
-from mechanical_librarian.domain.dropped_volume import stated_number
+from mechanical_librarian.domain.dropped_volume import (
+    stated_number,
+    volume_numbers_and_name,
+)
 from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
 from mechanical_librarian.domain.field_outcomes import language_equivalence_class
 from mechanical_librarian.domain.main_title import (
@@ -246,6 +249,7 @@ def record_proves_book(
     *,
     strict: bool = False,
     field: ProvenRecordField | None = None,
+    main_title: bool = True,
 ) -> bool:
     """Whether one record is proven to be this book.
 
@@ -256,7 +260,8 @@ def record_proves_book(
     proves it when only labels part the titles and only their writing parts
     the authors' names (`decorated_isbn_proof`, #2900, #2998), or when both
     have one main title (`main_title_isbn_proof`, #3075), which reads a series
-    more strictly where that is the `field` to fill. While an owner's link
+    more strictly where that is the `field` to fill and which ``main_title``
+    leaves out, for a field another proof already fills. While an owner's link
     stands that gave no work to compare with, only the linked record itself is
     known to be the book, whatever the file's own identifiers name (#2893).
     """
@@ -274,8 +279,11 @@ def record_proves_book(
             not strict
             and (
                 decorated_isbn_proof(report, provider, candidate)
-                or main_title_isbn_proof(
-                    report, provider, candidate, for_series=field == "series"
+                or (
+                    main_title
+                    and main_title_isbn_proof(
+                        report, provider, candidate, for_series=field == "series"
+                    )
                 )
             )
         )
@@ -476,24 +484,40 @@ def _own_isbn_main_title(
 
 def _names_another_book(report: MetadataReport, other: ProviderCandidate) -> bool:
     """Whether another source's record of the same ISBN is of another book: it
-    names somebody else, or its title is not an edition of this one's.
+    names somebody else, or its edition's title is not this one's.
 
-    It need not prove the book, so a stated series in front of the title
-    ("Slough House: Real Tigers") says nothing against it."""
+    It need not prove the book. A stated series in front of the title ("Slough
+    House: Real Tigers") says nothing against it, nor does a work titled in its
+    first language beside an edition of this title, nor a series in brackets
+    that only the book's own title gives. A title that holds this one with
+    other words ("Real Tigers Omnibus") still does."""
     context = report_work_identity_context(report)
     if context is None:
         return True
-    titles = _record_texts(other, frozenset({ClaimKind.TITLE}))
-    if titles and not _main_title_agrees(
-        report, other, printed=False, for_series=False
+    titles = frozenset(_record_texts(other, frozenset({ClaimKind.TITLE})))
+    own = {
+        claim.value
+        for claim in other.claims
+        if claim.kind is ClaimKind.TITLE
+        and claim.scope is ClaimScope.EDITION
+        and claim.value in titles
+    } or titles
+    series = frozenset(map(name_key, _stated_series(report)))
+    main = f" {' '.join(read_title(context[0]).main)} "
+    agree = {
+        title: _main_title_agrees(
+            report, other, printed=False, for_series=False, only=title
+        )
+        or titled_series_first(title, context[0], series)
+        or titled_series_first(context[0], title, series)
+        for title in titles
+    }
+    if any(
+        title in own or main in f" {' '.join(_words(title_key(title)))} "
+        for title, same in agree.items()
+        if not same
     ):
-        series = frozenset(map(name_key, _stated_series(report)))
-        if not all(
-            titled_series_first(title, context[0], series)
-            or titled_series_first(context[0], title, series)
-            for title in titles
-        ):
-            return True
+        return True
     named = any(
         claim.kind is ClaimKind.CREATOR
         and claim.value is not None
@@ -532,12 +556,18 @@ def _main_title_agrees(
     *,
     printed: bool,
     for_series: bool,
+    only: str | None = None,
 ) -> bool:
     """Whether a record is an edition of a book with this one's main title,
     by every title it states: a source may give its work and its edition one
-    each."""
+    each. With `only`, by that title of a record that is not to prove the book,
+    and without the series names in brackets the book's own title gives."""
     context = report_work_identity_context(report)
-    titles = frozenset(_record_texts(candidate, frozenset({ClaimKind.TITLE})))
+    titles = (
+        frozenset(_record_texts(candidate, frozenset({ClaimKind.TITLE})))
+        if only is None
+        else {only}
+    )
     if (
         context is None
         or not titles
@@ -546,6 +576,15 @@ def _main_title_agrees(
     ):
         return False
     book = read_title(context[0], book_titles(report)[1:])
+    if only is not None:
+        book = replace(
+            book,
+            labels=tuple(
+                label
+                for label in book.labels
+                if not label.bracket or volume_numbers_and_name(label.text)[0]
+            ),
+        )
     subtitles = _record_texts(candidate, frozenset({ClaimKind.SUBTITLE}))
     records = [read_title(title, subtitles) for title in titles]
     memberships = (
@@ -1174,6 +1213,7 @@ def proven_record_refusal(
     level: LevelEvidence | None = None,
     offered: tuple[TargetSeries, ...] = (),
     every: bool = False,
+    main_title: bool = True,
 ) -> str | None:
     """Why the value these records state may not fill an empty field, or None.
 
@@ -1227,7 +1267,9 @@ def proven_record_refusal(
             return "series_position_in_collection"
         if len(offered) == 1 and _author_grouping(report, held, offered[0].name):
             return "series_author_grouping"
-    proven = proof_records(report, held, level=level, every=every, field=field)
+    proven = proof_records(
+        report, held, level=level, every=every, field=field, main_title=main_title
+    )
     if not proven or (every and proven != held):
         return "target_work_applicability_unproved"
     return None
@@ -1240,6 +1282,7 @@ def proof_records(
     level: LevelEvidence | None = None,
     every: bool = False,
     field: ProvenRecordField | None = None,
+    main_title: bool = True,
 ) -> tuple[Record, ...]:
     """The records a fill cites: each proven to be this book (#1311).
 
@@ -1256,6 +1299,7 @@ def proof_records(
             None if every else level,
             strict=every,
             field=field,
+            main_title=main_title,
         )
     )
 

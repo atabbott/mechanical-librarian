@@ -220,10 +220,14 @@ initial proves the book only beside another record of the same ISBN that proves
 it with the authors named. Every other record the lookup returned must have the
 same main title, state only this ISBN, name nobody else and not be another
 resolved work. No other source's record of the ISBN may name somebody else, or
-a title these rules refuse, except one that only puts a stated series in front
-("Tide Cycle: The Salt Road"). An edition's own fields (ISBN, publisher, date,
-language) never read this proof, and item 5's list of several series keeps the
-strict proof.
+give its edition a title these rules refuse, or any title that holds the main
+title among other words. A title that only puts a stated series in front, a
+work titled in its first language, and a series only the book's own title gives
+in brackets are no dispute. This proof fills only what no other proof fills: a
+record it alone proves replaces no value, list or text another record would
+fill, and its description is offered to the adviser only when there is no
+other. An edition's own fields (ISBN, publisher, date, language) never read
+this proof, and item 5's list of several series keeps the strict proof.
 
 This is not a would-admit relaxation of the scalar engine's abstention gate
 (ADR-0092). ADR-0092's closed relaxations lower one support threshold of a
