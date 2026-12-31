@@ -13,14 +13,28 @@ const useAttentionRead = (
   queryClient: QueryClient,
   q: string | undefined,
   attentionCursor: string | undefined,
-  enabled: boolean,
+  /**
+   * The completed work the queue's start is read for, or null while none is.
+   * That read keeps nothing from an earlier one: a work decided since would
+   * be offered again until the new read answers.
+   */
+  startFor?: string | null,
 ) => {
+  const enabled = startFor !== null
+  const queryKey = useMemo(
+    () =>
+      startFor === undefined
+        ? ['attention', 'workspace', q ?? null, attentionCursor ?? null]
+        : ['attention', 'start', q ?? null, startFor],
+    [q, attentionCursor, startFor],
+  )
   // Keep the queue this rail last showed while a newer search reads; a failed
   // read shows nothing, so it leaves nothing to revive.
   const showingAttention = useRef(false)
   const attentionQuery = useInfiniteQuery({
-    queryKey: ['attention', 'workspace', q ?? null, attentionCursor ?? null],
+    queryKey,
     enabled,
+    ...(startFor === undefined ? {} : { gcTime: 0 }),
     initialPageParam: attentionCursor,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -36,7 +50,8 @@ const useAttentionRead = (
     getNextPageParam: (page) => page.nextCursor ?? undefined,
     staleTime: 15_000,
     retry: false,
-    placeholderData: (previous) => (showingAttention.current ? previous : undefined),
+    placeholderData: (previous) =>
+      startFor === undefined && showingAttention.current ? previous : undefined,
   })
   useEffect(() => {
     showingAttention.current = attentionQuery.data !== undefined
@@ -44,26 +59,13 @@ const useAttentionRead = (
   const attention = useMemo(
     () => ({
       ...attentionQuery,
-      refetch: () =>
-        runRequiredRead(
-          queryClient,
-          ['attention', 'workspace', q ?? null, attentionCursor ?? null],
-          () => attentionQuery.refetch(),
-        ),
+      refetch: () => runRequiredRead(queryClient, queryKey, () => attentionQuery.refetch()),
       fetchNextPage: () =>
-        runRequiredRead(
-          queryClient,
-          ['attention', 'workspace', q ?? null, attentionCursor ?? null],
-          () => attentionQuery.fetchNextPage(),
-        ),
+        runRequiredRead(queryClient, queryKey, () => attentionQuery.fetchNextPage()),
     }),
-    [attentionQuery, queryClient, q, attentionCursor],
+    [attentionQuery, queryClient, queryKey],
   )
-  useRequiredRead(
-    queryClient,
-    ['attention', 'workspace', q ?? null, attentionCursor ?? null],
-    enabled,
-  )
+  useRequiredRead(queryClient, queryKey, enabled)
   return attention
 }
 
@@ -75,7 +77,7 @@ export const useAttentionQueue = (
   /** Reports whether the attention rail is showing a retained queue. */
   onRailRetaining: ((retaining: boolean) => void) | undefined,
 ) => {
-  const attention = useAttentionRead(http, queryClient, q, attentionCursor, true)
+  const attention = useAttentionRead(http, queryClient, q, attentionCursor)
   useLayoutEffect(
     () => onRailRetaining?.(attention.isPlaceholderData),
     [onRailRetaining, attention.isPlaceholderData],
@@ -139,7 +141,7 @@ export const useUpcomingWork = (
     !attention.hasNextPage &&
     !attention.isError
   const readsStart = complete && ended && others.length === 0 && attentionCursor !== undefined
-  const start = useAttentionRead(http, queryClient, q, undefined, readsStart)
+  const start = useAttentionRead(http, queryClient, q, undefined, readsStart ? selected : null)
   const first = readsStart
     ? start.data?.pages.flatMap((page) => page.items).find((item) => item.id !== selected)
     : undefined

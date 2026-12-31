@@ -12201,13 +12201,20 @@ describe('Library route', () => {
           }
         }),
       }
-      const { router } = renderRoute(
+      const { queryClient, router } = renderRoute(
         `/library?lens=needs_attention&attention=open&preview=case-1&field=title${paged ? '&attentionCursor=own' : ''}`,
         http,
       )
       await screen.findByRole('button', { name: paged ? /, A Book$/u : /, Earlier queue work$/u })
-      // The start is read only once this work is complete.
-      if (paged) expect(http.getAttention).toHaveBeenCalledOnce()
+      if (paged) {
+        // The queue's start as read earlier, with a work decided since.
+        queryClient.setQueryData(['attention', 'workspace', null, null], {
+          pages: [{ items: [asking('case-decided', 'Decided work')] }],
+          pageParams: [undefined],
+        })
+        // The start is read only once this work is complete.
+        expect(http.getAttention).toHaveBeenCalledOnce()
+      }
       await user.click(
         await screen.findByRole('radio', { name: 'Choose current value: Old title' }),
       )
@@ -12215,6 +12222,9 @@ describe('Library route', () => {
       if (offered === null) {
         expect(await screen.findByText('No other work needs you.')).toBeVisible()
         expect(screen.queryByRole('button', { name: 'Review next work' })).toBeNull()
+        expect(vi.mocked(http.getCaseDetail).mock.calls.map(([id]) => id)).not.toContain(
+          'case-decided',
+        )
         return
       }
       if (queue.endsWith('fails once'))
