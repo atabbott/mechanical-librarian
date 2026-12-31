@@ -1959,7 +1959,9 @@ def _series_fill(
         reason = "series_conflicting_membership"
     if reason is not None:
         return reason, ()
-    cited = proof_records(report, records, level=level, every=every)
+    cited = proof_records(
+        report, records, level=level, every=every, field="series"
+    )
     return None, _proof_references(
         candidate.evidence_references, retained_claims, cited
     )

@@ -8665,7 +8665,10 @@ def test_owner_activation_acknowledgement_is_durable() -> None:
 def _assert_retained_decoration_automatic_value(component, option, keep, *, applicable):
     from tests.support.proposal_evidence import retained_decoration_report
 
-    report = retained_decoration_report(component, keep=keep)
+    # The book's own ISBN record proves it by its main title and author (#3075).
+    report = retained_decoration_report(
+        component, keep=keep, author="Ada Example" if applicable else "Ben Other"
+    )
     options = dict(DEFAULT_OPTIONS)
     options[component] = option
     destinations = dict(_preview_automatic_profile().destinations)
@@ -8813,6 +8816,9 @@ def _assert_retained_decoration_automatic_value(component, option, keep, *, appl
         ("series", "primary_narrative", False),
         ("series", "source_order", False),
         ("series", "all_qualified", False),
+        ("series", "primary_narrative", True),
+        ("series", "source_order", True),
+        ("series", "all_qualified", True),
     ),
 )
 def test_retained_decoration_component_reaches_persisted_automatic_value(

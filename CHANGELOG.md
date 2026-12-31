@@ -29,6 +29,11 @@ brackets are GitHub issues.
 - Taste profile says it can also switch covers for you, and a book's
   description choices say Automatic can apply the adviser's text. Both stay off
   until you turn them on, and Hide takes either line away (#3060).
+- **Derived regeneration required.** A source record found by an ebook's own
+  ISBN now fills an empty description, genre list or series when the main title
+  and authors match, whatever subtitle, series or translator is written beside
+  them. Records of a volume, part, collection, study guide or adaptation still
+  ask (#3075).
 - **Derived regeneration required.** When two sources that are both this book
   give different series, Automatic now asks. It could write one of them when
   the title held the other's name, as "Tide Cycle and the Glass Harbour" holds
