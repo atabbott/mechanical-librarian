@@ -246,7 +246,8 @@ Every screen uses these steps the same way, whatever element carries them, and
 a heading that wraps balances its words between its lines. Library, Policy and
 Activity open with their Display title above a 2px ink rule `1.25rem` below
 it. The Library toolbar leaves `.6rem` on phones. The view switch sits by
-Library's title. A heading
+Library's title; at 760px and below one labelled native view picker replaces
+the six segments for every Library view. A heading
 never repeats the one directly above it: where a tab already names the view,
 its heading is kept for screen readers only.
 
@@ -319,7 +320,11 @@ and the icons so a reconnect line arriving moves nothing; below a 19rem shell
 the status takes a row of its own, held open whether or not anything is in
 it—page padding becomes `1rem 1rem 4rem`, a 16px margin on both sides
 that 390px keeps (enlarged text keeps its `.75rem` there), and Library's
-workspace drops its card frame so the work sits on the page. File health
+workspace drops its card frame so the work sits on the page. Works keeps its
+search and a compact labelled filter picker together above the book rows, with
+routine write status and Attention in the compact toolbar. The selected work uses a
+48px cover beside its title, retains field statuses and stacked choices, and
+returns directly to the same filtered list and position. File health
 uses a labelled finding picker above the list at 760px and below. Focused
 refinements at 390px preserve controls and ledger reading order. Nothing
 assumes a viewport wider than 320px.

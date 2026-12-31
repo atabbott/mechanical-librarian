@@ -172,7 +172,7 @@ def test_searches_the_whole_list_and_combines_filters(browser: Browser) -> None:
         expect(_works(page).get_by_role("heading", level=3)).to_have_text(["Volume 47"])
         expect(search).to_be_focused()
         assert "page=" not in page.url
-        page.get_by_role("combobox", name="Library").click()
+        page.get_by_role("combobox", name="Library", exact=True).click()
         page.get_by_role("option", name="Household ebooks").click()
         expect(page.get_by_text("No matching works.", exact=False)).to_be_visible()
         page.get_by_role("button", name="Clear filters").click()
@@ -198,7 +198,7 @@ def test_every_control_answers_the_keyboard(browser: Browser) -> None:
         page.keyboard.press("Tab")
         expect(page.get_by_role("searchbox", name="Search file health")).to_be_focused()
         page.keyboard.press("Tab")
-        expect(page.get_by_role("combobox", name="Library")).to_be_focused()
+        expect(page.get_by_role("combobox", name="Library", exact=True)).to_be_focused()
         for kind in range(2):
             page.keyboard.press("Tab")
             expect(_kinds(page).nth(kind)).to_be_focused()
@@ -360,7 +360,9 @@ def test_a_phone_moves_to_the_works_of_the_kind_chosen(browser: Browser) -> None
         expect(_kinds(page).first).not_to_be_visible()
         expect(_works(page).get_by_role("heading", level=3).first).to_be_in_viewport()
         picker.click()
-        expect(page.get_by_role("option")).to_have_count(16)
+        expect(
+            page.get_by_role("listbox", name="Finding").get_by_role("option")
+        ).to_have_count(16)
         page.get_by_role("option", name="Title unreadable (1)").click()
         heading = page.get_by_role("heading", name="Title unreadable", level=2)
         expect(heading).to_be_focused()

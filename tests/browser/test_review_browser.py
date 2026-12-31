@@ -2430,21 +2430,19 @@ def test_new_lens_is_one_mark_for_every_session_and_moves_at_the_next_visit() ->
                 # A second signed-in browser reads the same mark.
                 with narrow.expect_response("**/api/v1/library/visit"):
                     _login(narrow, origin)
-                expect(
-                    narrow.get_by_role("link", name="New, 2 works", exact=True)
-                ).to_be_visible()
-                assert lens_names(narrow) == ["All", "New2", *rest]
-                at_390 = lens_row(narrow)
-                assert at_390["scrolled"] == 0 and inside(at_390, "count"), at_390
-                # Amendment 1: with New present, Looks wrong is still wholly in
-                # the row's visible width on a phone.
-                assert inside(at_390, "looksWrong"), at_390
+                filters = narrow.get_by_role("combobox", name="Filter works")
+                expect(filters).to_be_visible()
+                expect(filters.locator("option")).to_have_text(
+                    ["All", "New (2)", *rest]
+                )
+                # The phone's picker retains every lens and the new-work count.
+                expect(filters).to_have_value("all")
                 # Opening Library without New has shown nothing.
                 opened = visit()
                 assert opened is not None and opened[:2] == baseline[:2]
 
                 with narrow.expect_response("**/api/v1/library/visit") as shown:
-                    narrow.get_by_role("link", name="New, 2 works", exact=True).click()
+                    filters.select_option("new")
                 assert shown.value.status == 204
                 expect(narrow).to_have_url(f"{origin}/library?lens=new")
                 expect(narrow.locator(status)).to_have_text(
@@ -2495,8 +2493,10 @@ def test_new_lens_is_one_mark_for_every_session_and_moves_at_the_next_visit() ->
                 # The phone, opened again later, agrees without being told.
                 narrow.goto(f"{origin}/library?lens=all")
                 expect(
-                    narrow.get_by_role("link", name="New, 1 work", exact=True)
-                ).to_be_visible()
+                    narrow.get_by_role("combobox", name="Filter works").locator(
+                        'option[value="new"]'
+                    )
+                ).to_have_text("New (1)")
             browser.close()
         assert errors == []
 
@@ -11921,6 +11921,9 @@ def test_keyboard_only_triage_journey(width):
         expect(page).not_to_have_url(re.compile(r"[?&]q="))
         expect(row).to_be_visible()
         page.keyboard.press("Tab")
+        if width <= 760:
+            expect(page.get_by_role("combobox", name="Filter works")).to_be_focused()
+            page.keyboard.press("Tab")
         expect(row).to_be_focused()
         if not opened:
             # A compact window lists the works first: J opens the first one.

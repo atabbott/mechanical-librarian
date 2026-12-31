@@ -1,7 +1,7 @@
 import { useWorkDrafts } from '../sessionDraft'
 import { useLayoutEffect, useRef } from 'react'
 import type { ComponentPropsWithRef, RefObject, SyntheticEvent } from 'react'
-import { Link, createLink } from '@tanstack/react-router'
+import { Link, createLink, useNavigate } from '@tanstack/react-router'
 
 import { BuildMismatchError } from '../api/http'
 import type {
@@ -103,7 +103,26 @@ const providerSummary = (outcomes: readonly ProviderOutcomeView[]) => {
     .join(' · ')
 }
 
-// The lens links, in one row that scrolls sideways.
+const shownLenses = (search: LibrarySearch, newCount: number): readonly LibraryLens[] => [
+  'all',
+  ...(newCount > 0 || search.lens === 'new' ? ['new' as const] : []),
+  'flagged',
+  'needs_attention',
+  'no_attention_needed',
+  'not_matched',
+  'preparation_failed',
+]
+
+const lensSearch = (search: LibrarySearch, lens: LibraryLens): LibrarySearch => ({
+  lens,
+  ...(search.q ? { q: search.q } : {}),
+  ...(search.preview ? { preview: search.preview } : {}),
+  ...(search.work ? { work: search.work } : {}),
+  ...(search.field ? { field: search.field } : {}),
+  ...(search.preparation ? { preparation: search.preparation } : {}),
+})
+
+// The desktop lens links, in one row that scrolls sideways.
 const LibraryLenses = ({
   search,
   newCount,
@@ -180,28 +199,11 @@ const LibraryLenses = ({
   }, [search.lens, newShown])
   return (
     <nav className="lenses" aria-label="Library lenses" ref={lensRow}>
-      {(
-        [
-          'all',
-          ...(newShown ? (['new'] as const) : []),
-          'flagged',
-          'needs_attention',
-          'no_attention_needed',
-          'not_matched',
-          'preparation_failed',
-        ] as const
-      ).map((lens) => (
+      {shownLenses(search, newCount).map((lens) => (
         <LensLink
           key={lens}
           to="/library"
-          search={{
-            lens,
-            ...(search.q ? { q: search.q } : {}),
-            ...(search.preview ? { preview: search.preview } : {}),
-            ...(search.work ? { work: search.work } : {}),
-            ...(search.field ? { field: search.field } : {}),
-            ...(search.preparation ? { preparation: search.preparation } : {}),
-          }}
+          search={lensSearch(search, lens)}
           preload="intent"
           onPointerEnter={() => lensIntent(lens)}
           onFocus={() => lensIntent(lens)}
@@ -310,7 +312,7 @@ const LibraryWorkRow = ({
   lens: LibraryLens
   selectedWorkRow: boolean
   retained: boolean
-  select: (work: LibraryWorkView, field?: string) => Promise<void>
+  select: (work: LibraryWorkView, field: string | undefined, row: HTMLElement) => Promise<void>
   workIntent: (work: LibraryWorkView) => void
 }) => {
   const draftFields = useWorkDrafts(work.reviewCaseId)
@@ -455,7 +457,7 @@ const LibraryWorkRow = ({
             aria-describedby={
               [preparationId, summaryId, flagsId, linkId].filter(Boolean).join(' ') || undefined
             }
-            onClick={() => void select(work, draftFields[0])}
+            onClick={(event) => void select(work, draftFields[0], event.currentTarget)}
             onPointerEnter={() => workIntent(work)}
             onFocus={() => workIntent(work)}
           >
@@ -549,6 +551,42 @@ const WorksNotLoaded = ({
   )
 }
 
+// Own the compact list's round trip independently of row rendering.
+const useCompactListReturn = (
+  search: LibrarySearch,
+  select: (work: LibraryWorkView, field?: string) => Promise<void>,
+) => {
+  const returnPosition = useRef<{ list: string; top: number; row: HTMLElement } | null>(null)
+  const listIdentity = JSON.stringify([search.lens, search.q, search.cursor])
+  const selection = search.preview ?? search.work ?? search.preparation
+  // The compact list stays mounted behind the selected work. Keep its exact
+  // position and originating control for both Back to works and browser Back.
+  // A different filter/page has no claim on that position.
+  useLayoutEffect(() => {
+    const kept = returnPosition.current
+    if (!kept || selection) return
+    returnPosition.current = null
+    if (kept.list !== listIdentity) return
+    let restoreFrame = 0
+    const frame = requestAnimationFrame(() => {
+      restoreFrame = requestAnimationFrame(() => {
+        if (!kept.row.isConnected || !kept.row.getClientRects().length) return
+        kept.row.focus({ preventScroll: true })
+        window.scrollTo({ top: kept.top })
+      })
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+      cancelAnimationFrame(restoreFrame)
+    }
+  }, [listIdentity, selection])
+  return (work: LibraryWorkView, field: string | undefined, row: HTMLElement) => {
+    if (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 1024px)').matches)
+      returnPosition.current = { list: listIdentity, top: window.scrollY, row }
+    return select(work, field)
+  }
+}
+
 /**
  * Library's works column: the preparation summary, the count, the lenses, the
  * search, the works themselves with their empty and failed states, and the
@@ -613,8 +651,10 @@ export const LibraryWorks = ({
   workIntent: (work: LibraryWorkView) => void
   pageIntent: (cursor: string | undefined) => void
 }) => {
+  const navigate = useNavigate({ from: '/library' })
   const searchInput = useRef<HTMLInputElement>(null)
   const worksHeading = useRef<HTMLHeadingElement>(null)
+  const selectFromList = useCompactListReturn(search, select)
   return (
     <section className="library-works" aria-labelledby="library-works-title">
       {presentation ? (
@@ -640,15 +680,36 @@ export const LibraryWorks = ({
         />
       </div>
       <LibraryLenses search={search} newCount={summaryCounts?.new ?? 0} lensIntent={lensIntent} />
-      <ListSearch
-        id="library-query"
-        label="Search title, author, identifier, library, or format"
-        placeholder="Search works…"
-        value={queryText}
-        onChange={runSearch}
-        onSubmit={submitSearch}
-        inputRef={searchInput}
-      />
+      <div className="library-search-filters">
+        <ListSearch
+          id="library-query"
+          label="Search title, author, identifier, library, or format"
+          placeholder="Search works…"
+          value={queryText}
+          onChange={runSearch}
+          onSubmit={submitSearch}
+          inputRef={searchInput}
+        />
+        <label className="library-lens-picker">
+          <span className="sr-only">Filter works</span>
+          <select
+            value={search.lens}
+            onChange={(event) => {
+              const lens = shownLenses(search, summaryCounts?.new ?? 0).find(
+                (value) => value === event.target.value,
+              )
+              if (lens) void navigate({ search: lensSearch(search, lens), resetScroll: false })
+            }}
+          >
+            {shownLenses(search, summaryCounts?.new ?? 0).map((lens) => (
+              <option key={lens} value={lens}>
+                {lensLabels[lens]}
+                {lens === 'new' && summaryCounts?.new ? ` (${String(summaryCounts.new)})` : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
       <div className="library-work-list" aria-busy={retained || undefined}>
         {!data ? (
           <WorksNotLoaded failed={failed} error={error} retry={retry} worksHeading={worksHeading} />
@@ -702,7 +763,7 @@ export const LibraryWorks = ({
                     (search.preview === work.reviewCaseId || openRow?.workId === work.workId))
               }
               retained={retained}
-              select={select}
+              select={selectFromList}
               workIntent={workIntent}
             />
           ))

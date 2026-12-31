@@ -193,7 +193,8 @@ with its write handoff in place, so the notice never moves the works. Finished
 runs show [Library progress](library-progress.md). On phones a completed run
 and a routine Writes are off notice take less space above the works. Open the
 run for details or use Write permissions to review what can be written.
-Failures and interrupted writes keep their explanations.
+Failures and interrupted writes keep their explanations. Below 761px, View
+replaces the buttons.
 
 ### Counts and lenses
 
@@ -206,7 +207,8 @@ totals.
 The lenses are All (default),
 [New](library-progress.md#new-since-your-last-visit) while works are new,
 [Looks wrong](looks-wrong.md), Needs you, Settled, Not
-matched and Could not finish, in one row that scrolls sideways. Lens, search,
+matched and Could not finish. Phones pair filters with search;
+wider screens use scrolling lenses. Both retain each other’s scope. Lens, search,
 page, selected work and field live in the URL. An empty list says so; with
 no library connected it links to Settings.
 
@@ -246,8 +248,11 @@ recorded and shows its evidence
 
 Selecting a work never moves the workspace. Above 760 pixels, Library opens
 the first reviewable work and records nothing. At 760 or narrower the list
-comes first. A search or outcome that moves the selected work off the page
-leaves it open, reading as not loaded only when its own read fails.
+comes first. Compact Back to works and browser Back restore filters, row
+and scroll position. The compact heading and field statuses precede stacked
+choices. A search or outcome that moves the selected
+work off the page leaves it open, reading as not loaded only when its own read
+fails.
 [Find this book](find-this-book.md), in a work's header, links it to the
 record that is its book. With a browser address set, Open in Audiobookshelf is
 under More, or in the header of a work with no case.

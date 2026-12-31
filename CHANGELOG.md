@@ -76,6 +76,9 @@ brackets are GitHub issues.
 - Opening a work from Names, Genres or File health keeps that work open while
   Library reads an earlier search for it again. It used to open Library with no
   work chosen if the earlier answer did not list the work (#2960).
+- On phones, Library uses one view picker and a compact work heading, leaving
+  search, filters and the first books closer to hand. Back to works keeps the
+  same filtered list and position (#3056).
 - **Derived regeneration required.** With Book matching at "Same title and
   any author", a title, subtitle or series that only the wider match offers
   now counts in Library, Attention and the progress totals. The book's page

@@ -519,13 +519,18 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     // A silent [] for a missing rail would make this assertion
                     // pass without measuring anything.
                     if (!rail) return [['.library-works', 'is missing', 0, 0, 0, 0]]
+                    const lensControls = [...rail.querySelectorAll('.lenses, .library-lens-picker')]
+                    if (!lensControls.length) return [['lenses', 'are missing', 0, 0, 0, 0]]
+                    // A selected compact work intentionally hides the whole index.
+                    if (!rail.getClientRects().length) return []
                     const box = rail.getBoundingClientRect()
                     const style = getComputedStyle(rail)
                     const left = box.left + parseFloat(style.paddingLeft)
                     const right = box.right - parseFloat(style.paddingRight)
                     // Lenses scroll sideways inside their own row, so the row,
                     // not each lens, must stay within the panel's border.
-                    const lenses = rail.querySelector('.lenses')?.getBoundingClientRect()
+                    const lensControl = lensControls.find(node => node.getClientRects().length)
+                    const lenses = lensControl?.getBoundingClientRect()
                     const lensOverrun = !lenses || lenses.left < box.left || lenses.right > box.right
                         ? [['lenses', 'overrun the panel', 0, 0, 0, 0]] : []
                     return lensOverrun.concat([...rail.querySelectorAll(
@@ -2249,11 +2254,11 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         expect(page.locator(".field-apply-context")).to_have_count(0)
         assert page.get_by_role("button", name="Previous").count() == 0
         assert page.get_by_role("button", name="Next").count() == 0
-        # One toolbar in both states, the Library title's Works, Covers,
-        # Duplicates, Names, Genres and File health switch (#1337, #1342, #1522,
-        # #1347, #1343) beside the Attention toggle and Keys; Back to works leads
-        # the workspace (#1284). The closed key list's button is not shown.
-        expect(page.locator(".library-header button:visible")).to_have_count(8)
+        # The phone has one view picker beside Library, then Attention and
+        # Keys; Back to works leads the workspace. Desktop segments are hidden.
+        expect(page.locator(".library-header button:visible")).to_have_count(2)
+        expect(page.get_by_role("combobox", name="Library view")).to_have_value("works")
+        expect(page.get_by_role("group", name="Library views")).to_be_hidden()
         expect(
             page.locator(".library-header .library-title").get_by_role(
                 "heading", level=1, name="Library", exact=True
@@ -2687,11 +2692,10 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         page.go_back()
         page.get_by_role("heading", name="Works", exact=True).wait_for()
         for control in page.locator(
-            ".lenses a, .library-pager button, .library-work-row"
+            ".library-lens-picker select, .library-pager button, .library-work-row"
         ).all():
             assert control.bounding_box()["height"] >= 44
-        for lens in page.locator(".lenses a").all():
-            assert lens.bounding_box()["width"] >= 44
+        expect(page.get_by_role("combobox", name="Filter works")).to_be_visible()
         compact_title = (
             page.locator(".library-work-row")
             .filter(has_text=LONG_TITLE)
@@ -4246,12 +4250,16 @@ def test_compact_selection_brings_back_to_works_into_view() -> None:
                 for width in (390, 320):
                     where = f"{text} at {width}px{' reduced' if reduced else ''}"
                     page.set_viewport_size({"width": width, "height": 844})
-                    page.goto("https://react-platform.invalid/library?lens=all")
+                    page.goto(
+                        "https://react-platform.invalid/library?lens=needs_attention"
+                    )
                     # The last work that opens, far below the first screen.
                     rows = page.locator("button.library-work-row")
                     expect(rows.first).to_be_visible()
                     last = rows.nth(rows.count() - 1)
                     last.scroll_into_view_if_needed()
+                    list_url = page.url
+                    list_scroll = page.evaluate("scrollY")
                     last.click()
                     expect(page).to_have_url(re.compile(r"[?&](preview|work)="))
                     page.locator(".compact-workspace-back").wait_for()
@@ -4259,6 +4267,12 @@ def test_compact_selection_brings_back_to_works_into_view() -> None:
                     back = page.evaluate(_BACK_IN_VIEW)
                     assert back["visible"], f"{where}: {back}"
                     assert not page.evaluate(_FOCUS_ON_BODY), where
+                    page.get_by_role("button", name="Back to works").click()
+                    expect(page).to_have_url(list_url)
+                    expect(last).to_be_focused()
+                    page.wait_for_function(
+                        "expected => Math.abs(scrollY - expected) <= 1", arg=list_scroll
+                    )
 
 
 _PULSE = """() => getComputedStyle(
@@ -4610,11 +4624,16 @@ def test_library_toolbar_is_one_and_selection_never_moves_the_workspace() -> Non
             handoff = page.locator(".cm-library-handoff")
             assert handoff.get_by_role("link").count() == 2
             styles = []
-            # This fixture is preparing, so both full labels stay visible at
-            # every width; settled phone labels have separate coverage (#3028).
+            # Preparing keeps its explanation. Phone links use their short
+            # visible labels while retaining the full accessible action names.
             for label in ("Review write permissions", "Review write activity"):
                 link = handoff.get_by_role("link", name=label, exact=True)
-                expect(link).to_have_text(label, use_inner_text=True)
+                shown = (
+                    label.removeprefix("Review ").capitalize()
+                    if width <= 760
+                    else label
+                )
+                expect(link).to_have_text(shown, use_inner_text=True)
                 styles.append(
                     link.evaluate(
                         "node => { const s = getComputedStyle(node); return [s.fontSize, s.fontWeight, s.fontFamily, s.textDecorationLine, node.getBoundingClientRect().height]; }"
@@ -7301,3 +7320,153 @@ def test_focus_rings_on_the_work_screen_are_never_cut_off() -> None:
                 control.focus()
                 assert control.evaluate(_RING_CUT) == [], (width, name)
             page.close()
+
+
+@pytest.mark.parametrize("width", [320, 390])
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_mobile_library_picker_reaches_every_view_and_browser_back(
+    width: int, scheme: str
+) -> None:
+    """The phone replaces all six segments with one labelled native picker."""
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 844})
+            page.emulate_media(
+                color_scheme=cast("Any", scheme), reduced_motion="reduce"
+            )
+            _serve_cohort(page, writes_off_handoff=True)
+            page.goto("https://react-platform.invalid/library?lens=all")
+            picker = page.get_by_role("combobox", name="Library view")
+            expect(picker).to_have_value("works")
+            expect(picker.locator("option")).to_have_text(
+                ["Works", "Covers", "Duplicates", "Names", "Genres", "File health"]
+            )
+            expect(page.get_by_role("group", name="Library views")).to_be_hidden()
+            for view in (
+                "covers",
+                "duplicates",
+                "names",
+                "genres",
+                "file_health",
+                "works",
+            ):
+                picker.focus()
+                expect(picker).to_be_focused()
+                picker.select_option(view)
+                expect(picker).to_have_value(view)
+                expect(page.locator("main [data-route-focus]")).to_be_focused()
+                assert page.evaluate("document.documentElement.scrollWidth") <= width
+                box = picker.bounding_box()
+                assert box and box["height"] >= 44
+            page.go_back()
+            expect(picker).to_have_value("file_health")
+            # Enlarged type keeps the full label and the same reachable routes.
+            set_root_text(page, "200%")
+            picker.select_option("works")
+            expect(picker).to_have_value("works")
+            assert page.evaluate("document.documentElement.scrollWidth") <= width
+            page.set_viewport_size({"width": 1440, "height": 900})
+            expect(picker).to_be_hidden()
+            segments = page.get_by_role("group", name="Library views")
+            expect(segments).to_be_visible()
+            expect(segments.get_by_role("button")).to_have_count(6)
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize("width", [320, 390])
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_mobile_works_keeps_search_status_and_books_in_reach(
+    width: int, scheme: str
+) -> None:
+    """Writes off and waiting retain their recovery links above visible books."""
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 720})
+            page.emulate_media(
+                color_scheme=cast("Any", scheme), reduced_motion="reduce"
+            )
+            page.add_init_script(_LIVE_UPDATE_STREAM)
+            _serve_cohort(page, writes_off_handoff=True)
+            page.goto("https://react-platform.invalid/library?lens=all")
+            first = page.locator("button.library-work-row").first
+            expect(first).to_be_visible()
+            expect(page.get_by_role("searchbox")).to_be_visible()
+            filters = page.get_by_role("combobox", name="Filter works")
+            expect(filters).to_be_visible()
+            search = page.get_by_role("searchbox")
+            search_box = search.bounding_box()
+            filter_box = filters.bounding_box()
+            assert search_box and filter_box
+            assert abs(search_box["y"] - filter_box["y"]) <= 1
+            # Below 16px a phone zooms into a control it gives focus.
+            for control in (search, filters):
+                expect(control).to_have_css("font-size", "16px")
+            expect(
+                page.get_by_role("button", name=re.compile("^Attention"))
+            ).to_be_visible()
+            expect(
+                page.get_by_role("link", name="Review write permissions")
+            ).to_be_visible()
+            expect(
+                page.get_by_role("link", name="Review write activity")
+            ).to_be_visible()
+            page.evaluate("document.fonts.ready")
+            handoff = page.locator(".cm-library-handoff.is-compact.is-off")
+            explanation = handoff.locator("p")
+            expect(explanation).to_contain_text("Preparation continues meanwhile.")
+            expect(explanation).to_be_visible()
+            expect(page.locator(".library-source-cue")).to_be_visible()
+            permission = handoff.get_by_role("link", name="Review write permissions")
+            activity = handoff.get_by_role("link", name="Review write activity")
+            expect(permission).to_have_text("Write permissions", use_inner_text=True)
+            expect(activity).to_have_text("Write activity", use_inner_text=True)
+            permission_box = permission.bounding_box()
+            activity_box = activity.bounding_box()
+            explanation_box = explanation.bounding_box()
+            assert permission_box and activity_box and explanation_box
+            assert abs(permission_box["y"] - activity_box["y"]) <= 1
+            assert min(permission_box["height"], activity_box["height"]) >= 44
+            assert (
+                0
+                <= permission_box["y"]
+                - (explanation_box["y"] + explanation_box["height"])
+                <= 8
+            )
+            heading_box = page.locator("#library-works-title").bounding_box()
+            works_box = page.locator(".library-works").bounding_box()
+            assert heading_box and works_box
+            assert 4 <= heading_box["x"] - works_box["x"] <= 8
+            title = first.locator(".library-work-title").bounding_box()
+            assert title and title["y"] + title["height"] <= 700
+            assert page.evaluate("document.documentElement.scrollWidth") <= width
+            first.click()
+            expect(page.locator(".selected-work-header")).to_be_visible()
+            expect(page.locator(".field-filmstrip")).to_be_visible()
+            expect(page.locator(".direct-choice-grid")).to_be_visible()
+            expect(page.get_by_role("button", name="Back to works")).to_be_visible()
+            page.get_by_role("button", name="Back to works").click()
+            expect(first).to_be_visible()
+            expect(page.get_by_role("searchbox")).to_have_value("")
+            toolbar_top = page.locator(".library-header").evaluate(
+                "node => node.getBoundingClientRect().top + scrollY"
+            )
+            search.fill("Spoken stories")
+            expect(page).to_have_url(re.compile(r"q=Spoken"))
+            filters.select_option("needs_attention")
+            expect(page).to_have_url(re.compile(r"lens=needs_attention"))
+            expect(search).to_have_value("Spoken stories")
+            search.fill("Current")
+            expect(page).to_have_url(re.compile(r"q=Current"))
+            expect(filters).to_have_value("needs_attention")
+            expect(search).to_be_focused()
+            assert (
+                page.locator(".library-header").evaluate(
+                    "node => node.getBoundingClientRect().top + scrollY"
+                )
+                == toolbar_top
+            )
+        finally:
+            browser.close()
