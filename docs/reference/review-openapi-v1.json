@@ -7475,6 +7475,18 @@
             "title": "Destination",
             "type": "string"
           },
+          "expected_decision_id": {
+            "anyOf": [
+              {
+                "pattern": "^human_decision_[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Decision Id"
+          },
           "offered_alternatives_digest": {
             "pattern": "^[0-9a-f]{64}$",
             "title": "Offered Alternatives Digest",

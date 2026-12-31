@@ -44,6 +44,24 @@ brackets are GitHub issues.
 - An automatic change that was dropped before it was sent, because the value or
   Book matching had changed, is made after all when the book returns to the same
   state. A change that was sent, or that you refused, is never repeated (#2944).
+- Finishing the last work in the Attention queue no longer says "No other work
+  needs you." while an earlier one still asks. Review next work opens it (#3044).
+- A pin is no longer offered on a choice of yours that is still waiting to be
+  written when the book is read again. Pressing it kept the library's value and
+  dropped the choice (#3048).
+- A pin pressed in one tab no longer lands on a newer choice made in another. It
+  is refused, and the page says your choice for the field changed (#3017).
+- A card, Keep current value or a number key pressed on a page that missed an
+  update no longer drops your choice without a word. Where a newer review
+  replaced that one, you stay on the field there and it says nothing was
+  recorded (#2949).
+- Write permissions no longer shows "Backup not confirmed" because the service
+  saved something of its own during the check. If the check is interrupted it
+  asks again by itself, and it checks again when a library gets its first
+  prepared change (#2990, #2995).
+- Adding back a library is no longer refused when you removed it before turning
+  Automatic on. Its books are decided in Automatic once it is added, also when
+  you add it at the moment you turn Automatic on (#2953, #3048).
 - Two books prepared at the same time that share cover pictures no longer ask
   the reviewer about those pictures twice. The second waits for the first
   answer and uses it, or asks by itself where the first request failed (#3016).

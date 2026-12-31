@@ -100,15 +100,16 @@ const pinnedValueSentence = (field: ReviewField) => {
 // written once nothing of it waits to be written; the owner's advice choice is
 // written once its own write is verified, which an earlier write by the case
 // says nothing about. Over a standing answer the server refuses only once that
-// answer's hold was released or a Resume was asked of it. A rejection is
-// history the owner can no longer record, so nothing is said.
+// answer's hold was released or a Resume was asked of it. An answer of an
+// earlier review, shown while its write is in flight, is such a change (#3048).
+// A rejection is history the owner can no longer record, so nothing is said.
 const ownerAdviceChoice = (field: ReviewField) =>
   field.destination === 'description' && field.descriptionAdvice?.selection?.origin === 'human'
     ? field.descriptionAdvice
     : null
-const notOffered = (field: ReviewField) => {
+const notOffered = (field: ReviewField, reviewCaseId: string) => {
   const advice = ownerAdviceChoice(field)
-  if (field.humanDecision !== null && advice === null)
+  if (field.humanDecision?.review_case_id === reviewCaseId && advice === null)
     return field.humanDecision.outcome === 'reject'
       ? null
       : 'You chose Resume automatic handling for this field. Choose a value again, then pin it.'
@@ -129,11 +130,12 @@ export const footAlert = (said: string, unpinAtFoot: boolean) =>
 // only where no card or value on screen carries the pin.
 export const pinFoot = (
   field: ReviewField,
-  { pinOnScreen }: { pinOnScreen: boolean },
+  { pinOnScreen, reviewCaseId }: { pinOnScreen: boolean; reviewCaseId: string },
 ): { sentence: string | null; unpin: boolean; quiet: boolean } => {
   const pin = field.pin
   if (pin === null) {
-    const sentence = field.pinControl?.pin === 'change_waiting' ? notOffered(field) : null
+    const sentence =
+      field.pinControl?.pin === 'change_waiting' ? notOffered(field, reviewCaseId) : null
     // Why no pin can be pressed is an explanation, not a state of the field.
     return { sentence, unpin: false, quiet: sentence !== null }
   }

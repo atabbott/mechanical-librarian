@@ -466,7 +466,9 @@ class PolicyImpactRepository(PolicyPreviewRepository, Protocol):
     def enter_shadow_preview(
         self, updated_at: int, libraries: tuple[str, ...]
     ) -> str: ...
-    def activate_qualified_automatic(self, updated_at: int) -> str: ...
+    def activate_qualified_automatic(
+        self, updated_at: int, libraries: tuple[str, ...] | None
+    ) -> str: ...
 
     def list_shadow_sample(self, limit: int) -> tuple[tuple[str, int, bool], ...]: ...
 
@@ -1259,10 +1261,13 @@ class PolicyNotebook:
         repository: PolicyImpactRepository,
         libraries: tuple[str, ...],
         overrides: dict[str, dict[str, object]],
+        *,
+        settings_stored: bool = False,
     ) -> None:
         self._repository = repository
         self._libraries = require_named_libraries(libraries)
         self._overrides = overrides
+        self._settings_stored = settings_stored
 
     def active(self) -> MetadataPolicyProfile:
         try:
@@ -1362,7 +1367,15 @@ class PolicyNotebook:
         if type(updated_at) is not int or updated_at < 0:
             raise MetadataPolicyApplicationError("automatic posture is invalid")
         try:
-            if self._repository.activate_qualified_automatic(updated_at) != "automatic":
+            # A save can add a library while this runs, so stored settings name
+            # the libraries themselves (#3048). Those of a file stand until the
+            # next start, and a store beside it can hold an older list.
+            if (
+                self._repository.activate_qualified_automatic(
+                    updated_at, None if self._settings_stored else self._libraries
+                )
+                != "automatic"
+            ):
                 raise ValueError
             return self.shadow_state()
         except MetadataPolicyApplicationError:

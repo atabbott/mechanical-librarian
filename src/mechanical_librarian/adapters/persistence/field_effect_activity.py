@@ -6463,7 +6463,12 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     def field_effect_permission_readiness_snapshot(
         self, call: Callable[[bool | None], dict[str, object]]
     ) -> dict[str, object]:
-        """Bind one fresh consistency check to the permission read's revision."""
+        """Bind one fresh consistency check to the permission read's revision.
+
+        A save that lands between the two leaves the check standing by the
+        rule a write claims by: only this process's own commits followed it
+        (ADR-0039, #2654). After any other, readiness is unknown (#2990).
+        """
         with self._readiness_window, self._activity_page_cache_lock:
             self._backup_ready_cache = None
             ready = self.field_effect_backup_ready(fresh=True)
@@ -6471,9 +6476,15 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
             def project() -> dict[str, object]:
                 current = self._activity_projection_revision()
-                return call(
-                    ready if checked is not None and checked[0] == current else None
+                stands = checked is not None and (
+                    checked[0] == current
+                    or (
+                        ready
+                        and self._binding is not None
+                        and self._binding.full_check_holds()
+                    )
                 )
+                return call(ready if stands else None)
 
             # Readiness reads no Activity facts, so no catch-up widens the
             # window between the fresh check and this snapshot (#1225), and

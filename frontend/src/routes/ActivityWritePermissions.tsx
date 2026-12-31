@@ -10,7 +10,12 @@ import type { ActivityLibraryView, CapabilityState } from '../api/http'
 import { Button } from '../components/Button'
 import { WritePlanField, WRITE_PLAN_OPEN_ALL } from '../components/WritePlanGroups'
 import { destinationLabel } from '../labels'
-import { destinationReason, libraryWritesHeld, writesEnabled } from '../writeConsent'
+import {
+  destinationReason,
+  libraryWritesHeld,
+  preparedChanges,
+  writesEnabled,
+} from '../writeConsent'
 
 import { ActivityPermissionCheck } from './ActivityPermissionCheck'
 import type { PermissionCheck } from './ActivityPermissionCheck'
@@ -142,12 +147,7 @@ export const ActivityWritePermissions = ({
               />
               <strong>{displayName}</strong>
               <small>
-                {/* What permission would write, as each field below says: not a
-                    change an earlier version decided (#1261). */}
-                {(
-                  (library.prepared?.total ?? 0) - (library.prepared?.stale_manifest ?? 0)
-                ).toLocaleString('en-US')}{' '}
-                prepared ·{' '}
+                {preparedChanges(library).toLocaleString('en-US')} prepared ·{' '}
                 {permission?.backup_ready !== true
                   ? 'Backup not confirmed'
                   : libraryWritesHeld(destinations)

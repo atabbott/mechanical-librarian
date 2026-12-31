@@ -471,9 +471,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 )
             ),
             requeue_current_case_projections=(
-                lambda updated_at: (
+                lambda updated_at, libraries: (
                     self._review_preparation._requeue_current_case_projections(
-                        updated_at
+                        updated_at, libraries
                     )
                 )
             ),
@@ -2671,8 +2671,10 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def enter_shadow_preview(self, updated_at: int, libraries: tuple[str, ...]) -> str:
         return self._metadata_policy.enter_shadow_preview(updated_at, libraries)
 
-    def activate_qualified_automatic(self, updated_at: int) -> str:
-        return self._metadata_policy.activate_qualified_automatic(updated_at)
+    def activate_qualified_automatic(
+        self, updated_at: int, libraries: tuple[str, ...] | None = None
+    ) -> str:
+        return self._metadata_policy.activate_qualified_automatic(updated_at, libraries)
 
     def _schedule_current_shadow_work(self, case: ReviewCase, updated_at: int) -> None:
         self._review_preparation._schedule_current_shadow_work(case, updated_at)
@@ -3576,12 +3578,14 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         cover_consideration_id: str | None = None,
         cover_confirmation: dict[str, object] | None = None,
         applied: AppliedGenreAnswer | None = None,
+        pinned_over: tuple[str | None] | None = None,
     ) -> str:
         return self._decisions.record_human_decision(
             decision,
             cover_consideration_id=cover_consideration_id,
             cover_confirmation=cover_confirmation,
             applied=applied,
+            pinned_over=pinned_over,
         )
 
     def automatic_safety_state(self) -> AutomaticSafetyState:

@@ -1006,6 +1006,7 @@ class HumanDecisionStore(CurrentReviewCaseStore, Protocol):
         cover_consideration_id: str | None = None,
         cover_confirmation: dict[str, object] | None = None,
         applied: AppliedGenreAnswer | None = None,
+        pinned_over: tuple[str | None] | None = None,
     ) -> str: ...
 
 
@@ -2646,7 +2647,10 @@ class InspectCurrentReviewCase:
                 context.case,
                 destination,
                 pin_state,
-                change_waiting=destination in snapshot.change_waiting_destinations,
+                # So does an earlier case's answer shown while its write is in
+                # flight (#2264): the store refuses a pin over it.
+                change_waiting=destination in snapshot.change_waiting_destinations
+                or (decision is None and shown is not None),
             ),
         )
 
@@ -3352,8 +3356,12 @@ class RecordHumanDecision:
         cover_confirmation: dict[str, object] | None = None,
         offered_alternatives_digest: str | None = None,
         applied: AppliedGenreAnswer | None = None,
+        pinned_over: tuple[str | None] | None = None,
     ) -> dict[str, object]:
         """Record one owner decision through every guard of the case page.
+
+        ``pinned_over`` holds the owner's decision the page showed for a field
+        it pins, or None for none (#3017); a retry of a recorded pin replays.
 
         With ``applied`` (#1347), ``selected_value`` must be None: the value
         is the work's current genres with the answer applied, formed here from
@@ -3555,6 +3563,7 @@ class RecordHumanDecision:
                         cover_consideration_id=consideration_id,
                         cover_confirmation=cover_confirmation,
                         applied=applied,
+                        pinned_over=pinned_over,
                     )
                 )
             except HumanDecisionError:

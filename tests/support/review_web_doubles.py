@@ -341,7 +341,9 @@ class FakeReviewRepository:
         )
         return self.automatic_safety
 
-    def activate_qualified_automatic(self, _updated_at: int) -> str:
+    def activate_qualified_automatic(
+        self, _updated_at: int, _libraries: tuple[str, ...] | None
+    ) -> str:
         # Deliberately refused: the double seals no qualification, so it can
         # never confirm Automatic. Qualified confirmation is proved against
         # the real persisted store.
@@ -770,8 +772,9 @@ class FakeReviewRepository:
         cover_consideration_id: str | None = None,
         cover_confirmation: dict[str, object] | None = None,
         applied: object | None = None,
+        pinned_over: object | None = None,
     ) -> str:
-        del cover_consideration_id
+        del cover_consideration_id, pinned_over
         # A press's applied answer is the real store's to bind (#1347).
         assert applied is None
         existing = self.decisions.get(decision.destination)

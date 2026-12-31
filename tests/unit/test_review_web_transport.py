@@ -3367,7 +3367,7 @@ def test_confirm_automatic_read_back_failure_is_uncertain_not_refused(
     login = web.login()
     headers = {**web.origin, "x-csrf-token": login["csrf_token"]}
     monkeypatch.setattr(
-        web.repository, "activate_qualified_automatic", lambda _at: activated
+        web.repository, "activate_qualified_automatic", lambda *_: activated
     )
     monkeypatch.setattr(web.repository, "shadow_posture", _locked_read)
 
@@ -6090,7 +6090,13 @@ def _decision_poster(web: Any, login: dict[str, Any], case_id: str, prefix: str)
     """Post owner decisions on the case's fields as the page shows them now."""
     keys = iter(f"{prefix}-{index:04d}" for index in range(10))
 
-    def decide(destination: str, outcome: str, selected_value: object = None):
+    def decide(
+        destination: str,
+        outcome: str,
+        selected_value: object = None,
+        shown: tuple[str | None] | None = None,
+    ):
+        """``shown`` stands in for the owner's answer a page read earlier."""
         field = next(
             field
             for field in web.client.get(f"/api/v1/review-cases/{case_id}").json()[
@@ -6098,6 +6104,7 @@ def _decision_poster(web: Any, login: dict[str, Any], case_id: str, prefix: str)
             ]
             if field["destination"] == destination
         )
+        answer = field["human_decision"]
         return web.client.post(
             f"/api/v1/review-cases/{case_id}/decisions",
             headers={
@@ -6112,6 +6119,9 @@ def _decision_poster(web: Any, login: dict[str, Any], case_id: str, prefix: str)
                 "selected_value": selected_value,
                 "target_fingerprint": field["target_fingerprint"],
                 "offered_alternatives_digest": field["offer_digest"],
+                "expected_decision_id": shown[0]
+                if shown is not None
+                else answer and answer["decision_id"],
             },
         )
 
@@ -6163,6 +6173,70 @@ def test_pin_and_unpin_through_the_decision_route(tmp_path: Path) -> None:
         assert store.repository._connection.execute(
             "SELECT outcome FROM human_decisions ORDER BY ordinal"
         ).fetchall() == [("pin",), ("unpin",)]
+    finally:
+        next(context, None)
+        store.close()
+
+
+@pytest.mark.parametrize("chosen_first", (True, False), ids=["followed", "alone"])
+@pytest.mark.parametrize("pinned_too", (False, True), ids=["chosen", "pinned"])
+def test_a_pin_never_pins_a_choice_made_in_another_tab(
+    tmp_path: Path, chosen_first: bool, pinned_too: bool
+) -> None:
+    """One tab's pin arrives after the other tab chose another value. The pin
+    names the answer its page showed, so it is refused and the newer choice
+    keeps the pin it has, or none (#3017)."""
+    from tests.support.genre_reports import genre_report
+    from tests.support.owner_values import OwnerStore
+
+    store = OwnerStore(tmp_path, genre_report())
+    context = review_web_context(lambda *_: cast(Any, store.repository))
+    web = next(context)
+    try:
+        case_id = store.case.review_case_id
+        decide = _decision_poster(web, web.login(), case_id, "two-tabs-request")
+
+        def enter(title: str) -> str:
+            entered = decide("title", "owner_entered", {"kind": "text", "value": title})
+            assert entered.status_code == 200, entered.text
+            return cast(str, entered.json()["decision_id"])
+
+        shown = (enter("The Silent Orchard") if chosen_first else None,)
+        newer = enter("The Glass Harbour")
+        if pinned_too:
+            assert decide("title", "pin").status_code == 200
+        before = store.repository._connection.execute(
+            "SELECT decision_id,outcome FROM human_decisions ORDER BY ordinal"
+        ).fetchall()
+
+        refused = decide("title", "pin", shown=shown)
+
+        assert (refused.status_code, refused.json()["error"]["code"]) == (
+            409,
+            "answer_changed",
+        )
+        field = next(
+            field
+            for field in web.client.get(f"/api/v1/review-cases/{case_id}").json()[
+                "fields"
+            ]
+            if field["destination"] == "title"
+        )
+        assert field["human_decision"]["decision_id"] == newer
+        assert (field["pin"] is not None) is pinned_too
+        assert (
+            store.repository._connection.execute(
+                "SELECT decision_id,outcome FROM human_decisions ORDER BY ordinal"
+            ).fetchall()
+            == before
+        )
+        if not pinned_too:
+            # The newer choice withdrawn, a pin of it is refused too, and one
+            # over no choice stands.
+            assert decide("title", "withdraw").status_code == 200
+            gone = decide("title", "pin", shown=(newer,))
+            assert gone.json()["error"]["code"] == "answer_changed"
+            assert decide("title", "pin").status_code == 200
     finally:
         next(context, None)
         store.close()
