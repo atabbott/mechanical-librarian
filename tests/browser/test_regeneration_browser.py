@@ -280,7 +280,30 @@ def test_an_answer_asked_again_says_why_under_the_question_and_in_attention(
             )
             expect(reason).to_have_count(1)
             expect(reason).to_have_text(_ASKED_AGAIN)
+            disclosure = page.locator("details.asked-again-explanation")
+            summary = disclosure.locator("summary")
+            expect(summary).to_have_text("Why again?")
+            expect(disclosure).not_to_have_attribute("open")
+            summary.focus()
+            summary.press("Enter")
+            expect(disclosure).to_have_attribute("open", "")
+            expect(disclosure.locator("dt")).to_have_text(
+                ["Earlier", "Now", "What now"]
+            )
+            expect(disclosure.locator("dd").nth(0)).to_have_text(
+                f"You chose “Birch Title” on {_EARLIER_DAY}."
+            )
+            expect(disclosure.locator("dd").nth(1)).to_have_text(
+                "The choices offered for this field changed."
+            )
+            expect(disclosure.locator("dd").nth(2)).to_have_text(
+                "Review the current value and available choices below "
+                "before deciding again."
+            )
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
+            summary.press("Space")
+            expect(disclosure).not_to_have_attribute("open")
+            expect(summary).to_be_focused()
 
             page.goto(f"{origin}/library?lens=all&attention=open")
             rail = page.get_by_label("Attention queue", exact=True)

@@ -228,6 +228,38 @@ export const askedAgainSentence = (
       return `You ${answer} on ${day}. This field asks you again.`
   }
 }
+// The disclosure separates the retained answer from the recorded cause; it
+// does not infer which source changed, who edited a value, or a write.
+export const askedAgainExplanation = (
+  askedAgain: AskedAgainView,
+  now: Date = new Date(),
+  zone: DateZone = {},
+) => {
+  const { earlier, reason } = askedAgain
+  const answer =
+    earlier.outcome === 'reject'
+      ? 'declined the proposed change'
+      : `${askedAgainVerbs[earlier.outcome]} ${askedAgainValue(earlier.value)}`
+  const causes = {
+    question_changed: 'The choices offered for this field changed.',
+    target_changed:
+      earlier.value?.kind === 'cover'
+        ? 'Audiobookshelf already shows the cover you chose.'
+        : 'Audiobookshelf shows a different value from when you answered.',
+    matching_changed: 'Book matching changed what this field offers.',
+    withdrawn: 'You withdrew your later choice.',
+    resume_failed: 'Resume automatic handling did not finish.',
+    retired:
+      earlier.outcome === 'reject'
+        ? 'This field is being asked again after the upgrade.'
+        : 'Your earlier choice was not written before the upgrade.',
+    other: 'The record does not say why this field is being asked again.',
+  } satisfies Record<AskedAgainView['reason'], string>
+  return {
+    earlier: `You ${answer} on ${formatDate(earlier.occurred_at, now, zone)}.`,
+    now: causes[reason],
+  }
+}
 // The earlier cover choice's picture beside its asked-again sentence (#2154,
 // Q2 B): its URL and alt text, or undefined where the server serves none.
 export const askedAgainPicture = (

@@ -2936,3 +2936,13 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .cm-activity-status.is-compact .cm-activity-status-copy { display:flex; flex-wrap:wrap; align-items:center; gap:.25rem .85rem; }
 .cm-activity-status.is-compact .cm-activity-status-copy :is(h2,p,a,button) { margin:0; }
 .cm-activity-status.is-compact:empty { display:none; }
+
+.decision-question-row { display:flex; flex-wrap:wrap; align-items:center; gap:0 .75rem; }
+.decision-question-row h3 { flex:1 1 auto; }
+.asked-again-explanation { max-width:68ch; font-size:.78rem; overflow-wrap:anywhere; }
+.asked-again-explanation[open] { flex-basis:100%; }
+.asked-again-explanation summary { min-height:2.75rem; align-content:center; width:fit-content; cursor:pointer; color:var(--soft); text-decoration:underline; text-underline-offset:.2em; }
+.asked-again-explanation dl { display:block; margin:0 0 .75rem; padding:.75rem; border-inline-start:2px solid var(--line); }
+.asked-again-explanation dt { font-weight:700; }
+.asked-again-explanation dd { margin:.25rem 0 .75rem; font-weight:400; }
+.asked-again-explanation dd:last-child { margin-bottom:0; }

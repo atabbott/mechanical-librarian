@@ -29,6 +29,7 @@ import {
   fieldReason,
   noticeText,
   askedAgainPicture,
+  askedAgainExplanation,
   questionReason,
   selectedAutomaticLanguageForm,
   selectedAutomaticYear,
@@ -244,6 +245,9 @@ export function FieldDecisionCanvas({
   // A cover asked again shows the earlier choice's picture beside its sentence;
   // a picture that fails to load is left out, so no broken image shows.
   const [failedPicture, setFailedPicture] = useState<string | null>(null)
+  const returningExplanation = selected.askedAgain
+    ? askedAgainExplanation(selected.askedAgain)
+    : null
   const askedAgainPictureFound = askedAgainPicture(selected.askedAgain)
   const askedAgainPictureShown =
     askedAgainPictureFound && askedAgainPictureFound.url !== failedPicture
@@ -513,12 +517,41 @@ export function FieldDecisionCanvas({
       ) : null}
       <header>
         <div>
-          {/* Takes focus when a retry below it leaves nothing in its place. */}
-          <h3 className="decision-question" tabIndex={-1}>
-            {selectedActionable && selectedChoiceMode
-              ? decisionQuestion(selected.destination)
-              : destinationLabel(selected.destination)}
-          </h3>
+          <div className="decision-question-row">
+            {/* Takes focus when a retry below it leaves nothing in its place. */}
+            <h3 className="decision-question" tabIndex={-1}>
+              {selectedActionable && selectedChoiceMode
+                ? decisionQuestion(selected.destination)
+                : destinationLabel(selected.destination)}
+            </h3>
+            {selectedActionable && returningExplanation ? (
+              <details
+                className="asked-again-explanation"
+                key={JSON.stringify([
+                  selectedReviewCaseId,
+                  selected.destination,
+                  selected.offerDigest,
+                  selected.askedAgain,
+                ])}
+              >
+                <summary>Why again?</summary>
+                <dl>
+                  <dt>Earlier</dt>
+                  <dd>{returningExplanation.earlier}</dd>
+                  <dt>Now</dt>
+                  <dd>{returningExplanation.now}</dd>
+                  <dt>What now</dt>
+                  <dd>
+                    {selected.decisionActions.length > 0
+                      ? 'Review the current value and available choices below before deciding again.'
+                      : selectedOwnerEntry
+                        ? 'Review this field below. You can enter your own value.'
+                        : 'Review this field below. There are no choices to record right now.'}
+                  </dd>
+                </dl>
+              </details>
+            ) : null}
+          </div>
           {selectedActionable ? (
             // One line under the question: this field's own reason (#1519),
             // and why a field this case wrote has no way back (#1523, #1424).

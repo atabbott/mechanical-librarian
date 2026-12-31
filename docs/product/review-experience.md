@@ -261,7 +261,9 @@ and Automatic counts. The queue follows the search, reading
 queue says so, naming any search beside Clear search, which keeps Attention
 open. Load more attention moves focus to the first new row. A field asked
 again says why, with your earlier answer and its day. So does a cover, beside
-its picture.
+its picture. “Why again?” separates the earlier answer and day, the recorded
+cause and what to do now. It names an unavailable cause honestly and stays
+with the selected field; changing fields or evidence closes it.
 
 ## Deciding a field
 
