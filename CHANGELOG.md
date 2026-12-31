@@ -28,9 +28,9 @@ brackets are GitHub issues.
 
 - **Derived regeneration required.** A source's description that holds both a
   line break and an accent, curly quote or long dash is kept. It was refused,
-  and the book lost it. The upgrade reads the held answers again, so no source
-  is asked to bring it back. If you use a description adviser, it may be asked
-  again about those books (#3091).
+  and the book lost it. The upgrade reads the source answers it holds again,
+  which brings the description back. If you use a description adviser, it is
+  asked again about a book whose source descriptions change (#3091).
 - **Derived regeneration required.** Automatic leaves an audiobook's ASIN to you
   when the record's title or subtitle holds the word Booktrack, not only
   "Booktrack Edition" (#3079).
