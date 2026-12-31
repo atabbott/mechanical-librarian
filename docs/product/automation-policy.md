@@ -481,39 +481,31 @@ is read back and settled like any interrupted write.
 
 ## Series
 
-Automatic series fills empty fields only and keeps existing memberships. One
-metadata source can tie the series to the work. A missing or blank number stays
-missing.
-Malformed chosen evidence, or a failed lookup it depends on, makes Automatic
-abstain. Unrelated sources cannot veto. When exactly one source's list contains
-each other proposal as a compatible subset, it may be chosen, also in Ask me,
-with its exact order and values. Sources that list the same series with the
-same numbers in different orders give one list, in the order most of them give;
-on a tie, the same order is kept on every read. A list that only reorders the
-current series and numbers keeps the current value. Other lists are never
-merged. A leading `The` and a trailing `Series` or `Trilogy` are ignored in comparing
-series names. Known positions must agree exactly or as unsigned
-decimals. Names are never fuzzy-matched, sources never ranked and numbers
-never guessed.
+Automatic series fills empty fields only. One metadata source can tie the series
+to the work. A missing number stays missing. Malformed chosen evidence, or a
+failed lookup it depends on, makes Automatic abstain. Unrelated sources cannot
+veto. When exactly one source's list contains each other proposal as a
+compatible subset, it may be chosen unchanged, also in Ask me. Sources that list
+the same series and numbers in different orders give one list, in the order most
+give; a tie keeps one order on every read. A list that only reorders the current
+series changes nothing. Other lists are never merged. A leading `The` and a
+trailing `Series` or `Trilogy` are ignored in comparing names. Known positions
+must agree exactly or as unsigned decimals. Names are never fuzzy-matched,
+sources ranked or numbers guessed.
 
 Under `primary_narrative`, `source_order` and `all_qualified`, an ebook with no
-series gets every series of the chosen list, in its order, with the numbers the
-source gives. An audiobook gets the first listed
+series gets the whole chosen list, and an audiobook its first series
 ([ADR-0119](../architecture/decisions/0119-one-identity-for-each-series.md)).
-A list of several is left to you, to accept whole, when:
+The choice is yours when:
 
-- another list holds a series this one lacks;
-- the title gives one of them another number;
-- one is named after an author: it holds the author's name, or is that name or
-  a word of it with "verse" or "universe" and one source alone gives the list. This
-  also stops a series offered alone, on an audiobook too;
-- two of them differ only in ways Audiobookshelf does not keep, such as capitals;
-- a record that gives the list is not proven to be this book.
+- another list, or another record proven to be this book, gives a series the
+  list lacks;
+- the title numbers one differently;
+- one holds an author's whole name, or is a word of it with "verse" or
+  "universe" in a list only one source gives;
+- Audiobookshelf would keep two as one.
 
-Audiobookshelf keeps series in its own order and may use another book's
-capitals. The same names and numbers count as written, and are not read as a
-change of yours. An empty series is also left to you when two records proven to
-be this book name different ones.
+Audiobookshelf's own order and capitals are not your change.
 
 Otherwise, `primary_narrative` and `source_order` first fill an empty series
 with the one the evidence agrees on. Two independent sources give its name and
@@ -522,8 +514,8 @@ the book's title names the series beside its own title, as in "Title: Saga
 Book 3" but not "Children of Saga". Audible and Audnexus count as one. Another
 number for it in a source, the title or the subtitle, a source title naming a
 collection, a name ending in "verse" or "universe", and the refusals under
-[Empty fields](#empty-fields) stop this rule. An ebook offered that series only
-with others gets the one list that holds them, as above
+[Empty fields](#empty-fields) stop this rule. An ebook offered it only with
+others gets that whole list
 ([ADR-0097](../architecture/decisions/0097-keep-the-bibliographic-combination-gate.md)).
 
 A series source must describe this work. A record already admitted as this work
@@ -535,8 +527,8 @@ plus one parenthesised series name that the same record states
 Every record that lookup returned must qualify, except for an empty field
 offered one series ([Empty fields](#empty-fields)).
 
-Audiobook series Add keeps current memberships. Replacing the complete set is a
-separate option and refuses conflicting series numbers.
+Audiobook Add keeps current memberships. Replace is a separate option and
+refuses conflicting numbers.
 
 ## Publication date and publisher
 
