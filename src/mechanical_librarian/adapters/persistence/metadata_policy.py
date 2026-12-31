@@ -17,8 +17,8 @@ These seams cross this aggregate's boundary, and each is resolved differently:
   tables are extracted; the transaction is this method's own, so they stay
   atomic with the activation either way.
 - `forget_checked_levels` clears a mark in `review_preparation_work`, so review
-  preparation owns it and a changed policy calls it inside this transaction
-  (#2927).
+  preparation owns it and activation calls it inside this transaction, before
+  the state moves (#2927).
 - `_carry_field_effect_consents` writes `field_effect_consents`, which the
   field-effect aggregate owns, so activation hands it each library's incoming
   resolved policy inside this transaction rather than writing consent SQL here
@@ -1045,6 +1045,13 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 transition_id,
                 activated_at,
             )
+            forget_checked_levels(
+                self._connection,
+                [
+                    ResolvedMetadataPolicy.from_data(json.loads(document))
+                    for _, _, document in parsed_resolutions
+                ],
+            )
             changed = self._connection.execute(
                 "UPDATE metadata_policy_state SET active_policy_id=?,generation=?,activated_at=? WHERE singleton=1 AND active_policy_id=? AND generation=?",
                 (policy_id, generation, activated_at, state[0], state[1]),
@@ -1053,8 +1060,6 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 raise PolicyContentionError(
                     "stale", "metadata policy activation is stale"
                 )
-            if policy_id != state[0]:
-                forget_checked_levels(self._connection)
             self._follow_transition_works(transition_id, activated_at)
             self._refresh_metadata_policy_transition(transition_id, activated_at)
             result = self.metadata_policy_transition()
