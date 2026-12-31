@@ -729,7 +729,11 @@ export const useReviewDecisionController = (page: ControllerPage) => {
   const outstanding = entries.filter((entry) => entry.phase === 'recording')
   const chosen = (destination: string) =>
     [...entries].reverse().find((entry) => entry.command.destination === destination) ?? null
-  const retry = () => {
+  // The named field's failed command: another field's may have failed since.
+  const retry = (destination: string) => {
+    const failed = entries.find(
+      (entry) => entry.phase === 'failed' && entry.command.destination === destination,
+    )
     if (!failed || held !== null || linkPending) return
     announce(
       reviewCaseId,

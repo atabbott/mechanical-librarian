@@ -245,7 +245,7 @@ export function ContextualFields({
             (controller.messageFor(editing.destination) ?? '')
           }
           failed={controller.alertFor(editing.destination)}
-          retry={controller.canRetry ? controller.retry : undefined}
+          retry={controller.canRetry ? () => controller.retry?.(editing.destination) : undefined}
           submit={choose}
           close={() => setEditing(null)}
         />

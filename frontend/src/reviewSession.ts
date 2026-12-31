@@ -6,6 +6,8 @@ import type { AttentionQueueItem } from './routes/AttentionRail'
 
 export const questionKey = (item: { id: string; destination: string }) =>
   JSON.stringify([item.id, item.destination])
+/** A question, and the search it was answered or skipped under. */
+type Kept = AttentionQueueItem & { q: string | undefined }
 interface Place {
   id: string
   destination: string
@@ -20,14 +22,16 @@ export const useReviewSession = (
   select: (id: string, field: string, cursor: string | undefined) => Promise<void>,
 ) => {
   const { http } = useReviewContext()
-  const commands = useRef(new Map<string, AttentionQueueItem>())
+  const commands = useRef(new Map<string, Kept>())
   useLayoutEffect(() => {
     if (search.attention !== 'open') commands.current.clear()
   }, [search.attention])
   const [open, setOpen] = useState(search.attention === 'open')
-  const [skips, setSkips] = useState<readonly AttentionQueueItem[]>([])
-  const [answers, setAnswers] = useState<readonly AttentionQueueItem[]>([])
-  const [returnPlace, setReturnPlace] = useState<(Place & { scope: string }) | null>(null)
+  const [skips, setSkips] = useState<readonly Kept[]>([])
+  const [answers, setAnswers] = useState<readonly Kept[]>([])
+  const [returnPlace, setReturnPlace] = useState<
+    (Place & { scope: string; inspected: string }) | null
+  >(null)
   const scope = JSON.stringify([
     search.q,
     search.attentionLibrary,
@@ -37,12 +41,15 @@ export const useReviewSession = (
   const { attention, loadedItems, attentionItems } = queue
   const selection = JSON.stringify([search.preview, selectedDestination])
   const [previousSelection, setPreviousSelection] = useState(selection)
-  const scopedAnswers = answers.filter((item) => matchesAttention(item, search))
+  // Only the server knows what a search matches, so under one a question counts
+  // when it was met there. With no search, every question does.
+  const inScope = (item: Kept) =>
+    matchesAttention(item, search) && (!search.q || item.q === search.q)
+  const scopedAnswers = answers.filter(inScope)
   const last = scopedAnswers.at(-1)
   if (selection !== previousSelection) {
     setPreviousSelection(selection)
-    if (returnPlace && previousSelection === JSON.stringify([last?.id, last?.destination]))
-      setReturnPlace(null)
+    if (returnPlace?.inspected === previousSelection) setReturnPlace(null)
   }
   if (returnPlace && returnPlace.scope !== scope) setReturnPlace(null)
   if (open !== (search.attention === 'open')) {
@@ -92,7 +99,11 @@ export const useReviewSession = (
           )
           setSkips((items) =>
             items.flatMap((row) =>
-              questionKey(row) !== questionKey(item) ? [row] : replacement ? [replacement] : [],
+              questionKey(row) !== questionKey(item)
+                ? [row]
+                : replacement
+                  ? [{ ...replacement, q: row.q }]
+                  : [],
             ),
           )
         } catch {
@@ -113,7 +124,7 @@ export const useReviewSession = (
   const putBack = (id: string | undefined, destination: string | undefined) =>
     setSkips((items) => items.filter((item) => item.id !== id || item.destination !== destination))
   const go = (place: Place) => select(place.id, place.destination, place.attentionCursor)
-  const confirm = (item: AttentionQueueItem) => {
+  const confirm = (item: Kept) => {
     const { id, destination } = item
     putBack(id, destination)
     setAnswers((items) => [
@@ -126,7 +137,7 @@ export const useReviewSession = (
       const item = loadedItems.find(
         (row) => row.id === search.preview && row.destination === selectedDestination,
       )
-      if (open && question && item) commands.current.set(key, item)
+      if (open && question && item) commands.current.set(key, { ...item, q: search.q })
     },
     confirmed: (id: string, command: DecisionCommand) => {
       if (!open) return
@@ -142,37 +153,42 @@ export const useReviewSession = (
     },
     count: scopedAnswers.length,
     pendingSkips: skips.filter(
-      (item) =>
-        matchesAttention(item, search) &&
-        !loadedItems.some((row) => questionKey(row) === questionKey(item)),
+      (item) => inScope(item) && !loadedItems.some((row) => questionKey(row) === questionKey(item)),
     ).length,
     retrySkips: () => attention.refetch(),
     skipped,
     isSkipped,
+    // Another search's questions stay on screen while it reads; none opens then.
+    waiting: attention.isPlaceholderData,
     returnPlace: returnPlace?.scope === scope ? returnPlace : null,
     putBack,
     skip: (item: AttentionQueueItem) =>
-      setSkips([...outstanding.filter((row) => questionKey(row) !== questionKey(item)), item]),
+      setSkips([
+        ...outstanding.filter((row) => questionKey(row) !== questionKey(item)),
+        { ...item, q: search.q },
+      ]),
     last:
       last && last.id === search.preview && last.destination === selectedDestination
         ? undefined
         : last,
     reviewLast: async () => {
-      if (!last || !search.preview || !selectedDestination) return
+      if (!last || !search.preview || !selectedDestination || attention.isPlaceholderData) return
       setReturnPlace({
         id: search.preview,
         destination: selectedDestination,
         attentionCursor: search.attentionCursor,
         scope,
+        inspected: JSON.stringify([last.id, last.destination]),
       })
       await go(last)
     },
     returnToReview: async () => {
-      if (returnPlace?.scope !== scope) return
+      if (returnPlace?.scope !== scope || attention.isPlaceholderData) return
       await go(returnPlace)
       setReturnPlace(null)
     },
     restoreSkipped: async () => {
+      if (attention.isPlaceholderData) return
       const first = skipped[0]
       setSkips(outstanding.filter((item) => !skipped.includes(item)))
       if (first) await go(first)

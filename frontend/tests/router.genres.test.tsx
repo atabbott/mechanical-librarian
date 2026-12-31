@@ -1410,3 +1410,42 @@ it('does not turn a stale search result into an actionable unknown', async () =>
   expect(screen.queryByRole('button', { name: 'Leave out' })).toBeNull()
   expect(http.changeGenreList).not.toHaveBeenCalled()
 })
+
+it.each(['read', 'failed'] as const)(
+  'waits for the list before saying a name is gone when the two disagree: list %s',
+  async (outcome) => {
+    const http = genresHttp()
+    const later = unknownRow('Later shelf', 3, 1)
+    http.getGenreUnknown.mockResolvedValue({
+      schema_version: 'review-genre-unknown-v1',
+      library: 'books',
+      revision: 5,
+      names: [later],
+      total: 1,
+      cursor: null,
+    })
+    let answer: (() => void) | undefined
+    http.getGenreList.mockResolvedValueOnce(startingList()).mockImplementation(async () => {
+      await new Promise<void>((resolve) => {
+        answer = resolve
+      })
+      if (outcome === 'failed') throw new ApiError(503, 'unavailable')
+      return { ...startingList(), revision: 5 }
+    })
+    renderRoute(`/library?lens=all&view=genres&library=books&open=name:${later.token}`, http)
+    await waitFor(() => expect(answer).toBeDefined())
+    expect(screen.getByText('Loading genres…')).toBeVisible()
+    expect(screen.queryByText(/This name is no longer/u)).toBeNull()
+    await act(async () => answer?.())
+    if (outcome === 'read') await screen.findByRole('heading', { name: 'Later shelf' })
+    else {
+      expect(await screen.findByRole('button', { name: 'Try again' })).toBeVisible()
+      expect(screen.queryByText(/This name is no longer/u)).toBeNull()
+      await userEvent
+        .setup()
+        .type(screen.getByRole('searchbox', { name: 'Search genres and names' }), 'x')
+    }
+    // One read for the disagreement, however often the page renders after it.
+    expect(http.getGenreList).toHaveBeenCalledTimes(2)
+  },
+)

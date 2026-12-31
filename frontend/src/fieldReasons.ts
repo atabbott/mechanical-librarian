@@ -186,7 +186,9 @@ const askedAgainVerbs = {
 export const coverAskedAgainWords = {
   value: 'a cover',
   questionChanged: (day: string) => `The cover choices changed since you chose one on ${day}.`,
-  targetChanged: (day: string) => `Audiobookshelf already shows the cover you chose on ${day}.`,
+  // The new cover may be the chosen one or another; the record keeps no more.
+  targetChanged: (day: string) =>
+    `The cover in Audiobookshelf changed after you chose one on ${day}.`,
   keptFrom: (day: string) =>
     `Kept from your choice on ${day}, because the same cover was offered again.`,
   picture: (day: string) => `The cover you chose on ${day}`,
@@ -249,7 +251,7 @@ export const askedAgainExplanation = (
     question_changed: 'The choices offered for this field changed.',
     target_changed:
       earlier.value?.kind === 'cover'
-        ? 'Audiobookshelf already shows the cover you chose.'
+        ? 'The cover in Audiobookshelf changed after you chose one.'
         : 'Audiobookshelf shows a different value from when you answered.',
     matching_changed: 'Book matching changed what this field offers.',
     withdrawn: 'You withdrew your later choice.',

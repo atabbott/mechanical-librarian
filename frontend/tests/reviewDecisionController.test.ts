@@ -368,7 +368,7 @@ describe('a pin after a value command', () => {
     })
     for (const outcome of ['accept', 'keep_current', 'pin', 'unpin', 'withdraw'] as const)
       press(hook, outcome)
-    act(() => hook.result.current.retry())
+    act(() => hook.result.current.retry('title'))
     expect(hook.result.current.canRetry).toBe(false)
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(record).not.toHaveBeenCalled()
@@ -504,7 +504,7 @@ describe('a pin after a value command', () => {
     press(hook, 'accept')
     await waitFor(() => expect(hook.result.current.canRetry).toBe(true))
     expect(record).toHaveBeenCalledTimes(1)
-    act(() => hook.result.current.retry())
+    act(() => hook.result.current.retry('title'))
     await waitFor(() => expect(hook.result.current.statusFor('title')).toBe('Pinned.'))
     expect(
       sent(record).map((value) => [value.outcome, value.idempotencyKey === 'value-key']),

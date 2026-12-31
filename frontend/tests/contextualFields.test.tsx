@@ -447,6 +447,40 @@ describe('the focused contextual editor', () => {
     })
   })
 
+  it('keeps the reviewed value as the base when the draft comes back to it', async () => {
+    const view = show([editablePublisher])
+    await openPanel(view.details)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+    await userEvent.type(screen.getByRole('textbox'), ' Two')
+    view.again({
+      fields: [
+        {
+          ...editablePublisher,
+          targetFingerprint: 'new-target',
+          ownerControl: { ...controlForPublisher, current: 'Other House' },
+        },
+      ],
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'I reviewed the current value' }))
+    await userEvent.clear(screen.getByRole('textbox'))
+    await userEvent.type(screen.getByRole('textbox'), 'Other House')
+    expect(screen.getByRole('textbox')).toHaveValue('Other House')
+    expect(screen.queryByRole('button', { name: 'I reviewed the current value' })).toBeNull()
+    expect(screen.queryByText(/Kept in this tab/u)).toBeNull()
+  })
+
+  it('tries again the choice of the field it edits', async () => {
+    const retry = vi.fn()
+    const view = show([editablePublisher], {
+      controller: { ...quiet, canRetry: true, retry },
+      entryProgress: () => ({ phase: 'failed' }) as never,
+    })
+    await openPanel(view.details)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Try the same choice again' }))
+    expect(retry).toHaveBeenCalledExactlyOnceWith('publisher')
+  })
+
   it('clears through the existing empty envelope and discards explicitly', async () => {
     const view = show([editablePublisher])
     await openPanel(view.details)

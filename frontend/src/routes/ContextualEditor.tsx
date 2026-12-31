@@ -70,7 +70,8 @@ export function ContextualEditor({
   const store = useContext(DraftContext)
   const [saved, setSaved] = useSessionDraft<Draft | null>(key, null)
   const draft = saved ?? initial()
-  useDraftIndicator(key, saved !== null && draft.value !== draft.original)
+  const edited = saved !== null && draft.value !== draft.original
+  useDraftIndicator(key, edited)
   const [problem, setProblem] = useState('')
   const [confirmClear, setConfirmClear] = useState(false)
   const sent = useRef(false)
@@ -98,7 +99,12 @@ export function ContextualEditor({
   const clearing = !value && currentField?.ownerControl?.clear === true
   const update = (value: string) => {
     setProblem('')
-    setSaved(value === draft.original ? null : { ...draft, value })
+    // A reviewed change is the draft's base from then on, even when unedited.
+    setSaved(
+      value === draft.original && draft.authority === initial().authority
+        ? null
+        : { ...draft, value },
+    )
   }
   const sendClear = () => {
     if (
@@ -234,7 +240,9 @@ export function ContextualEditor({
             aria-describedby={`${id}-problem`}
             onChange={(event) => update(event.target.value)}
           />
-          {saved ? <p className="owner-draft">Draft · Kept in this tab while you browse.</p> : null}
+          {edited ? (
+            <p className="owner-draft">Draft · Kept in this tab while you browse.</p>
+          ) : null}
           {currentField?.ownerControl?.entry?.suggestions
             .filter((suggestion) => suggestion.rule === 'previous')
             .map((suggestion) => (

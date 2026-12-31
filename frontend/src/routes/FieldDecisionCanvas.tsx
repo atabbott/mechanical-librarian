@@ -240,7 +240,12 @@ export function FieldDecisionCanvas({
   const selectedProgress = controller.phase(selected.destination)
   const recovery =
     controller.canRetry && selectedProgress?.phase === 'failed' ? (
-      <button ref={retryButton} className="decision-retry" type="button" onClick={controller.retry}>
+      <button
+        ref={retryButton}
+        className="decision-retry"
+        type="button"
+        onClick={() => controller.retry(selected.destination)}
+      >
         Try the same choice again
       </button>
     ) : null
@@ -582,7 +587,8 @@ export function FieldDecisionCanvas({
                         ),
                         choicesShown &&
                           newChoices.some((choice) => !choice.disabled && !choice.selected),
-                        selectedOwnerEntry,
+                        selectedOwnerEntry ||
+                          Boolean(selected.ownerControl?.names ?? selected.ownerControl?.series),
                       )
                 }
               />

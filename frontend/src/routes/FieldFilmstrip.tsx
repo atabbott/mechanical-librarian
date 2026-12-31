@@ -2,7 +2,7 @@
 // the control that shows the empty fields left out of it. Moved out of the
 // Library route under the route-size rule (#1903).
 import { reducedMotion, useReducedMotion } from '../motion'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useWorkDrafts } from '../sessionDraft'
 import type { RefObject } from 'react'
 
@@ -87,6 +87,13 @@ export function FieldFilmstrip({
   onShowMore: () => void
 }) {
   const reduced = useReducedMotion()
+  // A receipt moves in once; coming back to its place later is not news.
+  const [settledReceipt, setSettledReceipt] = useState<string>()
+  const shownReceipt = receipt && receipt.field !== selectedDestination ? receipt.key : undefined
+  useEffect(() => {
+    if (shownReceipt === undefined) return
+    return () => setSettledReceipt(shownReceipt)
+  }, [shownReceipt])
   const drafts = useWorkDrafts(reviewCaseId)
   const otherDrafts = fields.filter(
     ({ destination }) => destination !== selectedDestination && drafts.includes(destination),
@@ -177,8 +184,13 @@ export function FieldFilmstrip({
       </nav>
       <p className="field-receipt" role="status">
         {/* The open field already says its choice was recorded. */}
-        {receipt && receipt.field !== selectedDestination ? (
-          <span key={receipt.key}>{destinationLabel(receipt.field)} recorded.</span>
+        {receipt && shownReceipt ? (
+          <span
+            key={receipt.key}
+            className={settledReceipt === receipt.key ? 'is-settled' : undefined}
+          >
+            {destinationLabel(receipt.field)} recorded.
+          </span>
         ) : null}
       </p>
       {otherDrafts.length > 0 ? (

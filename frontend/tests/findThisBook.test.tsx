@@ -2,6 +2,7 @@
 // results and confirmation, each refusal's words, and what None of these and
 // Close send (nothing).
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { invalidationKeys } from '../src/liveInvalidation'
 import userEvent from '@testing-library/user-event'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
@@ -1523,4 +1524,85 @@ it('removes stale withdrawal after an uncertain write reads back no link', async
   await waitFor(() => expect(within(dialog).queryByRole('button', { name: 'Withdraw' })).toBeNull())
   expect(within(dialog).getByRole('button', { name: 'Search' })).toBeVisible()
   expect(http.withdrawOwnerLink).toHaveBeenCalledTimes(1)
+})
+
+it('reads the replacing case again from the dialog when that read failed', async () => {
+  let failing = true
+  const http = withView(offered, {
+    getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async (id) => {
+      if (id === 'case-2' && failing) throw new ApiError(503, 'unavailable')
+      return { ...detail, id }
+    }),
+    searchOwnerLink: vi.fn(async () => results()),
+  })
+  const { router } = renderRoute('/library?lens=all&preview=case-1', http)
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: 'Find this book' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Find this book' })
+  await user.click(within(dialog).getByRole('button', { name: 'Search' }))
+  await within(dialog).findByText('Dune Messiah')
+  await act(async () => {
+    await router.navigate({ to: '/library', search: { lens: 'all', preview: 'case-2' } })
+  })
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+    'The book link could not be checked.',
+  )
+  failing = false
+  await user.click(within(dialog).getByRole('button', { name: 'Try again' }))
+  await waitFor(() => expect(within(dialog).queryByRole('alert')).toBeNull())
+  await waitFor(() => expect(within(dialog).queryByText('Checking this work…')).toBeNull())
+  expect(within(dialog).getByText('Dune Messiah')).toBeVisible()
+  expect(http.searchOwnerLink).toHaveBeenCalledTimes(1)
+})
+
+it('shows a link another window wrote while the dialog is open', async () => {
+  let link = linked()
+  const http = withView(
+    { ...offered, link },
+    {
+      getOwnerLinkView: vi.fn(async () => ({ ...offered, link })),
+    },
+  )
+  const { queryClient } = renderRoute('/library?lens=all&preview=case-1', http)
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: 'Linked on Hardcover' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Book link' })
+  link = linked({ link_row_id: `owner_link_${'b'.repeat(64)}`, title: 'Dune Messiah' })
+  const keys = invalidationKeys({ sequence: 1, subject: null, topic: 'library' })
+  await act(() => Promise.all(keys.map((queryKey) => queryClient.invalidateQueries({ queryKey }))))
+  expect(await within(dialog).findByText(/Linked to Dune Messiah/u)).toBeVisible()
+  await user.click(within(dialog).getByRole('button', { name: 'Withdraw the link' }))
+  expect(await within(dialog).findByText(/Withdraw the link to Dune Messiah/u)).toBeVisible()
+})
+
+it('drops a withdrawn link when its case was replaced before the answer was lost', async () => {
+  let removed = false
+  let lose: (() => void) | undefined
+  const http = withView(
+    { ...offered, link: linked() },
+    {
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({ ...detail, id })),
+      getOwnerLinkView: vi.fn(async () => (removed ? offered : { ...offered, link: linked() })),
+      withdrawOwnerLink: vi.fn(async () => {
+        await new Promise<void>((resolve) => {
+          lose = resolve
+        })
+        removed = true
+        throw new ApiError(409, 'idempotency_conflict')
+      }),
+    },
+  )
+  const { router } = renderRoute('/library?lens=all&preview=case-1', http)
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: 'Linked on Hardcover' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Book link' })
+  await user.click(within(dialog).getByRole('button', { name: 'Withdraw the link' }))
+  await user.click(within(dialog).getByRole('button', { name: 'Withdraw' }))
+  await act(async () => {
+    await router.navigate({ to: '/library', search: { lens: 'all', preview: 'case-2' } })
+  })
+  await waitFor(() => expect(within(dialog).queryByText('Checking this work…')).toBeNull())
+  await act(async () => lose?.())
+  expect(await within(dialog).findByRole('button', { name: 'Search' })).toBeVisible()
+  expect(within(dialog).queryByRole('button', { name: 'Withdraw' })).toBeNull()
 })

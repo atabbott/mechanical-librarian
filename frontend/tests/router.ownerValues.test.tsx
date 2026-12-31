@@ -433,7 +433,12 @@ describe('owner-entered values', () => {
       ).toBeTruthy(),
     )
     await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
-    expect(screen.getByText('Title recorded.')).toBeVisible()
+    // It moves in once: coming back to its place later is not news.
+    expect(screen.getByText('Title recorded.')).not.toHaveClass('is-settled')
+    await user.click(within(rail).getByRole('button', { name: /^Title/u }))
+    await waitFor(() => expect(screen.queryByText('Title recorded.')).toBeNull())
+    await user.click(within(rail).getByRole('button', { name: /^Subtitle/u }))
+    expect(await screen.findByText('Title recorded.')).toHaveClass('is-settled')
   })
 
   it('V3 fills the input from a suggestion without recording', async () => {

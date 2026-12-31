@@ -197,3 +197,53 @@ it('says once why a cover is asked again while the explanation is open', async (
     /^Check the cover pictures below\.$/u,
   )
 })
+
+it.each(['names', 'series'] as const)(
+  'names the %s editor when no choice is offered',
+  async (kind) => {
+    const base = detail.fields[0]
+    if (!base) throw new Error('fixture requires a title field')
+    const destination = kind === 'names' ? ('authors' as const) : ('series' as const)
+    renderRoute(`/library?lens=all&preview=case-1&field=${destination}`, {
+      ...createHttp(),
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+        ...detail,
+        fields: [
+          {
+            ...base,
+            destination,
+            decisionActions: [],
+            proposedValues: [],
+            ownerControl: {
+              entry: null,
+              subset: null,
+              names: kind === 'names' ? { maxItems: 32, maxCharacters: 512, previous: null } : null,
+              series:
+                kind === 'series'
+                  ? {
+                      maxItems: 8,
+                      maxCharacters: 512,
+                      maxNumberBytes: 32,
+                      offered: [],
+                      previous: null,
+                      pinned: null,
+                    }
+                  : null,
+              clear: false,
+              current: [],
+              withdraw: null,
+            },
+            askedAgain: {
+              reason: 'resume_failed',
+              earlier: { outcome: 'keep_current', value: null, occurred_at: 11 },
+            },
+          },
+        ],
+      })),
+    })
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Why again?' }))
+    expect(document.querySelector('.asked-again-explanation p:nth-child(3)')).toHaveTextContent(
+      `Enter your own ${kind === 'names' ? 'author' : 'series'} list below.`,
+    )
+  },
+)

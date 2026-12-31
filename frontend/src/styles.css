@@ -3024,6 +3024,7 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .settings-tray,.settings-saved { animation:finish-tray-in 200ms cubic-bezier(.16,1,.3,1); }
 .field-receipt { min-height:1.55em; margin:.25rem 0; color:var(--accent-strong); font-size:.75rem; }
 .field-receipt > span { display:block; animation:local-detail-in 180ms cubic-bezier(.16,1,.3,1); }
+.field-receipt > .is-settled { animation:none; }
 .variant-m-workspace .field-filmstrip button { transition:background 180ms ease-out,color 180ms ease-out; }
 .preparation-popover { transform-origin:top right; animation:overlay-in 180ms cubic-bezier(.16,1,.3,1); }
 .preparation-popover[data-motion='closing'] { pointer-events:none; animation:overlay-out 120ms ease-out forwards; }

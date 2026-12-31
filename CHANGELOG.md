@@ -52,9 +52,9 @@ brackets are GitHub issues.
   asks instead, with the linked book's value offered, and so does a linked title
   that adds a volume number (#2936).
 - Find this book keeps an open query and its results when preparation replaces
-  the same work's review (#2935). Genres reopens the selected unknown name after
-  Reload or Back, including names beyond the first page, and keeps the library
-  and filter (#2966).
+  the same work's review (#2935).
+- Genres reopens the selected unknown name after Reload or Back, including names
+  beyond the first page, and keeps the library and filter (#2966).
 - **Derived regeneration required.** A book whose own name holds a word such as
   "Translation", "Adaptation" or "Abridged" can be matched again. The word now
   refuses a record only where it labels the edition, as in "(Abridged)" or ": A

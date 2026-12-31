@@ -12,6 +12,7 @@ export const QuestionNavigation = ({
   !navigation.busy &&
   !navigation.notice &&
   !navigation.session.count &&
+  !navigation.session.returnPlace &&
   !navigation.session.skipped.length &&
   !navigation.session.pendingSkips ? null : (
     <nav className="attention-navigation" aria-label="Question navigation">
@@ -37,7 +38,7 @@ export const QuestionNavigation = ({
           <button
             className="attention-session-action"
             type="button"
-            disabled={navigation.busy || recording}
+            disabled={navigation.busy || navigation.session.waiting || recording}
             onClick={() => void navigation.session.returnToReview()}
           >
             Return to review
@@ -46,7 +47,7 @@ export const QuestionNavigation = ({
           <button
             className="attention-session-action"
             type="button"
-            disabled={navigation.busy || recording}
+            disabled={navigation.busy || navigation.session.waiting || recording}
             onClick={() => void navigation.session.reviewLast()}
           >
             Review last answer
@@ -56,7 +57,7 @@ export const QuestionNavigation = ({
           <button
             className="attention-session-action"
             type="button"
-            disabled={navigation.busy || recording}
+            disabled={navigation.busy || navigation.session.waiting || recording}
             onClick={() => {
               navigation.clearNotice()
               void navigation.session.restoreSkipped()

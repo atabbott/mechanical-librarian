@@ -98,14 +98,27 @@ export function FindThisBookSession({ children }: { children: ReactNode }) {
   const selected = useQuery({ ...detailQuery(http, search.preview ?? ''), enabled: false })
   const target = selected.data?.target
   const needsCheck = active !== null && active.preview !== search.preview
+  const openAddress = active?.request.address ?? { connection: '', library: '', item: '' }
+  const linkKey = ownerLinkKey(openAddress)
+  // The dialog shows the link as last read for the work, whichever case is open.
+  const link = useQuery({
+    queryKey: linkKey,
+    queryFn: (context) =>
+      http.getOwnerLinkView(openAddress, context.signal, queryWorkClass(context)),
+    enabled: active !== null,
+    staleTime: 15_000,
+    retry: false,
+  })
   const resumed = useQuery({
     queryKey: ['owner-link-resume', active?.request.address, search.preview],
-    queryFn: (context) =>
-      http.getOwnerLinkView(
-        active?.request.address ?? { connection: '', library: '', item: '' },
-        context.signal,
-        queryWorkClass(context),
-      ),
+    queryFn: async (context) => {
+      const before = queryClient.getQueryState(linkKey)?.dataUpdatedAt
+      const view = await http.getOwnerLinkView(openAddress, context.signal, queryWorkClass(context))
+      // A read that landed meanwhile, as one after a write does, is newer.
+      if (queryClient.getQueryState(linkKey)?.dataUpdatedAt === before)
+        queryClient.setQueryData(linkKey, view)
+      return view
+    },
     enabled: needsCheck && selected.data?.current === true,
     retry: false,
   })
@@ -148,25 +161,12 @@ export function FindThisBookSession({ children }: { children: ReactNode }) {
       {active ? (
         <FindThisBookDialog
           {...active.request}
-          view={needsCheck && resumed.data ? resumed.data : active.request.view}
+          view={link.data ?? active.request.view}
           checking={needsCheck && (!resumed.data || resumed.isFetching)}
-          checkFailed={needsCheck && resumed.isError}
-          retryCheck={() => void resumed.refetch()}
-          refresh={async () => {
-            const view = await (currentEntry()?.refresh ?? active.request.refresh)()
-            if (view) {
-              setActive((current) =>
-                current === active
-                  ? { ...current, request: { ...current.request, view } }
-                  : current,
-              )
-              queryClient.setQueryData(
-                ['owner-link-resume', active.request.address, search.preview],
-                view,
-              )
-            }
-            return view
-          }}
+          checkFailed={needsCheck && (resumed.isError || (selected.isError && !selected.data))}
+          // The link is read once its case is.
+          retryCheck={() => void (selected.data ? resumed : selected).refetch()}
+          refresh={() => (currentEntry()?.refresh ?? active.request.refresh)()}
           close={(said) => {
             currentEntry()?.close(said)
             setActive(null)

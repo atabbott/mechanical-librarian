@@ -721,16 +721,21 @@ function GenresPage() {
     retry: false,
   })
 
+  // The name was read from another revision than the list on screen, so whether
+  // it is still here waits for the list. Each such pair reads the list once.
+  const apart =
+    resumed.data && list && resumed.data.library === library
+      ? resumed.data.revision !== list.revision
+      : false
+  const askedApart = useRef('')
   const refreshList = read.refetch
   useEffect(() => {
-    if (
-      resumed.data &&
-      list &&
-      resumed.data.library === library &&
-      resumed.data.revision !== list.revision
-    )
-      void refreshList()
-  }, [resumed.data, list, library, refreshList])
+    if (!apart) return
+    const pair = JSON.stringify([library, list?.revision, resumed.data?.revision])
+    if (askedApart.current === pair) return
+    askedApart.current = pair
+    void refreshList()
+  }, [apart, library, list?.revision, resumed.data?.revision, refreshList])
 
   // Opening a row moves focus to the detail's heading; leaving it, by All
   // genres or Back, returns focus to its row, or to the list's heading.
@@ -1170,16 +1175,16 @@ function GenresPage() {
               <button type="button" className="names-back" onClick={() => void go(undefined)}>
                 {copy.back}
               </button>
-              {resumed.isError ? (
+              {resumed.isError || (apart && read.isError && !read.isFetching) ? (
                 <div role="alert">
                   <p>{copy.failed}</p>
-                  <button type="button" onClick={() => void resumed.refetch()}>
+                  <button type="button" onClick={() => void (apart ? read : resumed).refetch()}>
                     {copy.retry}
                   </button>
                 </div>
               ) : (
                 <p role="status">
-                  {resumed.isPending
+                  {resumed.isPending || apart
                     ? copy.loading
                     : 'This name is no longer in this library’s unknown names.'}
                 </p>

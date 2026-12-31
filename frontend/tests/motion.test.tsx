@@ -30,7 +30,11 @@ describe('interruptible overlay presence', () => {
     expect(result.current).toBe(true)
     rerender({ open: false })
     act(() => {
-      vi.advanceTimersByTime(120)
+      vi.advanceTimersByTime(119)
+    })
+    expect(result.current).toBe(true)
+    act(() => {
+      vi.advanceTimersByTime(1)
     })
     expect(result.current).toBe(false)
   })
