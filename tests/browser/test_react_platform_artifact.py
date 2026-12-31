@@ -4471,6 +4471,8 @@ def test_attention_drawer_holds_focus_and_returns_it() -> None:
                 toggle.click()
                 expect(rail.get_by_role("heading", name="Attention")).to_be_focused()
                 assert page.locator("[inert]").count() == 0
+                # Below 16px a phone zooms into a field it gives focus.
+                expect(rail.get_by_role("searchbox")).to_have_css("font-size", "16px")
                 expect(page.locator(".library-works")).to_have_count(0)
                 rail.locator(".attention-queue-item").first.focus()
                 page.keyboard.press("Enter")

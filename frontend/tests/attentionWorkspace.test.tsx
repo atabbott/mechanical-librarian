@@ -335,3 +335,104 @@ it('keeps queue labels concise without changing exact reason filters', async () 
   await waitFor(() => expect(router.state.location.search.attentionReason).toBe(meaningful))
   await waitFor(() => expect(rail.querySelectorAll('.attention-queue-item')).toHaveLength(1))
 })
+
+it.each([
+  ['library', 'attentionLibrary=Audio', { library: 'Audio' }],
+  ['reason', 'attentionReason=Names%20disagree', { classificationReason: 'Names disagree' }],
+] as const)(
+  'answers a question outside the %s filter without waiting, then moves to a matching one',
+  async (_name, filter, matching) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    const record = http.recordDecision
+    const other = attentionItem({ id: 'case-2', title: 'Second Book', ...matching })
+    let decided = false
+    http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ cursor }) => {
+      if (cursor === 'never') return new Promise(() => undefined)
+      return { total: 9, items: decided ? [other] : [attentionItem(), other], nextCursor: 'never' }
+    })
+    http.getCaseDetail = vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({ ...detail, id }))
+    http.recordDecision = vi.fn<ReviewHttp['recordDecision']>(async (id, command) => {
+      decided = true
+      return record(id, command)
+    })
+    const { router } = renderRoute(
+      `/library?attention=open&${filter}&preview=case-1&field=title`,
+      http,
+    )
+    const choice = await screen.findByRole('radio', { name: 'Choose current value: Old title' })
+    await waitFor(() => expect(choice).toBeEnabled())
+    await user.click(choice)
+    await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'))
+    expect(http.recordDecision).toHaveBeenCalledOnce()
+  },
+)
+
+it('says when no matching question remains after an answer outside the filter', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  http.getAttention = vi.fn(async () => ({ total: 1, items: [attentionItem()] }))
+  const { router } = renderRoute(
+    '/library?attention=open&attentionLibrary=Audio&preview=case-1&field=title',
+    http,
+  )
+  await user.click(await screen.findByRole('radio', { name: 'Choose current value: Old title' }))
+  expect(await screen.findByText('No questions remain in this view.')).toBeVisible()
+  expect(router.state.location.search.preview).toBe('case-1')
+})
+
+it('stays on a decided field when its answer changes', async () => {
+  const title = detail.fields[0]
+  if (!title) throw new Error('title fixture required')
+  const user = userEvent.setup()
+  const http = createHttp()
+  const other = attentionItem({ id: 'case-2', title: 'Second Book' })
+  http.getAttention = vi.fn(async () => ({ total: 1, items: [other] }))
+  http.getCaseDetail = vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({
+    ...detail,
+    id,
+    fields: [
+      {
+        ...title,
+        classification: 'human_recorded' as const,
+        classificationCause: 'human_decided' as const,
+        needsAttention: false,
+        humanDecision: {
+          actor: 'owner',
+          application: 'apply' as const,
+          application_reason: null,
+          decision_id: 'decision-1',
+          destination: 'title' as const,
+          occurred_at: 1,
+          outcome: 'accept' as const,
+          proposal_id: 'proposal-1',
+          review_case_id: 'case-1',
+          selected_value: { kind: 'text' as const, value: 'New title' },
+          target_fingerprint: 'fingerprint-1',
+        },
+      },
+    ],
+  }))
+  const { router } = renderRoute('/library?attention=open&preview=case-1&field=title', http)
+  await user.click(await screen.findByRole('radio', { name: 'Choose current value: Old title' }))
+  await waitFor(() => expect(http.recordDecision).toHaveBeenCalledOnce())
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  })
+  expect(router.state.location.search.preview).toBe('case-1')
+})
+
+it('clears a typed search on Escape and closes the queue from an empty one', async () => {
+  const user = userEvent.setup()
+  const { router } = renderRoute('/library?attention=open', createHttp())
+  const box = within(await screen.findByLabelText('Attention queue')).getByRole('searchbox')
+  await user.type(box, 'Boo')
+  await waitFor(() => expect(router.state.location.search.q).toBe('Boo'))
+  await user.keyboard('{Escape}')
+  expect(box).toHaveValue('')
+  await waitFor(() => expect(router.state.location.search.q).toBeUndefined())
+  expect(router.state.location.search.attention).toBe('open')
+  expect(box).toHaveFocus()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(router.state.location.search.attention).toBeUndefined())
+})

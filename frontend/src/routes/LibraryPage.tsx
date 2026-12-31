@@ -547,6 +547,7 @@ export default function LibraryPage({
     search,
     queue,
     select: selectFromQueue,
+    selectedLibrary: detail.data?.target.library,
     selectedDestination: selected?.destination,
     selectedNeedsAttention: selected?.needsAttention === true,
   })

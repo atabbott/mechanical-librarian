@@ -14451,7 +14451,11 @@ def test_fetching_transition_browse_and_manual_recovery(
                             works_retry.click()
                     release_resyncs()
                     expect(
-                        page.get_by_role("heading", name="Works", exact=True)
+                        page.get_by_role(
+                            "heading",
+                            name="Attention" if attention else "Works",
+                            exact=True,
+                        )
                     ).to_be_visible()
                     expect(
                         page.get_by_text("Synthetic title", exact=True).first

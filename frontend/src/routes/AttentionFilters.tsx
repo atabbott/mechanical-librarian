@@ -44,6 +44,15 @@ export const AttentionFilters = ({
           type="search"
           value={queryText}
           onChange={(event) => runSearch(event.target.value)}
+          onKeyDown={(event) => {
+            // Escape clears typed text first; in an empty box it closes the
+            // queue, as it does from anywhere else in it.
+            if (event.key !== 'Escape' || !queryText) return
+            event.stopPropagation()
+            if (event.nativeEvent.isComposing) return
+            event.preventDefault()
+            runSearch('')
+          }}
         />
       </label>
       <details className="attention-filter-disclosure">

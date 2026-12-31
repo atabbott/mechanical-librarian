@@ -688,8 +688,9 @@ of what is typed.
 - Above 1024 pixels Attention stays beside the work in the work-list position.
   At compact widths, queue and work are separate steps. Back to Attention keeps
   the filters and undecided questions. Tab follows the page without a drawer
-  trap; Escape in the queue returns to All works. The review keys move between
-  questions while Attention is open and between fields in the full work.
+  trap; Escape in the queue returns to All works, or first clears a typed
+  search. The review keys move between questions while Attention is open and
+  between fields in the full work.
   Choosing a work brings its return control just below the masthead.
 - No page scrolls sideways at 1440, 884, 390 or 320 pixels in either theme. At
   200% text, Library, Policy, Activity and Settings keep every control

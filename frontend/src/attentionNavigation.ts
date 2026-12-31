@@ -11,10 +11,12 @@ export const useAttentionNavigation = ({
   search,
   queue,
   select,
+  selectedLibrary,
   selectedDestination,
   selectedNeedsAttention,
 }: {
   search: LibrarySearch
+  selectedLibrary: string | undefined
   selectedDestination: string | undefined
   selectedNeedsAttention: boolean
   queue: ReturnType<typeof useAttentionQueue>
@@ -27,21 +29,27 @@ export const useAttentionNavigation = ({
   }, [identity])
   const answering = useRef<string | null>(null)
   const answeredInQueue = useRef(false)
+  // Changing a decided or optional field leaves the owner where they are.
+  const answeredQuestion = useRef(false)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<{ identity: string; text: string } | null>(null)
   const filtering = Boolean(
     search.attentionLibrary ?? search.attentionField ?? search.attentionReason,
   )
-  const { attention, attentionItems } = queue
-  const index = attentionItems.findIndex(
-    (item) => item.id === search.preview && item.destination === selectedDestination,
-  )
+  const { attention, attentionItems, loadedItems } = queue
+  const isOpen = (item: AttentionQueueItem) =>
+    item.id === search.preview && item.destination === selectedDestination
+  const index = attentionItems.findIndex(isOpen)
+  // The open question's place among every row read. A filter can hide it
+  // from the queue, but its answer still moves on from here.
+  const place = loadedItems.findIndex(isOpen)
   const locating = Boolean(
     search.preview &&
     selectedDestination &&
     selectedNeedsAttention &&
     (!search.attentionField || search.attentionField === selectedDestination) &&
-    index < 0,
+    (!search.attentionLibrary || search.attentionLibrary === selectedLibrary) &&
+    place < 0,
   )
   // Filter searches consume empty pages too, without an unbounded eager read
   // of a large library. Counts remain explicitly about the loaded prefix.
@@ -62,13 +70,12 @@ export const useAttentionNavigation = ({
   const locatingAnswer =
     search.attention === 'open' &&
     locating &&
-    selectedNeedsAttention &&
-    (!search.attentionField || search.attentionField === selectedDestination) &&
     (attention.isPending || attention.hasNextPage) &&
     !attention.isError &&
     (attention.data?.pages.length ?? 0) < pageBudget
   const move = async (step: -1 | 1, answered?: CaseDetailView['fields']) => {
-    if (busy || attention.isPlaceholderData || search.attention !== 'open' || index < 0) return
+    if (busy || attention.isPlaceholderData || search.attention !== 'open') return
+    if (index < 0 && !(answered && answeredQuestion.current)) return
     setBusy(true)
     setNotice(null)
     const origin = identity
@@ -80,7 +87,7 @@ export const useAttentionNavigation = ({
         item.id !== search.preview ||
         answered.some((field) => field.destination === item.destination && field.needsAttention))
     const before = new Set(
-      attentionItems.slice(0, index + 1).map((item) => `${item.id}:${item.destination}`),
+      loadedItems.slice(0, place + 1).map((item) => `${item.id}:${item.destination}`),
     )
     try {
       let result = answered ? await attention.refetch() : attention
@@ -94,9 +101,7 @@ export const useAttentionNavigation = ({
           return
         }
         const items = attentionRows(result.data).filter(eligible)
-        const position = items.findIndex(
-          (item) => item.id === search.preview && item.destination === selectedDestination,
-        )
+        const position = items.findIndex(isOpen)
         const target = answered
           ? items.find((item) => !before.has(`${item.id}:${item.destination}`))
           : step === -1
@@ -138,6 +143,7 @@ export const useAttentionNavigation = ({
     beginAnswer: () => {
       answering.current = identity
       answeredInQueue.current = search.attention === 'open'
+      answeredQuestion.current = selectedNeedsAttention
     },
     notice:
       notice?.identity === identity
