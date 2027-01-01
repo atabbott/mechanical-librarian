@@ -21,6 +21,11 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** An ebook with no series now gets every
+  series a source lists for it, with their numbers, where it used to ask. It
+  still asks when their lists conflict, when a series is named after the author
+  or lists a dramatised, adapted or split edition, or when the book may be
+  several in one volume. An audiobook still gets the first (#3074).
 - Attention stays beside the work in place of the work list, with library,
   field and reason filters. Move through outstanding questions across books,
   skip without deciding, and advance after a confirmed answer while keeping

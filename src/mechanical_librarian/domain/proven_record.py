@@ -86,6 +86,7 @@ from mechanical_librarian.domain.metadata_report import (
     report_work_identity_context,
 )
 from mechanical_librarian.domain.proposal_set import (
+    ONE_WITNESS,
     LevelEvidence,
     names_another_book_than_the_link,
     owner_link_holds,
@@ -198,6 +199,39 @@ _COLLECTION: Final = re.compile(
     r"|[0-9]{1,3}[\t\n\r\f\v ]*[-\u2013\u2014][\t\n\r\f\v ]*[0-9]{1,3}",
     re.IGNORECASE,
 )
+# The closed words a source says "one volume of several books" by (ADR-0119,
+# #3074). A trilogy's or a collection's name is no such word here: "Book Two
+# of the Tide Trilogy" is one book.
+_COUNT: Final = "two|three|four|five|six|seven|eight|nine|ten|[1-9][0-9]?"
+_BOOK_RANGE: Final = (
+    rf"\b(?:books|volumes)\s+(?:one|{_COUNT}|[ivx]{{1,4}})"
+    rf"\s*(?:[-\u2013\u2014&,]|(?:and|to|through)\b)\s*(?:{_COUNT}|[ivx]{{1,4}})\b"
+)
+_ONE_VOLUME_WORDS: Final = (
+    r"\bomnibus\b|\b(?:in|into)\s+(?:(?:this\s+)?one|a\s+single)\s+volume\b"
+)
+_SEVERAL_BOOKS_TITLE: Final = re.compile(
+    rf"{_ONE_VOLUME_WORDS}|{_BOOK_RANGE}|\bbox(?:ed)?[ -]?sets?\b"
+    r"|\b(?:first|second|last|final)\s+half\s+of\b"
+    rf"|\b(?:{_COUNT})(?:\s+(?:complete\s+)?(?:books|novels|novellas)\s+in\s+"
+    r"|-in-)(?:one|1)\b(?!\s+(?!volume|book|edition|collection|bundle)\w)",
+    re.IGNORECASE,
+)
+# In a description the words count only beside the books they join, in one
+# sentence: "the first two books of the quartet in one volume".
+_ONE_VOLUME: Final = re.compile(
+    rf"{_ONE_VOLUME_WORDS}|\bsingle\s+volume\b(?!\s+(?:novel|novella|story)\b)"
+    r"|\b(?:one|single)-volume\s+(?:edition|collection)\b",
+    re.IGNORECASE,
+)
+_ITS_BOOKS: Final = re.compile(
+    rf"\b(?:both|all|{_COUNT})\s+(?:[\w'\u2019-]+\s+){{0,3}}"
+    rf"(?:books|novels|novellas|volumes|parts)\b|{_BOOK_RANGE}"
+    r"|\b(?:duology|trilogy|quartet|tetralogy)\b",
+    re.IGNORECASE,
+)
+# A source may wrap a sentence over lines, so only an empty line ends one alone.
+_SENTENCE_END: Final = re.compile(r"[.!?][\"'\u2019\u201d)]*\s|\n\s*\n")
 # Where an ISBN claim is the file's own statement about itself, not text a page
 # of the book prints (#3075).
 _METADATA_BASES: Final = frozenset({"package_metadata", "kindle_header"})
@@ -834,6 +868,44 @@ def names_collection(text: str) -> bool:
     return _COLLECTION.search(text) is not None
 
 
+def holds_several_books(
+    report: MetadataReport,
+    records: tuple[Record, ...],
+    offered: tuple[TargetSeries, ...],
+    level: LevelEvidence | None,
+) -> bool:
+    """Whether the evidence says this book is one volume of several, while the
+    offered series give it one book's number (ADR-0119, #3074).
+
+    The book, the cited records and every other record proven to be this book
+    are read, because the source that says so need not list the series.
+    """
+    if not any(
+        _ONE_POSITION.fullmatch((member.sequence or "").strip()) for member in offered
+    ):
+        return False
+    proven = (
+        (provider, candidate)
+        for provider in field_evidence_providers(report)
+        for candidate in (
+            provider.candidates if level is None else level.candidates(provider)
+        )
+        if record_proves_book(report, provider, candidate, level)
+    )
+    titles = [*book_titles(report)]
+    descriptions = [_target_text(report, TargetDestination.DESCRIPTION)]
+    for _, candidate in dict.fromkeys((*records, *proven)):
+        titles.extend(_record_texts(candidate, _TITLE_KINDS))
+        descriptions.extend(
+            _record_texts(candidate, frozenset({ClaimKind.DESCRIPTION}))
+        )
+    return any(_SEVERAL_BOOKS_TITLE.search(title) for title in titles) or any(
+        _ONE_VOLUME.search(sentence) and _ITS_BOOKS.search(sentence)
+        for text in descriptions
+        for sentence in _SENTENCE_END.split(text or "")
+    )
+
+
 def failed_lookup_kind(
     report: MetadataReport, records: Iterable[Record]
 ) -> ProviderQueryKind | None:
@@ -1220,7 +1292,7 @@ def proven_record_refusal(
     ``records`` are the provider records the value's alternative cites.
     ``offered`` is a series value's memberships. ``every`` keeps main's rule
     that every record is proven, strictly, for a list of several series
-    (#987).
+    (ADR-0119, #3074).
     """
     held = tuple(dict.fromkeys(records))
     if not held:
@@ -1265,7 +1337,7 @@ def proven_record_refusal(
             )
         ):
             return "series_position_in_collection"
-        if len(offered) == 1 and _author_grouping(report, held, offered[0].name):
+        if len(offered) == 1 and author_grouping(report, held, offered[0].name):
             return "series_author_grouping"
     proven = proof_records(
         report, held, level=level, every=every, field=field, main_title=main_title
@@ -1494,10 +1566,14 @@ def _words(text: str) -> list[str]:
 _WORD: Final = re.compile(r"\w+")
 
 
-def _author_grouping(
+def author_grouping(
     report: MetadataReport, records: tuple[Record, ...], series: str
 ) -> bool:
-    """Whether a series name holds a whole author name (#987 tells them apart)."""
+    """Whether a series name groups an author's books (ADR-0119, decision 11).
+
+    It holds a whole author name, or it is an author's name or one word of it
+    followed by "verse" or "universe" and one source alone gives it.
+    """
     authors = next(
         (
             field.value
@@ -1511,7 +1587,19 @@ def _author_grouping(
     names = [value for value in authors if type(value) is str]
     for _, candidate in records:
         names.extend(_record_texts(candidate, frozenset({ClaimKind.CREATOR})))
-    key = f" {' '.join(_words(series))} "
+    series_words = _words(series)
+    key = f" {' '.join(series_words)} "
+    # "The Herronverse", "Herron Universe" and "Herron's Universe" run together.
+    joined = "".join(series_words[series_words[:1] == ["the"] :])
+    alone = (
+        len(
+            {
+                ONE_WITNESS.get(provider.authority or "", provider.authority)
+                for provider, _ in records
+            }
+        )
+        == 1
+    )
     for name in names:
         for form in (comparison_author(name), comma_inverted_name(name)):
             if form is None:
@@ -1520,6 +1608,12 @@ def _author_grouping(
             # Either name order: "Ada Example" and "Example Ada".
             orders = {tuple(words), tuple(reversed(words))} if words else set()
             if any(f" {' '.join(order)} " in key for order in orders):
+                return True
+            if alone and any(
+                joined == f"{stem}{ending}"
+                for stem in {*words, *("".join(order) for order in orders)}
+                for ending in ("verse", "sverse", "universe", "suniverse")
+            ):
                 return True
     return False
 
@@ -1530,10 +1624,12 @@ __all__ = [
     "REFUSAL_PRECEDENCE",
     "ProvenRecordField",
     "any_failed_lookup_kind",
+    "author_grouping",
     "book_titles",
     "decorated_isbn_proof",
     "failed_lookup_kind",
     "first_refusal",
+    "holds_several_books",
     "item_languages",
     "main_title_isbn_proof",
     "names_collection",

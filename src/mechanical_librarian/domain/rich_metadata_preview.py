@@ -18,6 +18,9 @@ from typing import Final, Literal, TypeGuard, cast
 
 from mechanical_librarian.domain.agreed_series import (
     agreed_series,
+    lists_numbered_apart,
+    names_other_edition,
+    numbers_book_within_itself,
     title_gives_another_number,
 )
 from mechanical_librarian.domain.audiobook_decision_qualification import (
@@ -119,8 +122,10 @@ from mechanical_librarian.domain.proven_record import (
     EMPTY_TARGET_STATES,
     Record,
     any_failed_lookup_kind,
+    author_grouping,
     failed_lookup_kind,
     first_refusal,
+    holds_several_books,
     item_language_values,
     item_languages,
     language_classes,
@@ -151,7 +156,7 @@ RICH_PREVIEW_DESTINATIONS: Final = {
 _EMPTY: Final = frozenset(
     {TargetFieldState.MISSING, TargetFieldState.NULL, TargetFieldState.EMPTY}
 )
-# The options that write one series, the first of the chosen list.
+# The fill options that take the series the evidence agrees on.
 _FIRST_SERIES_OPTIONS: Final = frozenset({"primary_narrative", "source_order"})
 _ISBN13: Final = re.compile(r"^97[89][0-9]{10}$")
 _SUBTITLE_SEPARATORS: Final = (": ", " — ", " – ", " - ")
@@ -1162,19 +1167,20 @@ def _project_at(
             level,
             None if reason is not None else candidate,
             retained_claims,
+            genre_list,
         )
         if agreed is not None:
             return agreed
-        # A fill writes the first series alone and Automatic could not add the
-        # rest later, so an ebook's list of several is the owner's (ADR-0119).
+        # An ebook gets every series of the list (ADR-0119, #3074).
         if (
             reason is None
             and candidate is not None
             and proposal.media_kind != "audiobook"
-            and type(candidate.value.value) is tuple
-            and len(candidate.value.value) > 1
+            and target.state in EMPTY_TARGET_STATES
         ):
-            reason = "series_several_offered"
+            reason = _whole_list_refusal(
+                report, result, candidate, retained_claims, level
+            )
         if reason is not None:
             return _abstain(field, option, target, current, reason)
     if field == "subtitle" and destination == "automatic":
@@ -1266,15 +1272,17 @@ def _agreed_series_fill(
     level: LevelEvidence | None,
     chosen: ProposalAlternative | None,
     retained_claims: dict[str, _RetainedClaim],
+    genre_list: GenreList,
 ) -> RichFieldPreview | None:
     """The empty series the evidence agrees on, unless ``chosen`` starts with it
     already (ADR-0097, the agreed series amendment).
 
     It fills with the one agreed series, taken from an offered list that starts
-    with it. For an ebook that list holds nothing else, because Automatic could
-    not add the rest later (ADR-0119); offered only with others, the agreed
-    series leaves the choice to the owner. It cites every record that gives it, whichever list each is in, so
-    the record that proves the book is always among them.
+    with it. For an ebook that list holds nothing else. Where it is offered only
+    with others, the one list that holds them is written whole when all of it
+    may be (ADR-0119, #3074), and otherwise the choice is the owner's. The one
+    series cites every record that gives it, whichever list each is in, so the
+    record that proves the book is always among them.
     """
     if target.state not in EMPTY_TARGET_STATES or option not in _FIRST_SERIES_OPTIONS:
         return None
@@ -1294,12 +1302,33 @@ def _agreed_series_fill(
             if len(cast("tuple[TargetSeries, ...]", offer.value.value)) == 1
         )
         if offers and not alone:
-            return _abstain(
+            if chosen in offers:
+                return None
+            offer = offers[0]
+            if (
+                _automatic_series_abstention(
+                    report, result, offer, retained_claims, target, level
+                )
+                or _whole_list_refusal(report, result, offer, retained_claims, level)
+            ) is not None:
+                return _abstain(
+                    field,
+                    option,
+                    target,
+                    _data_value(target.value),
+                    "series_several_offered",
+                )
+            return _candidate_preview(
                 field,
                 option,
+                "automatic",
                 target,
-                _data_value(target.value),
-                "series_several_offered",
+                proposal,
+                offer,
+                _series_fill(report, offer, retained_claims, level)[1],
+                None,
+                False,
+                genre_list,
             )
         offers = alone
     if not offers or chosen in offers:
@@ -1313,21 +1342,22 @@ def _agreed_series_fill(
     # Two records proven to be this book that give different series ask,
     # however many sources agree on one of them (#3014). One proven only by its
     # main title and authors disputes only what fills through such a proof.
-    if _proven_series_disagrees(
-        report,
-        result,
-        offer,
-        retained_claims,
-        level,
-        main_title=agreed_series(report, level, main_title=False) is None,
-    ):
-        return _abstain(
-            field,
-            option,
-            target,
-            _data_value(target.value),
-            "series_conflicting_membership",
+    reason = (
+        "series_conflicting_membership"
+        if _proven_series_disagrees(
+            report,
+            result,
+            offer,
+            retained_claims,
+            level,
+            main_title=agreed_series(report, level, main_title=False) is None,
         )
+        else None
+        if proposal.media_kind == "audiobook"
+        else _whole_list_refusal(report, result, offer, retained_claims, level)
+    )
+    if reason is not None:
+        return _abstain(field, option, target, _data_value(target.value), reason)
     return RichFieldPreview(
         field,
         option,
@@ -1663,7 +1693,13 @@ def _candidate_preview(
                 if proposal.media_kind == "audiobook"
                 else [*current, *(item for item in desired if not _held(item, current))]
             )
-        if option == "all_qualified":
+        # An ebook's empty field takes every series of the list (ADR-0119,
+        # #3074); an audiobook's takes the first.
+        first_only = (
+            proposal.media_kind == "audiobook"
+            or target.state not in EMPTY_TARGET_STATES
+        )
+        if first_only and option == "all_qualified":
             desired = (candidate.value.value[0],)
             if _data_value(desired) == current:
                 return RichFieldPreview(
@@ -1689,14 +1725,14 @@ def _candidate_preview(
                 candidate.evidence_references,
                 _candidate_combination_ids(proposal, candidate),
             )
-        if option == "primary_narrative":
+        if first_only and option == "primary_narrative":
             member = _combination_member(proposal, TargetDestination.SERIES)
             if member is None:
                 return _abstain(
                     field, option, target, current, "atomic_bundle_unavailable"
                 )
             desired = (member.value.value[0],)
-        if option in {"source_order", "primary_narrative"}:
+        if first_only and option in {"source_order", "primary_narrative"}:
             desired = (candidate.value.value[0],)
     if _data_value(desired) == current:
         return RichFieldPreview(
@@ -1933,7 +1969,7 @@ def _automatic_series_abstention(
     """Reject only unsafe evidence that could have elected this series value.
 
     An empty field takes the one-proven-record rule (#1311); a list of several
-    series there still needs every record proven, until #987. A populated
+    series there still needs every record proven (ADR-0119). A populated
     field keeps the rule that every cited record is proven.
     """
     if candidate is None:
@@ -2081,7 +2117,8 @@ def _proven_series_disagrees(
     The candidate can be the only series of a safe combination because the
     other one's name or number stands in the title, which says nothing against
     it (#3014). A series that could not itself fill the field is no
-    disagreement.
+    disagreement. An ebook's list, written whole, is none with itself: one that
+    names a series and its trilogy keeps both (ADR-0119, #3074).
     """
     return any(
         not series_bundle_dominates(
@@ -2099,8 +2136,50 @@ def _proven_series_disagrees(
         is None
         for other in result.alternatives
         if other.value.kind is ProposalValueKind.SERIES
+        and (report.audio is not None or other.alternative_id != candidate.alternative_id)
         for series in cast("tuple[TargetSeries, ...]", other.value.value)
     )
+
+
+def _whole_list_refusal(
+    report: MetadataReport,
+    result: ProposalResult,
+    candidate: ProposalAlternative,
+    retained_claims: dict[str, _RetainedClaim],
+    level: LevelEvidence | None,
+) -> str | None:
+    """Why an ebook's offered list may not be written whole, or None (#3074).
+
+    No series of it may list a dramatised, adapted or split edition. One
+    series alone is otherwise whole. Several are written only where no other
+    offer holds a series they lack, no cited record or title gives one another
+    number, none groups an author's books, nothing says the book is a volume of
+    several, and Audiobookshelf keeps each apart by its name.
+    """
+    offered = cast("tuple[TargetSeries, ...]", candidate.value.value)
+    if any(names_other_edition(series.name) for series in offered):
+        return "series_other_edition"
+    if len(offered) == 1:
+        return None
+    records = _cited_records(candidate.evidence_references, retained_claims)
+    if any(
+        not series_bundle_dominates(candidate.value, other.value)
+        for other in result.alternatives
+        # A list naming a series and its trilogy is no dispute with itself.
+        if other.alternative_id != candidate.alternative_id
+    ) or (
+        any(title_gives_another_number(report, series) for series in offered)
+        or lists_numbered_apart(records, offered)
+    ):
+        return "series_conflicting_membership"
+    if any(author_grouping(report, records, series.name) for series in offered):
+        return "series_author_grouping"
+    if numbers_book_within_itself(report, offered) or holds_several_books(
+        report, records, offered, level
+    ):
+        return "series_several_books"
+    names = {canonical_text(TargetDestination.SERIES, item.name) for item in offered}
+    return None if len(names) == len(offered) else "series_several_offered"
 
 
 def _proof_references(
@@ -2983,7 +3062,7 @@ def project_f20_automatic_decision_value(
         values = candidate_value["value"]
         if current_value is not None or candidate_value["kind"] != "series" or type(values) is not list or not values:
             raise RichMetadataPreviewError("rich automatic projection is invalid")
-        return {"kind": "series", "value": [values[0]]}
+        return {"kind": "series", "value": list(values)}
     if field == "isbn_form":
         if candidate_value["kind"] != "text" or type(candidate_value["value"]) is not str:
             raise RichMetadataPreviewError("rich automatic projection is invalid")
@@ -3111,6 +3190,9 @@ def project_audiobook_automatic_decision_value(
             raise RichMetadataPreviewError("rich automatic projection is invalid")
         projected = {"kind": "text", "value": value}
     else:
+        # An audiobook's fill writes the first series of the list (#3074).
+        if field == "series" and type(candidate_value["value"]) is list:
+            candidate_value = {**candidate_value, "value": candidate_value["value"][:1]}
         projected = project_f20_automatic_decision_value(
             field,
             "safe_plain_text" if option == "replace_safe_plain_text" else option,

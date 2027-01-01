@@ -204,6 +204,8 @@ _RICH_REFUSAL_REASONS = {
             *_PROVEN_RECORD_REFUSALS,
             "series_position_in_collection",
             "series_author_grouping",
+            "series_other_edition",
+            "series_several_books",
         }
     ),
     "genres": frozenset(

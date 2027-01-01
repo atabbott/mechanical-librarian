@@ -26,6 +26,7 @@ from mechanical_librarian.domain.metadata_policy import (
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
+    FieldState,
     FileFacts,
     LocalClaim,
     MetadataReport,
@@ -223,6 +224,42 @@ def _candidate(
         f"{provider}-work",
         _claims(provider, identity, **claims),  # type: ignore[arg-type]
         evidence,
+    )
+
+
+def _with_series(
+    candidate: ProviderCandidate, *series: tuple[str, str | None]
+) -> ProviderCandidate:
+    """The record with this list of series in place of its own. A series
+    without a number has an absent one, as the sources give it."""
+    claims = tuple(
+        ProviderClaim.create(
+            provider=candidate.work_identity.removesuffix("-work"),
+            candidate=candidate.identity,
+            kind=kind,
+            value=value,
+            state=FieldState.ABSENT if value is None else FieldState.VALID,
+            scope=ClaimScope.WORK,
+            applicability="not_applicable",
+            raw_order=20 + 2 * index + offset,
+        )
+        for index, pair in enumerate(series)
+        for offset, (kind, value) in enumerate(
+            zip((ClaimKind.SERIES, ClaimKind.SERIES_SEQUENCE), pair, strict=True)
+        )
+    )
+    kinds = {ClaimKind.SERIES, ClaimKind.SERIES_SEQUENCE}
+    return replace(
+        candidate,
+        claims=tuple(
+            sorted(
+                (
+                    *(claim for claim in candidate.claims if claim.kind not in kinds),
+                    *claims,
+                ),
+                key=lambda claim: claim.raw_order,
+            )
+        ),
     )
 
 

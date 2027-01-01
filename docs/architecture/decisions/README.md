@@ -77,7 +77,7 @@ status line that says who accepted it and when.
 | [0064](0064-audiobook-provider-evidence-vocabularies.md) | accepted; amended by 0088; amendment accepted 2026-12-24 | Admit audiobook evidence vocabularies and corroboration rules |
 | [0065](0065-language-equivalence-classes.md) | accepted; amended for display names, automatic respelling, tag case, own names, the two-source fill and the two-source replacement; #2992 amendment accepted 2026-12-29 | Group language codes by base and script |
 | [0066](0066-multi-file-audiobook-composition.md) | accepted; amendment accepted 2026-12-25 | Compose multi-file audiobooks into one evidence set |
-| [0067](0067-decoration-equivalence-and-compound-admission.md) | accepted; amended for bracketed identifiers; amended by 0070 and 0096; amendment accepted 2026-12-24; #2992 and #2999 amendments accepted 2026-12-29 | Elect decoration-equivalent titles; admit one author-prefix compound |
+| [0067](0067-decoration-equivalence-and-compound-admission.md) | accepted; amended for bracketed identifiers; amended by 0070 and 0096; amendment accepted 2026-12-24; #2992 and #2999 amendments accepted 2026-12-29; #3076 amendment accepted 2027-01-01 | Elect decoration-equivalent titles; admit one author-prefix compound |
 | [0068](0068-latin-combining-mark-work-identity.md) | accepted | Admit Latin combining-mark work identity |
 | [0069](0069-audiobook-review-cases-and-terminal-outcomes.md) | accepted; amended by 0089; amendment accepted 2026-12-24 | Form audiobook review cases and caseless terminals |
 | [0070](0070-isbn-backed-series-identity.md) | accepted; amendment 1 accepted 2026-12-25 | Format source-attested ISBN identity only for automatic series fill |
@@ -129,6 +129,6 @@ status line that says who accepted it and when.
 | [0116](0116-cut-releases-from-main-on-a-temporary-release-branch.md) | accepted | Cut releases from main and tag them on a temporary release branch |
 | [0117](0117-keep-activity-facts-in-their-own-file.md) | accepted | Keep Activity facts in their own file |
 | [0118](0118-a-genre-list-for-each-library.md) | accepted 2026-12-27; Amendment 1 accepted 2026-12-29 | Give each library a genre list, starting from a shipped one |
-| [0119](0119-one-identity-for-each-series.md) | accepted | Give each series one identity and keep every series a source gives |
+| [0119](0119-one-identity-for-each-series.md) | accepted; #3074 amendment accepted 2027-01-01 | Give each series one identity and keep every series a source gives |
 | [0120](0120-limit-what-the-reviewer-spends.md) | accepted; amendment accepted 2026-12-28 | Limit what the reviewer spends in a month |
 | [0121](0121-count-the-files-on-a-mount.md) | accepted 2026-12-27; amendment accepted 2026-12-28 | Count the book files on a mount beside Audiobookshelf's lists |

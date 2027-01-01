@@ -19,8 +19,6 @@ from mechanical_librarian.domain.metadata_policy import (
     resolve_policy,
 )
 from mechanical_librarian.domain.metadata_report import (
-    ClaimKind,
-    ClaimScope,
     MetadataReport,
     ProviderCandidate,
     TargetDestination,
@@ -45,7 +43,6 @@ from mechanical_librarian.domain.shadow_outcome import (
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.owner_links import LINKED_TITLE
-from tests.support.proposal_evidence import _claim
 from tests.support.proven_record_reports import (
     _AGREEING_BESIDE_THE_LINK,
     _SERIES,
@@ -55,6 +52,7 @@ from tests.support.proven_record_reports import (
     _candidate,
     _ebook,
     _linked,
+    _with_series,
 )
 
 _NAMED_TITLE = "Real Tigers: Slough House Book 3"
@@ -112,34 +110,6 @@ def _cited(report: MetadataReport, field: RichFieldPreview) -> set[str]:
         for claim in candidate.claims
         if claim.reference in field.source_evidence_references
     }
-
-
-def _with_series(
-    candidate: ProviderCandidate, *series: tuple[str, str]
-) -> ProviderCandidate:
-    """The record with this list of series in place of its own."""
-    claims = tuple(
-        _claim(
-            candidate.work_identity.removesuffix("-work"),
-            candidate.identity,
-            kind,
-            value,
-            scope=ClaimScope.WORK,
-            order=20 + 2 * index + offset,
-        )
-        for index, pair in enumerate(series)
-        for offset, (kind, value) in enumerate(
-            zip((ClaimKind.SERIES, ClaimKind.SERIES_SEQUENCE), pair, strict=True)
-        )
-    )
-    kinds = {ClaimKind.SERIES, ClaimKind.SERIES_SEQUENCE}
-    return replace(
-        candidate,
-        claims=(
-            *(claim for claim in candidate.claims if claim.kind not in kinds),
-            *claims,
-        ),
-    )
 
 
 def _two(
