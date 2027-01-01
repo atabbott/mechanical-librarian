@@ -387,3 +387,51 @@ export const completionOutcome = (field: ReviewField) =>
         : field.humanDecision?.outcome === 'accept'
           ? 'Proposed value chosen'
           : 'Decided'
+
+// Bind a press to the exact field shown, including its cover or pin guards.
+export function fieldCommand(
+  field: ReviewField,
+  outcome: DecisionCommand['outcome'],
+  selectedValue: DecisionCommand['selectedValue'],
+  idempotencyKey: string,
+  authoredDescription?: DecisionCommand['authoredDescription'],
+): DecisionCommand {
+  return {
+    destination: field.destination,
+    outcome,
+    proposalId: field.proposalId,
+    selectedValue: selectedValue ?? null,
+    targetFingerprint: field.targetFingerprint,
+    offerDigest: field.offerDigest,
+    idempotencyKey,
+    ...(field.coverConsideration
+      ? {
+          considerationId: field.coverConsideration.id,
+          coverConfirmation: {
+            expected_selection_id: field.currentCoverSelectionId ?? null,
+            confirm_unverified_match:
+              outcome === 'accept' &&
+              field.coverConsideration.candidates.some(
+                (candidate) =>
+                  candidate.artifactId === selectedValue?.value &&
+                  candidate.matchState === 'match_not_confirmed',
+              ),
+          },
+        }
+      : {}),
+    ...(authoredDescription ? { authoredDescription } : {}),
+    ...(outcome === 'pin' ? { expectedDecisionId: field.humanDecision?.decision_id ?? null } : {}),
+  }
+}
+
+export const contextualEditable = (field: ReviewField) =>
+  field.inventoryRole === 'contextual' &&
+  (field.destination === 'subtitle' || field.destination === 'publisher') &&
+  field.classificationCause === 'nothing_to_decide' &&
+  !field.manualHold &&
+  !field.pin &&
+  !field.notices.includes('policy_ignored') &&
+  field.proposedValues.length === 0 &&
+  !!field.ownerControl?.entry &&
+  typeof field.ownerControl.current === 'string' &&
+  field.ownerControl.current.length > 0

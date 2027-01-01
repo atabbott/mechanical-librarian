@@ -109,6 +109,16 @@ def test_unknown_names_page_by_a_cursor_bound_to_the_revision(tmp_path: Path) ->
             shelves[GENRE_UNKNOWN_PER_PAGE:]
         )
         assert second["cursor"] is None
+        # Exact-token resume avoids walking the first 100 names.
+        selected = service.unknown(LABELS, LIBRARY, None, name_token(shelves[-1]))
+        assert [row["name"] for row in selected["names"]] == [shelves[-1]]
+        assert selected["total"] == 1 and selected["cursor"] is None
+        gone = service.unknown(LABELS, LIBRARY, None, name_token("Gone shelf"))
+        assert gone["names"] == [] and gone["total"] == 0
+        with pytest.raises(GenreListRefused) as combined:
+            service.unknown(LABELS, LIBRARY, cursor, name_token(shelves[-1]))
+        assert combined.value.code == "invalid"
+
         with pytest.raises(GenreListRefused) as malformed:
             service.unknown(LABELS, LIBRARY, "0.not-a-cursor")
         assert malformed.value.code == "invalid"

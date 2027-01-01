@@ -111,8 +111,8 @@ Sign-in has Show password and says whether the password was wrong or the device
 must wait five minutes after too many attempts. The app has no password reset
 ([Forgotten owner password](../operations/deployment.md#forgotten-owner-password)).
 Signing in returns to the page you opened, or to Library, and opening the
-address while signed in goes straight to Library. Attention has no page of its
-own: an old `/attention` address opens Library with Attention open.
+address while signed in opens Library. An old `/attention` address opens
+Library with Attention open.
 
 The masthead holds still while the live-update and preparation status change. It
 stays at the top unless taller than a sixth of the window, so it never covers
@@ -127,12 +127,12 @@ do. Its status and code are under Technical detail.
 
 An older response never replaces a newer selection. While a newer read is
 pending, the last content stays, marked busy with its controls inert. The page
-announces the new route only when the read settles. Your actions take priority
-over background refreshes. While preparation publishes works, an active tab
+announces the new route once the read settles. Your actions come before
+background refreshes. While preparation publishes works, an active tab
 refreshes Library and Attention at most once every 1.5 seconds. After 10
-seconds without input, a tab refreshes only the preparation panel. It reads
-Library again on your next input or when the tab returns to the foreground. An
-unknown review path shows a recovery state, not an error.
+seconds without input, a tab refreshes only the preparation panel until your
+next input or its return to the foreground. An unknown review path shows a
+recovery state, not an error.
 
 ## Preparation and source status
 
@@ -142,20 +142,20 @@ progress", which reads "still to prepare" once preparation has stopped. Ready
 to browse and in progress always show. The others hide at zero; an unknown
 count reads `…`. Counts describe the run's books as they stand. Each stage bar
 counts books that first reached it in this run. A book that could not finish
-stops at its last stage. Bars glide to each new count. The status line's wipe
-plays only when the run's state changes. Recent completions record each book's
-first finish in one row: the title, linked into Library, then "Prepared" or
-"Couldn't finish". A rate in works a minute appears only while running.
+stops at its last stage. Bars glide to each new count. Recent completions
+record each book's first finish in one row: the title, linked into Library,
+then "Prepared" or "Couldn't finish". A rate in works a minute appears only
+while running.
 
 The masthead's background-work icon fills while libraries are prepared and
 marks what needs you. Its popover shows each library's scan state and works
-checked, or why it stopped and its next automatic scan, marks a library
-outside the run, and offers Scan now and Pause. Pause stops new scans. Waiting source lookups keep their schedule. The popover fits the window
-below the masthead and scrolls inside itself. `Escape` closes it
-and returns focus to its trigger. The popover disables a pending command
-instead of removing it, so focus stays put and a second press sends nothing.
-When no answer confirms a command's result, the popover shows the refreshed
-state, says no answer came back and offers no retry.
+checked, or why it stopped and its next automatic scan, marks a library outside
+the run, and offers Scan now and Pause, which stops new scans. Waiting source
+lookups keep their schedule. The popover fits the window, scrolls inside
+itself, and `Escape` closes it and returns focus to its trigger. It disables a
+pending command instead of removing it, so focus stays put and a second press
+sends nothing. When no answer confirms a command's result, it shows the
+refreshed state, says no answer came back and offers no retry.
 
 These controls retry different things:
 
@@ -265,15 +265,17 @@ selectors and shows their active count. Clear filters works while closed.
 Scope survives selection, Evidence, History and Back. All works restores the
 full list; progress links open matching queues.
 
-Counts distinguish questions and works, saying “loaded” until exhausted.
-Filters read bounded batches, including empty pages. Load more attention
-continues, focusing the first new row; further pages may introduce reasons.
-Empty scopes offer Clear filters without claiming global completion.
+Counts distinguish questions and works, saying “loaded” until exhausted. Load
+more attention reads further pages, which may introduce reasons, and focuses
+the first new row. Empty scopes offer Clear filters without claiming
+completion.
 
-Previous question, Next question and Skip for now leave fields undecided.
-Answers advance within scope only after exact confirmation; failures stay put.
-The final answer stays inspectable. The full ribbon and editor remain available.
-Asked-again fields and covers show why, with the earlier answer and date.
+Previous and Next question only navigate. Skip for now sets one question aside,
+unanswered, until you restore it or leave Attention. The review counts this
+view's confirmed answers and skips. Confirmed answers advance within scope;
+failures stay put. Review last answer reopens the recorded choice, and Return
+to review goes back. The recorded field stays named on that work. The final
+answer, full ribbon and editor stay available.
 
 ## Deciding a field
 
@@ -298,7 +300,10 @@ Field tabs remain after decisions and show status:
 Empty fields with no proposal sit behind one `Show N more fields` tab, and
 fields with nothing to decide in one closed panel headed `No change:` and their
 names. The heading counts any field waiting, unavailable or pinned; each row
-gives its value and reason, unchanged rows a pin.
+gives its value and reason, unchanged rows a pin. An unchanged Subtitle or
+Publisher, unless pinned or set to Ignore, has Edit. It opens over the selected
+field, keeping its draft in this tab. If the field changes, review it before
+recording.
 
 The canvas shows the question, its reason and choices under Keep current value
 and Choose a new value. Cards carry known sources, Evidence and a pin.
@@ -306,6 +311,9 @@ and Choose a new value. Cards carry known sources, Evidence and a pin.
 by your settings. Other source values appear when available or unreadable.
 Writing to your library appears only for a recorded change. Notices do not
 repeat reasons or write safeguards; disclosures never choose values.
+
+On a returning field or cover, Why again? shows the earlier answer and day,
+what changed or that it is unknown, and what you can do now.
 
 At a wider [Book matching](../reference/configuration.md#book-matching) value,
 a field needing you may offer "same title and author" values.
@@ -697,11 +705,10 @@ of what is typed.
 
 - Above 1024 pixels Attention stays beside the work in the work-list position.
   At compact widths, queue and work are separate steps. Back to Attention keeps
-  the filters and undecided questions. Tab follows the page without a drawer
-  trap; Escape in the queue returns to All works, or first clears a typed
-  search. The review keys move between questions while Attention is open and
-  between fields in the full work.
-  Choosing a work brings its return control just below the masthead.
+  the filters and undecided questions. Escape in the queue returns to All
+  works, or first clears a typed search. The review keys move between questions
+  while Attention is open and between fields in the full work. Choosing a work
+  brings its return control just below the masthead.
 - No page scrolls sideways at 1440, 884, 390 or 320 pixels in either theme. At
   200% text, Library, Policy, Activity and Settings keep every control
   reachable inside its container at every width, and Activity rows fold into

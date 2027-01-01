@@ -25476,7 +25476,7 @@
     },
     "/api/v1/library/genres/unknown": {
       "get": {
-        "description": "A further page of unknown names, bound to the list's revision.",
+        "description": "A page of unknown names, or one exact name by its opaque token.",
         "operationId": "library_genre_unknown_api_v1_library_genres_unknown_get",
         "parameters": [
           {
@@ -25505,6 +25505,23 @@
                 }
               ],
               "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "name",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Name"
             }
           }
         ],

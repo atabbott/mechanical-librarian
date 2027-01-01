@@ -320,11 +320,23 @@ describe('when no further choice is sent', () => {
     expect(work.sent()).toEqual(['accept title'])
   })
 
+  it('tries again the named field’s choice, not the last one that failed', async () => {
+    const work = await threeFields('title')
+    for (const field of ['title', 'subtitle'] as const) {
+      work.choose(field)
+      await work.answer(field, { failure: new ApiError(503, 'persistence') })
+    }
+    act(() => work.controller().retry('title'))
+    await work.answer('title')
+    expect(work.sent()).toEqual(['accept title', 'accept subtitle', 'accept title'])
+    expect(work.controller().phase('subtitle')?.phase).toBe('failed')
+  })
+
   it('sends no second choice for a field while its first is tried again', async () => {
     const work = await threeFields('title')
     work.choose('title')
     await work.answer('title', { failure: new ApiError(503, 'persistence') })
-    act(() => work.controller().retry())
+    act(() => work.controller().retry('title'))
     expect(work.choose('title', { outcome: 'keep_current' })).toBe(false)
     await work.answer('title')
     expect(work.sent()).toEqual(['accept title', 'accept title'])

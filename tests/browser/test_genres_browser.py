@@ -1564,3 +1564,58 @@ def test_the_result_line_keeps_its_place_and_focus_from_part_way_to_done(
         assert _body_frames(page) == 0
         assert page.evaluate(_NO_SIDEWAYS_SCROLL)
         assert served.errors == []
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_a_later_unknown_resumes_after_reload_and_back_without_bulk_reads(
+    browser: Browser, tmp_path: Path, width: int
+) -> None:
+    shelves = tuple(f"Shelf {index:03d}" for index in range(105))
+    with _served(browser, tmp_path, width=width, works=((shelves, None),)) as served:
+        page = served.page
+        reads: list[str] = []
+        page.on(
+            "request",
+            lambda request: (
+                reads.append(request.url) if "/genres/unknown?" in request.url else None
+            ),
+        )
+        field = page.get_by_role("searchbox", name="Search genres and names")
+        field.fill("Shelf 104")
+        _row(page, "Names", "Shelf 104").click()
+        expect(_heading(page, "Shelf 104")).to_be_visible()
+        selected = page.url
+        assert "q=" not in selected and "Shelf" not in selected
+        page.reload()
+        expect(_heading(page, "Shelf 104")).to_be_visible()
+        # The filter is retained in the history entry, including on phones
+        # where the list is behind the open detail.
+        expect(page.locator('.genres-page input[type="search"]')).to_have_value(
+            "Shelf 104"
+        )
+        page.get_by_role("link", name="Policy", exact=True).click()
+        page.go_back()
+        expect(_heading(page, "Shelf 104")).to_be_visible()
+        expect(page.locator('.genres-page input[type="search"]')).to_have_value(
+            "Shelf 104"
+        )
+        assert page.url == selected
+        if width == 390:
+            page.get_by_role("button", name="All genres", exact=True).click()
+            expect(field).to_be_visible()
+            expect(field).to_have_value("Shelf 104")
+        assert reads and all(
+            "name=" + name_token("Shelf 104") in read for read in reads
+        )
+        assert all("cursor=" not in read for read in reads)
+        # A copied link has no filter but still opens exactly the named row.
+        page.goto(_VIEW_URL + "&open=name:" + name_token("Shelf 103"))
+        expect(_heading(page, "Shelf 103")).to_be_visible()
+        page.goto(_VIEW_URL + "&open=name:" + name_token("Gone shelf"))
+        expect(
+            page.get_by_text("This name is no longer in this library’s unknown names.")
+        ).to_be_visible()
+        expect(page.get_by_role("button", name="Leave out", exact=True)).to_have_count(
+            0
+        )
+        assert served.changes == []

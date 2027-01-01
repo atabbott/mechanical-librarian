@@ -49,6 +49,12 @@ brackets are GitHub issues.
   ask (#3075).
 - Opening, searching and filtering Activity no longer runs the check of its
   stored history, which now runs between requests (#3069).
+- Attention counts answers confirmed in this review and questions skipped for
+  later. Restore skips, including the last question, or review the last answer
+  and return to your place without undoing it (#3071).
+- Added brief transitions for confirmed answers, local detail, save feedback,
+  overlays and compact Library steps. Either reduced-motion setting keeps the
+  feedback without the movement (#1517).
 - **Derived regeneration required.** When two sources that are both this book
   give different series, Automatic now asks. It could write one of them when
   the title held the other's name, as "Tide Cycle and the Glass Harbour" holds
@@ -58,13 +64,22 @@ brackets are GitHub issues.
   book's ISBN or ASIN. A title, author, language or other value only it gives
   asks instead, with the linked book's value offered, and so does a linked title
   that adds a volume number (#2936).
+- Find this book keeps an open query and its results when preparation replaces
+  the same work's review (#2935).
+- Genres reopens the selected unknown name after Reload or Back, including names
+  beyond the first page, and keeps the library and filter (#2966).
 - **Derived regeneration required.** A book whose own name holds a word such as
   "Translation", "Adaptation" or "Abridged" can be matched again. The word now
   refuses a record only where it labels the edition, as in "(Abridged)" or ": A
   New Translation" (#3004).
+- Subtitle and Publisher can be edited beside their pin under No change when
+  owner entry is available. Close keeps the draft in this tab; a changed field
+  must be reviewed before recording it (#1527).
 - **Derived regeneration required.** Saving a wider Book matching now also fills
   empty descriptions, genres and series on finished books that had nothing left
   to decide. They used to wait for their next read (#2927).
+- Returning questions offer “Why again?” beside the field, separating your
+  earlier answer, what changed and what to do now (#3072).
 - **Derived regeneration required.** A source tag, or an author named by a
   source or the file, with a hidden character no longer stops the whole book
   from being prepared. That tag is left out, and an author, narrator or series

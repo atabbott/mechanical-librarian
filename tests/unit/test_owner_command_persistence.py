@@ -1698,8 +1698,8 @@ def test_resume_shown_on_a_successor_requests_a_return_that_completes(
 
 
 # R11 F-B: a contextual row (a current value, nothing retained to compare)
-# offers no controls, so the case projects no owner entry for it and the store
-# refuses one; a selectable field with no eligible alternative keeps its entry.
+# offers a focused owner editor for Subtitle and Publisher (#1527);
+# a selectable field with no eligible alternative keeps its existing entry.
 def _record_entry(store: OwnerStore, destination: str, value: str, key: str):
     from mechanical_librarian.application.review_web import RecordHumanDecision
 
@@ -1717,21 +1717,21 @@ def _record_entry(store: OwnerStore, destination: str, value: str, key: str):
 
 
 @pytest.mark.parametrize("destination", ["subtitle", "publisher"])
-def test_a_contextual_field_offers_and_takes_no_owner_value(
+def test_a_contextual_field_offers_and_records_owner_value(
     tmp_path: Path, destination: str
 ) -> None:
     store = OwnerStore(tmp_path, rewritten(genre_report(), **{destination: "As Read"}))
     try:
         field = _field(store, destination)
-        assert (field["inventory_role"], field["owner_control"]) == ("contextual", None)
-        assert "enter your own" not in str(field["classification_reason"])
+        assert field["inventory_role"] == "contextual"
+        control = cast("dict[str, object]", field["owner_control"])
+        assert control["entry"] is not None
+        assert control["current"] == "As Read"
+        assert control["clear"] is True
         before = _rows(store)
-        with pytest.raises(ReviewWebError) as error:
-            _record_entry(
-                store, destination, "Typed Value", f"contextual-{destination}"
-            )
-        assert error.value.code == "unsupported"
-        assert _rows(store) == before
+        _record_entry(store, destination, "Typed Value", f"contextual-{destination}")
+        assert _rows(store) > before
+        assert store.patches == []
         # A1: the title, selectable with no eligible alternative, is unchanged.
         title = _field(store, "title")
         assert title["inventory_role"] == "primary"
@@ -2833,3 +2833,110 @@ def test_other_fields_carry_no_copy_in_history(store: OwnerStore) -> None:
         "previous_formatted" not in item and "selected_formatted" not in item
         for item in items
     )
+
+
+@pytest.mark.parametrize("destination", ["subtitle", "publisher"])
+@pytest.mark.parametrize("hold", ["pinned", "suspended", "ignored"])
+def test_contextual_entry_refuses_unavailable_rows(
+    tmp_path: Path, destination: str, hold: str
+) -> None:
+    report = rewritten(genre_report(), **{destination: "As Read"})
+    store = OwnerStore(tmp_path, report)
+    try:
+        if hold == "pinned":
+            store.decide("pin", destination=destination)
+        elif hold == "suspended":
+            store.repository.suspend_field_effect_capability(
+                scope="destination",
+                connection=report.target.connection,
+                destination=destination,
+                reason="field_unavailable",
+                changed_at=store.clock(),
+            )
+        else:
+            active = MetadataPolicyProfile.builtin()
+            profile = MetadataPolicyProfile.create(
+                "Ignored field",
+                dict(active.options),
+                dict(active.destinations)
+                | {
+                    (
+                        "publisher_preference"
+                        if destination == "publisher"
+                        else destination
+                    ): "ignore"
+                },
+            )
+            store.resolved = resolve_policy(profile, report.target.library)
+            store.repository.create_metadata_policy_draft(profile.canonical_json)
+            store.repository.activate_metadata_policy(
+                profile.policy_id,
+                active.policy_id,
+                (
+                    (
+                        report.target.library,
+                        store.resolved.resolved_id,
+                        store.resolved.canonical_json,
+                    ),
+                ),
+                store.clock(),
+                expected_active_generation=1,
+            )
+            store.publish(report)
+        field = _field(store, destination)
+        assert field["inventory_role"] == "contextual"
+        assert field["owner_control"] is None
+        before = _rows(store)
+        with pytest.raises(ReviewWebError) as error:
+            _record_entry(
+                store, destination, "Typed Value", f"contextual-blocked-{hold}"
+            )
+        assert error.value.code == "unsupported"
+        assert _rows(store) == before
+        assert store.patches == []
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("destination", ["subtitle", "publisher"])
+def test_contextual_entry_clear_and_stale_guard(
+    tmp_path: Path, destination: str
+) -> None:
+    report = rewritten(genre_report(), **{destination: "As Read"})
+    store = OwnerStore(tmp_path, report)
+    try:
+        field = _field(store, destination)
+        case_id = store.case.review_case_id
+        RecordHumanDecision(store.repository, clock=store.clock).run(
+            case_id,
+            proposal_id=str(field["proposal_id"]),
+            target_fingerprint=str(field["target_fingerprint"]),
+            destination=destination,
+            actor="owner",
+            outcome="owner_entered",
+            selected_value={"kind": "empty", "value": None},
+            idempotency_key="clear-contextual-field",
+        )
+        assert _field(store, destination)["human_decision"]["selected_value"] == {
+            "kind": "empty",
+            "value": None,
+        }
+        assert store.patches == []
+        store.publish(rewritten(report, **{destination: "Changed Elsewhere"}))
+        before = _rows(store)
+        with pytest.raises(ReviewWebError) as error:
+            RecordHumanDecision(store.repository, clock=store.clock).run(
+                case_id,
+                proposal_id=str(field["proposal_id"]),
+                target_fingerprint=str(field["target_fingerprint"]),
+                destination=destination,
+                actor="owner",
+                outcome="owner_entered",
+                selected_value={"kind": "empty", "value": None},
+                idempotency_key="stale-contextual-field",
+            )
+        assert error.value.code == "stale"
+        assert _rows(store) == before
+        assert store.patches == []
+    finally:
+        store.close()

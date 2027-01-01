@@ -1524,6 +1524,8 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 evidence_toggle.click()
                 panel = comparison.locator(".cover-choice > .choice-evidence")
                 expect(panel).to_have_count(1)
+                # It opens with a brief movement (#1517), so measure it at rest.
+                page.evaluate(_FINITE_MOTION_SETTLED)
                 inset = panel.evaluate(
                     """node => {
                       const frame = node.parentElement.getBoundingClientRect();
@@ -4862,7 +4864,8 @@ def test_owner_controls_keep_every_word_whole_in_both_themes() -> None:
                     series.get_by_role("button", name="Change").click()
                     series.get_by_role("button", name="Add a series").click()
                     expect(series.get_by_role("textbox")).to_have_count(4)
-                    page.evaluate(_TWO_FRAMES)
+                    # A size read while the editor still opens is a hair off (#1517).
+                    page.evaluate(_FINITE_MOTION_SETTLED)
                     broken = [
                         word
                         for word in page.evaluate(_POLICY_MID_WORD, ".owner-controls")
