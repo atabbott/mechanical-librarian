@@ -151,7 +151,7 @@ grammar names the rule it applied.
 
 ## Amendment: the whole list for ebooks first (#3074)
 
-- Status: proposed (2026-12-31)
+- Status: accepted (2027-01-01, the owner's own answer after the replay)
 
 Decisions 5 and 11, and the read-back of decision 12, are built first for one
 case: an ebook with no series. The rest of decision 12 stays in #987: keeping
