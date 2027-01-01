@@ -724,12 +724,14 @@ def test_rule_3_drops_a_bracketed_series_the_book_keeps() -> None:
     ),
     ids=("penguin_classics", "movie_tie_in", "unabridged"),
 )
-def test_rule_2_does_not_keep_over_a_bracket_that_is_not_series_text(titles):
+def test_a_bracket_that_is_not_series_text_only_adds_to_the_current_title(titles):
+    """Rule 2 left these asking; the current title stays since #3076."""
     result = _title(current="Plain Work", titles=titles)
 
-    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
-    assert "current_title_most_stated" not in result.reasons
-    assert len({a.value.value for a in result.alternatives}) == 2
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.KEEP,
+        ("current_title_most_stated",),
+    )
 
 
 @pytest.mark.parametrize(
@@ -822,10 +824,23 @@ def test_the_books_own_longer_form_does_not_outvote_two_sources(content_title):
     )
 
 
+def test_one_source_keeps_the_title_the_books_own_page_only_adds_to() -> None:
+    """Rule 2 needs two sources here; added text needs one (#3076)."""
+    result = _title(
+        current="Example Title",
+        titles=("Example Title",),
+        content_title="Example Title: A Story of Examples",
+    )
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.KEEP,
+        ("current_title_most_stated",),
+    )
+
+
 @pytest.mark.parametrize(
     ("titles", "content_title"),
     (
-        (("Example Title",), "Example Title: A Story of Examples"),
         (("Example Title", "Example Title", "Other Words"), "Example Title: A Novel"),
         (("Example Title", "Example Title"), "Example Title: Deluxe Edition"),
         (("Example Title", "Example Title"), "Example Title Two"),
@@ -835,7 +850,6 @@ def test_the_books_own_longer_form_does_not_outvote_two_sources(content_title):
         ),
     ),
     ids=(
-        "one_source",
         "another_source_title",
         "edition",
         "not_a_longer_form",

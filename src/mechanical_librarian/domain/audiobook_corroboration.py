@@ -1539,7 +1539,7 @@ def candidate_narrator_disjoint(
 def other_recording_asin(report: MetadataReport, asin: object) -> bool:
     """Whether a record carrying this ASIN is of another version of the recording.
 
-    Its narrators share no name with the file's, or its title says
+    Its narrators share no name with the file's, or its title or subtitle says
     Booktrack: the same reading with music and effects added, which
     narrator and running time cannot tell apart. It only withholds Automatic
     (ADR-0073).

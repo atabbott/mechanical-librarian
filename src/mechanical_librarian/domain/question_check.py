@@ -76,7 +76,8 @@ class CheckedAnswer:
     ``unchanged_target`` is the target an owner description's no-change row
     found already holding its text, where that is how its chain is written:
     the description comparison ignores spacing and case, so it is expected
-    too (#2153). ``read_during_write`` marks a check put off on this case
+    too (#2153). For a series it is the reading that holds the written list in
+    the library's own order and capitals (#3074). ``read_during_write`` marks a check put off on this case
     because a write of the chain was under way when the case was read: that
     reading may still show the value the write replaced (#2695).
     ``chosen_target_digest`` is the target the library shows once it holds

@@ -33,7 +33,9 @@ AUTOMATIC_REFUSAL_TEXT: Final[Mapping[str, str]] = MappingProxyType(
         "source_translation_or_adaptation": "The value comes from a source marked as a translation or an adaptation.",
         "book_part_or_excerpt": "This book or the source is part of a book, such as a prologue, an excerpt or a sample.",
         "series_position_in_collection": "The title names more than one book, so one book's place in a series is left to you.",
-        "series_author_grouping": "The series offered is named after an author, so it is left to you.",
+        "series_author_grouping": "A series offered is named after an author, so the choice is left to you.",
+        "series_other_edition": "A series offered lists a dramatised, adapted or split edition, so the choice is left to you.",
+        "series_several_books": "This may be several books in one volume, so its place in a series is left to you.",
         # The sentences of the series lookup failures, for a description or a
         # genre list that depends on the failed lookup (#1311).
         "provider_failure_isbn": "An ISBN lookup did not return a usable answer.",

@@ -96,6 +96,25 @@ def front_matter_heading(value: str) -> bool:
     return key in FRONT_MATTER_HEADINGS
 
 
+# A heading that opens a section of a book: "Chapter One", "CHAPTER 1",
+# "Prologue", "Part I". It is read as one only on the book's own pages (#3076).
+_SECTION_HEADING: Final = re.compile(
+    r"(?:chapter|part|section|book|volume)\W*(?:[0-9]{1,3}|[ivxl]{1,6}|one|two|three"
+    r"|four|five|six|seven|eight|nine|ten)?|prologue|epilogue|introduction|foreword"
+    r"|preface|afterword|cover|half title(?: page)?|maps?|begin reading|start"
+    r"|(?:about|also by|by|other books by|books by) (?:the )?(?:author|publisher)s?"
+    r"|author'?s? note|a note (?:from|to|on) the (?:author|reader|text)"
+    r"|(?:[0-9]{1,3}|[ivxl]{1,6}|one)"
+)
+
+
+def page_heading(value: str) -> bool:
+    """Whether text the book's own pages show is a page's or a section's
+    heading, which names no book (#3076)."""
+    key = title_key(value).strip(" .:*-\u2013\u2014")
+    return front_matter_heading(value) or _SECTION_HEADING.fullmatch(key) is not None
+
+
 def name_key(value: str) -> str:
     """The written-form key of one creator name, in display order."""
     return _initials_fold(title_key(comma_inverted_name(value) or value))
@@ -432,6 +451,7 @@ __all__ = [
     "name_key",
     "names_one_person",
     "names_written_alike",
+    "page_heading",
     "people_written_alike",
     "reads_as_series",
     "title_decorations",

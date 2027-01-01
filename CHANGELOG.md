@@ -21,6 +21,11 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** An ebook with no series now gets every
+  series a source lists for it, with their numbers, where it used to ask. It
+  still asks when their lists conflict, when a series is named after the author
+  or lists a dramatised, adapted or split edition, or when the book may be
+  several in one volume. An audiobook still gets the first (#3074).
 - Attention stays beside the work in place of the work list, with library,
   field and reason filters. Move through outstanding questions across books,
   skip without deciding, and advance after a confirmed answer while keeping
@@ -42,6 +47,11 @@ brackets are GitHub issues.
 - Taste profile says it can also switch covers for you, and a book's
   description choices say Automatic can apply the adviser's text. Both stay off
   until you turn them on, and Hide takes either line away (#3060).
+- **Derived regeneration required.** A title no longer asks when the sources
+  only add a subtitle, series or "A Novel" to it, or when the book's own pages
+  show only a heading such as "Chapter One". When your title carries a series,
+  sales text or an ISBN that two sources leave out, the shorter title is
+  written if the book keeps the series (#3076).
 - **Derived regeneration required.** A source record found by an ebook's own
   ISBN now fills an empty description, genre list or series when the main title
   and authors match, whatever subtitle, series or translator is written beside

@@ -37,6 +37,7 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectError,
     FieldEffectOperation,
     field_value_version,
+    series_landed,
 )
 from mechanical_librarian.domain.field_value_comparison import canonical_text
 from mechanical_librarian.domain.metadata_report import TargetDestination
@@ -223,13 +224,16 @@ UNVERIFIED_WRITES_SQL = (
 
 def _sends(sent: object, observed: str, destination: str, value: object) -> bool:
     """Whether a library value is what a write of `sent` leaves: the same
-    version, or for a description the same text without spacing, case or a
-    leading header line, as the question check compares descriptions."""
+    version, for a series list the same series in Audiobookshelf's own order
+    and capitals, or for a description the same text without spacing, case or
+    a leading header line, as the question check compares descriptions."""
     try:
         if field_value_version(destination, sent) == observed:
             return True
     except FieldEffectError:
         return False
+    if destination == "series":
+        return series_landed(sent, value)
     if destination != "description" or type(value) is not str or type(sent) is not str:
         return False
     description = TargetDestination.DESCRIPTION
@@ -318,7 +322,7 @@ def notice_library_edits(
             continue
         if (
             observed == basis.version
-            or _description_landed(connection, destination, basis, value)
+            or _basis_landed(connection, destination, basis, observed, value)
             or _unverified_write_sends(connection, key, basis, observed, value)
         ):
             continue
@@ -381,27 +385,26 @@ def cover_changed_in_library(
     )
 
 
-def _description_landed(
+def _basis_landed(
     connection: sqlite3.Connection,
     destination: str,
     basis: _Basis,
+    observed: str,
     value: object,
 ) -> bool:
-    """Whether a description reads as what the basis write sent, compared
-    without spacing, case or a leading header line, as the question check
-    compares descriptions."""
-    if destination != "description" or basis.kind != "write" or type(value) is not str:
+    """Whether a description or series list reads as what the basis write
+    sent, in the form Audiobookshelf keeps it (`_sends`)."""
+    if destination not in {"description", "series"} or basis.kind != "write":
         return False
     row = connection.execute(
         "SELECT document FROM field_effects WHERE plan_id=?", (basis.basis_id,)
     ).fetchone()
-    if row is None:
-        return False
-    sent = FieldEffectOperation.from_json(row[0]).plan.desired_value
-    if type(sent) is not str:
-        return False
-    description = TargetDestination.DESCRIPTION
-    return canonical_text(description, value) == canonical_text(description, sent)
+    return row is not None and _sends(
+        FieldEffectOperation.from_json(row[0]).plan.desired_value,
+        observed,
+        destination,
+        value,
+    )
 
 
 def library_edit_id(row: dict[str, object]) -> str:

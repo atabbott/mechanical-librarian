@@ -526,12 +526,14 @@ def table_for(version: str) -> Table | None:
     refuses a chosen description only (#2899), v42 only removes the
     owner-link gate v28 added (#2893), v43, v44 and v45 change only how
     Automatic reads genres (#1347, #2983), v46 changes only rules outside
-    these clauses (#2992), v47 refuses a chosen description only (#3015),
-    v48 refuses only an empty series that two proven records
-    dispute and an ASIN of another book than the linked one, and counts no
-    source of such a book as corroboration (#3014, #2936), and v49
-    and the checkout's v50 only leave an ASIN of another version of a recording
-    to the owner (#3059, #3079), so all ten keep the v40 table.
+    these clauses (#2992), v47 refuses a chosen description only (#3015), v48
+    refuses only an empty series that two proven records dispute and an ASIN of
+    another book than the linked one, and counts no source of such a book as
+    corroboration (#3014, #2936), v49 and v50 leave an ASIN of another version
+    of a recording to the owner (#3059, #3079), v50 also widens the proof of an
+    ebook's record outside these clauses (#3075), and the checkout's v51 widens
+    only the title reason sets the clauses read (#3076) and changes the series a
+    fill writes and which ones ask (#3074), so all keep the v40 table.
     """
     matched = _ENGINE.match(version)
     if matched is None:
@@ -545,7 +547,7 @@ def table_for(version: str) -> Table | None:
         return "v23"
     if number in {38, 39}:
         return "v38"
-    if 40 <= number <= 50:
+    if 40 <= number <= 51:
         return "v40"
     return None
 

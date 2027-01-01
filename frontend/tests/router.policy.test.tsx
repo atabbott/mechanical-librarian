@@ -215,9 +215,12 @@ describe('Policy route', () => {
     expect(within(series).getByText('Every series:')).toBeVisible()
     expect(within(series).getByText('Add series:')).toBeVisible()
     expect(within(series).getByText('Replace with the sources’ series:')).toBeVisible()
+    // Each of the three fills an ebook with the whole list (#3074).
     expect(
-      within(series).getByText(/an audiobook with several gets only the first\. /u),
-    ).toBeVisible()
+      within(series).getAllByText(
+        /An ebook gets every series a source lists, and an audiobook gets only the first\. /u,
+      ),
+    ).toHaveLength(3)
     // An option line names its option in plain text, not as a bold key (#1765).
     expect(within(series).queryByText('Main series:', { selector: 'strong' })).toBeNull()
   })

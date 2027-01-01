@@ -87,6 +87,8 @@ from mechanical_librarian.domain.field_value_comparison import (
 )
 from mechanical_librarian.domain.genre_list import GenreList, starter_genre_list
 from mechanical_librarian.domain.letter_case import single_case, title_single_case
+from mechanical_librarian.domain.main_title import added_text
+from mechanical_librarian.domain.main_title import name_key as series_name_key
 from mechanical_librarian.domain.metadata_policy import OPTION_CATALOGUE
 from mechanical_librarian.domain.metadata_report import (
     ASSERTED_ASIN_BASES,
@@ -186,6 +188,7 @@ from mechanical_librarian.domain.written_form import (
     edition_named,
     names_may_be_one_person,
     names_written_alike,
+    page_heading,
     people_written_alike,
     reads_as_series,
     title_decorations,
@@ -204,7 +207,7 @@ PROPOSAL_SCHEMA = "proposal-set-v9"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v72"
+POLICY_VERSION = "fixed-conservative-v73"
 # The ASIN grammar a stored value is read by: ten ASCII letters and digits, in
 # either case.
 _STORED_ASIN = re.compile(r"[A-Za-z0-9]{10}")
@@ -391,12 +394,16 @@ PROVIDER_CONSENSUS_TITLE_REASONS = frozenset(
 DECORATION_EQUIVALENT_TITLE_REASONS = frozenset(
     f"decoration_equivalent_{family.value}" for family in _TITLE_CONSENSUS_FAMILIES
 )
+# The current title less series, sales or kind-of-book text that two sources
+# leave out, whatever text the others add (#3076). It shares the tidy option.
+ADDED_TEXT_TITLE_REASON = "decoration_tidy_added_text"
 # ADR-0067's tidy tranche and the clean titles of #2250 rule 4, which share
 # its option and name the decoration removed.
 DECORATION_TIDY_TITLE_REASONS = frozenset(
     {
         *(f"decoration_tidy_{family.value}" for family in _TITLE_CONSENSUS_FAMILIES),
         *(f"decoration_tidy_{family.value}" for family in DecorationFamily),
+        ADDED_TEXT_TITLE_REASON,
     }
 )
 # The current title stays: the sources state it most, or only decorate it
@@ -2605,6 +2612,10 @@ def _title_result(
     elected, associations = _written_form_title_election(
         report, targets, result, observations, keeps_disputed
     )
+    if elected.outcome is ProposalOutcome.UNRESOLVED_CHOICE and keeps_disputed:
+        elected, associations = _added_text_title_election(
+            report, targets, elected, observations
+        )
     if _written_form_drops_volume(report, targets, elected):
         elected, associations = result, {}
     return elected, associations, None if elected is result else result
@@ -4274,27 +4285,40 @@ def _written_titles(
     )
 
 
+def _books_own_series(
+    report: MetadataReport, targets: Mapping[TargetDestination, TargetField]
+) -> tuple[TargetSeries, ...]:
+    """Every series the library and the book itself state."""
+    target = targets[TargetDestination.SERIES]
+    return tuple(
+        member
+        for member in (
+            *(
+                target.value
+                if target.state is TargetFieldState.VALUE
+                and type(target.value) is tuple
+                else ()
+            ),
+            *(
+                member
+                for observed in _series_observations(report)
+                if observed.correlation == _local_correlation(report)
+                and observed.value.kind is ProposalValueKind.SERIES
+                for member in cast("tuple[TargetSeries, ...]", observed.value.value)
+            ),
+        )
+        if type(member) is TargetSeries
+    )
+
+
 def _book_series_names(
     report: MetadataReport, targets: Mapping[TargetDestination, TargetField]
 ) -> Callable[[str], bool]:
     """Whether text names a series this book's own evidence states."""
-    target = targets[TargetDestination.SERIES]
-    names = [
-        value.name
-        for value in (
-            target.value
-            if target.state is TargetFieldState.VALUE and type(target.value) is tuple
-            else ()
-        )
-        if type(value) is TargetSeries
-    ] + [
-        member.name
-        for observed in _series_observations(report)
-        if observed.correlation == _local_correlation(report)
-        and observed.value.kind is ProposalValueKind.SERIES
-        for member in cast("tuple[TargetSeries, ...]", observed.value.value)
-    ]
-    keys = frozenset(series_name_equivalence_key(name) for name in names)
+    keys = frozenset(
+        series_name_equivalence_key(member.name)
+        for member in _books_own_series(report, targets)
+    )
 
     def names_series(text: str) -> bool:
         return any(
@@ -5076,6 +5100,176 @@ def _provider_consensus_contributor_display_election(
         (PROVIDER_CONSENSUS_CONTRIBUTOR_DISPLAY_REASON,),
         _dependencies(destination),
     )
+
+
+def _added_text_title_election(
+    report: MetadataReport,
+    targets: Mapping[TargetDestination, TargetField],
+    result: ProposalResult,
+    observations: tuple[_Observed, ...],
+) -> tuple[ProposalResult, dict[str, str]]:
+    """Decide a title the sources differ over only by text around it (#3076).
+
+    Runs on what the written-form rules leave unresolved. Every title a source
+    or the book gives must have the same main title, or be a page heading or
+    an author's name the book's own pages show, which names no book. Then:
+
+    - the current title stays when every other title only adds text to it and
+      a source states it, or states it with nothing but a series, sales text
+      or a kind of book;
+    - the title two sources state is written when the current one only adds
+      such text to it, no title is given by more sources, and the library or
+      the book itself states the series and number the added text names.
+
+    Text that names an edition, a volume or another book asks, and so does a
+    real subtitle the current title would lose or no source leaves out.
+    """
+    target = targets[TargetDestination.TITLE]
+    if (
+        not {"competing_evidence", "isbn_title_material_conflict"}.intersection(
+            result.reasons
+        )
+        or target.state is not TargetFieldState.VALUE
+        or type(target.value) is not str
+    ):
+        return result, {}
+    current = target.value
+    names_series = _book_series_names(report, targets)
+    if _written_form_material_variance(report, names_series):
+        return result, {}
+    titles = _written_titles(report, targets)
+    rivals = _rival_titles(report, targets, result, titles)
+    series = _stated_series_names(report)
+    beside = {rival: added_text(rival, current, series) for rival in rivals}
+    if (
+        any(
+            titles.supported.get(written_title_key(rival))
+            and (
+                written_title_key(rival) == written_title_key(current)
+                or not text.own_words
+            )
+            for rival, text in beside.items()
+            if text is not None
+        )
+        and None not in beside.values()
+    ):
+        kept = tuple(
+            alternative
+            for alternative in result.alternatives
+            if alternative.assessment is ProposalAssessment.PRESERVES_TARGET
+        )
+        outcome, reason = ProposalOutcome.KEEP, CURRENT_TITLE_MOST_STATED_REASON
+    else:
+        key = _title_without_added_text(
+            _books_own_series(report, targets), current, rivals, titles, series
+        )
+        elected = (
+            None
+            if key is None
+            else _written_title_alternative(result, key, titles, current)
+        )
+        kept = () if elected is None else (elected,)
+        outcome, reason = ProposalOutcome.PROPOSE_CHANGE, ADDED_TEXT_TITLE_REASON
+    if len(kept) != 1 or _linked_title_dissents(
+        report, cast("str", kept[0].value.value), names_series
+    ):
+        return result, {}
+    keys = {written_title_key(title) for title in (current, *rivals)}
+    return ProposalResult(
+        TargetDestination.TITLE,
+        outcome,
+        kept,
+        kept[0].alternative_id if outcome is ProposalOutcome.PROPOSE_CHANGE else None,
+        (reason,),
+        _dependencies(TargetDestination.TITLE),
+    ), {
+        observation.representation: kept[0].alternative_id
+        for observation in observations
+        if observation.scope is kept[0].scope
+        and type(observation.value.value) is str
+        and written_title_key(observation.value.value) in keys
+    }
+
+
+def _rival_titles(
+    report: MetadataReport,
+    targets: Mapping[TargetDestination, TargetField],
+    result: ProposalResult,
+    titles: _WrittenTitles,
+) -> tuple[str, ...]:
+    """Every title the sources and the book give, but a page's heading or an
+    author's name that only the book's own pages show."""
+    pages = {
+        claim.canonical
+        for claim in report.local_claims
+        if claim.kind is ClaimKind.TITLE
+        and claim.state is FieldState.VALID
+        and claim.basis == "opening_matter"
+        and claim.canonical
+    }
+    people = {name for names in _book_author_lists(report, targets) for name in names}
+    stated = {spelling for values in titles.spellings.values() for spelling in values}
+    offered = {
+        alternative.value.value
+        for alternative in result.alternatives
+        if type(alternative.value.value) is str
+        and alternative.assessment is not ProposalAssessment.PRESERVES_TARGET
+    }
+    return tuple(
+        sorted(
+            stated
+            | {
+                title
+                for title in offered | pages
+                if title not in pages
+                or not (
+                    page_heading(title)
+                    or any(names_written_alike(title, name) for name in people)
+                )
+            }
+        )
+    )
+
+
+def _title_without_added_text(
+    own_series: tuple[TargetSeries, ...],
+    current: str,
+    rivals: tuple[str, ...],
+    titles: _WrittenTitles,
+    series: tuple[str, ...],
+) -> str | None:
+    """The key of the title two sources state that the current one and every
+    other only add text to, or None."""
+    held = {
+        (series_name_key(member.name), number)
+        for member in own_series
+        for number in (None, *label_numbers(member.sequence or ""))
+    }
+    found = set()
+    for clean in rivals:
+        key = written_title_key(clean)
+        support = len(titles.supported.get(key, ()))
+        dropped = added_text(current, clean, series)
+        if (
+            key != written_title_key(current)
+            and support >= 2
+            and all(
+                support >= len(stated)
+                for other, stated in titles.stated.items()
+                if other != key
+            )
+            and dropped is not None
+            and not dropped.own_words
+            and all(
+                (name, number) in held
+                for name, numbers in dropped.series
+                for number in (None, *numbers)
+            )
+            and series_name_key(clean) not in map(series_name_key, series)
+            and all(added_text(rival, clean, series) is not None for rival in rivals)
+        ):
+            found.add(key)
+    return found.pop() if len(found) == 1 else None
 
 
 def _name_letters(name: str) -> str:

@@ -331,8 +331,9 @@ def test_preview_reads_a_field_whose_sources_only_repeat_it_as_kept(
     )
     from tests.support.proposal_evidence import _recording_with_series
 
-    # The title restates the series, so no title/series combination is safe
-    # and Series is an unresolved choice for the title's sake.
+    # The title restates the series and still asks, as the sources disagree on
+    # the language. No title/series combination is safe, so Series is an
+    # unresolved choice for the title's sake.
     report = _recording_with_series(
         "Ember Tide Protocol: Reading Order, Book 2", current
     )

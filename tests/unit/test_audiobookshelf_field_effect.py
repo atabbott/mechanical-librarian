@@ -196,6 +196,118 @@ def test_series_fill_preserves_null_sequence_through_supported_adapter(
     assert case.target.read(plan).value == desired
 
 
+_SENT = [
+    {"name": "Example Saga", "sequence": "3"},
+    {"name": "Wider World", "sequence": None},
+    {"name": "Side Tales", "sequence": "1.5"},
+]
+
+
+@pytest.mark.parametrize(
+    ("held", "landed"),
+    (
+        pytest.param(_SENT, True, id="as-sent"),
+        pytest.param(_SENT[::-1], True, id="another-order"),
+        pytest.param(
+            [_SENT[1], {"name": "EXAMPLE saga", "sequence": "3"}, _SENT[2]],
+            True,
+            id="another-books-capitals",
+        ),
+        pytest.param(_SENT[:2], False, id="one-missing"),
+        pytest.param(
+            [*_SENT, {"name": "Extra", "sequence": None}], False, id="one-more"
+        ),
+        pytest.param(
+            [{"name": "Example Saga", "sequence": "3.0"}, *_SENT[1:]],
+            False,
+            id="another-number",
+        ),
+        pytest.param(
+            [_SENT[0], {"name": "Wider World", "sequence": "1"}, _SENT[2]],
+            False,
+            id="a-number-where-none-was-sent",
+        ),
+        pytest.param([], False, id="none"),
+    ),
+)
+def test_a_series_list_landed_only_when_every_series_is_there(
+    case: _Case, held: list[dict[str, object]], landed: bool
+) -> None:
+    """Audiobookshelf keeps its own order and the capitals of a series another
+    book already has (ADR-0119, decision 12)."""
+    case.detail["media"]["metadata"]["series"] = []
+    plan = _plan("series", None, _SENT)
+    assert case.target.apply(plan).outcome == "accepted"
+    case.detail["media"]["metadata"]["series"] = held
+    after = case.target.read(plan)
+    assert after.matches(plan, desired=True, check_version=True) is landed
+
+
+@pytest.mark.parametrize(
+    "held",
+    (
+        pytest.param(
+            [{"name": "example SAGA", "sequence": "3"}, *_SENT[1:]], id="case"
+        ),
+        pytest.param(_SENT[::-1], id="order"),
+    ),
+)
+def test_a_change_of_order_or_capitals_alone_never_landed_by_itself(
+    case: _Case, held: list[dict[str, object]]
+) -> None:
+    """Audiobookshelf ignores such a write, so the old value is no proof."""
+    case.detail["media"]["metadata"]["series"] = held
+    plan = _plan("series", held, _SENT)
+    assert not case.target.read(plan).matches(plan, desired=True, check_version=True)
+    case.detail["media"]["metadata"]["series"] = _SENT
+    assert case.target.read(plan).matches(plan, desired=True, check_version=True)
+
+
+@pytest.mark.parametrize(
+    ("held", "desired", "kept"),
+    (
+        pytest.param(_SENT[::-1], _SENT[:1], True, id="order"),
+        pytest.param(
+            [{"name": "example SAGA", "sequence": "3"}, *_SENT[1:]],
+            _SENT[:1],
+            True,
+            id="capitals",
+        ),
+        pytest.param(_SENT[1:], _SENT[:1], False, id="one-taken-out"),
+        pytest.param(
+            [{"name": "Example Saga", "sequence": "9"}, *_SENT[1:]],
+            _SENT[:1],
+            False,
+            id="another-number",
+        ),
+        pytest.param(_SENT[::-1], _SENT, False, id="nothing-to-change"),
+    ),
+)
+def test_the_next_write_finds_the_list_audiobookshelf_kept(
+    case: _Case,
+    held: list[dict[str, object]],
+    desired: list[dict[str, object]],
+    kept: bool,
+) -> None:
+    """The owner's correction replaces the list just written, in the order and
+    capitals it was kept in; a list anybody changed stops it."""
+    case.detail["media"]["metadata"]["series"] = held
+    plan = _plan("series", _SENT, desired)
+    before = case.target.read(plan)
+    assert before.matches(plan, desired=False, check_version=True) is kept
+    assert not before.matches(plan, desired=True, check_version=True)
+
+
+def test_as_many_series_as_a_fill_may_hold_write_and_read_back(case: _Case) -> None:
+    desired = [
+        {"name": f"Series {index}", "sequence": str(index)} for index in range(16)
+    ]
+    case.detail["media"]["metadata"]["series"] = []
+    plan = _plan("series", None, desired)
+    assert case.target.apply(plan).outcome == "accepted"
+    assert case.target.read(plan).matches(plan, desired=True, check_version=True)
+
+
 def test_an_unsupported_narrator_shape_disables_only_that_destination(
     case: _Case,
 ) -> None:

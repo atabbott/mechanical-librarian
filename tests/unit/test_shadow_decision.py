@@ -809,8 +809,9 @@ def test_the_decoration_tidy_rule_states_its_own_closed_thresholds() -> None:
         "proposal_target_only_preservation": 1,
         "reasons": sorted(DECORATION_TIDY_TITLE_REASONS),
     } == rule
-    # ADR-0067's six families and #2250's five written-form decorations.
-    assert 11 == len(rule["reasons"])
+    # ADR-0067's six families, #2250's five written-form decorations and
+    # #3076's added text.
+    assert 12 == len(rule["reasons"])
     assert all(
         reason.startswith("decoration_tidy_")
         and reason != "decoration_tidy_series_unpreserved"

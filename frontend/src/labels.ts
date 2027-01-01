@@ -177,6 +177,8 @@ const materialReasonLabels = {
   title_edition_named: 'The extra text names an edition. Choose the title yourself',
   title_is_series_name:
     'Without the extra text, the title would be only the series name. Choose the title yourself',
+  decoration_tidy_added_text:
+    'Two or more sources give this title without the added text. The current title is tidied to match',
   decoration_tidy_order_inverted_series_prefix:
     'Sources agree once the series text in front of the title is removed. The current title is tidied to match',
   decoration_tidy_leading_sequence_token:
