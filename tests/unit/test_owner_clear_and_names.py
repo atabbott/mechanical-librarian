@@ -98,8 +98,8 @@ def test_a_clear_is_written_read_back_held_and_audited(
 ) -> None:
     control = _field(store, destination)["owner_control"]
     # No source returns a subtitle or publisher here, so those rows are
-    # context only and offer no control (#1527); the store still takes a clear.
-    assert (control and control["clear"]) is (True if destination == "genres" else None)
+    # context only; a value already there can still be edited or cleared (#1527).
+    assert control["clear"] is True
     decision = store.decide("owner_entered", EMPTY, destination=destination)
     # Every clear holds its field, with no automatic decision on the case.
     assert _hold(store, destination) == decision.decision_id

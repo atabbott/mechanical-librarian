@@ -1778,9 +1778,9 @@ export interface ReviewHttp {
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<GenreListView>
-  /** The next page of one library's unknown names, after `cursor`. */
+  /** A bounded page of unknown names, or one exact unknown by its opaque token. */
   getGenreUnknown(
-    at: { library: string; cursor: string },
+    at: { library: string } & ({ cursor: string } | { name: string }),
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<GenreUnknownView>
@@ -2472,7 +2472,7 @@ export class ReviewApiClient implements ReviewHttp {
     return await this.read(`/api/v1/library/genres?${p}`, signal, workClass)
   }
   async getGenreUnknown(
-    at: { library: string; cursor: string },
+    at: { library: string } & ({ cursor: string } | { name: string }),
     signal?: AbortSignal,
     workClass: ReadWorkClass = 'foreground',
   ) {

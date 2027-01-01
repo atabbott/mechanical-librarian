@@ -81,3 +81,11 @@ export const focusFieldHeading = () => {
   heading?.focus({ preventScroll: true })
   return heading
 }
+
+// The open field's tab, the place focus goes to when the field that held it
+// has left the page.
+export const focusOpenTab = () => {
+  const tab = document.querySelector<HTMLElement>('.field-filmstrip [aria-current="true"]')
+  tab?.focus({ preventScroll: true })
+  return tab
+}

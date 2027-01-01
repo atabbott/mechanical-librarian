@@ -588,6 +588,11 @@ segmented Off/On choices, dropdowns, native disclosures, change-count badges
 and the inset finish tray are the same components on both pages. Each page
 keeps its own draft, validation and save.
 
+Use brief, interruptible motion to show a confirmed action, reveal local detail or
+maintain continuity between views. Keep the work identity and controls steady.
+Either reduced-motion setting removes movement while preserving the final state
+and feedback.
+
 ## Voice
 
 Copy is as long as it takes to explain the core idea or use case and no

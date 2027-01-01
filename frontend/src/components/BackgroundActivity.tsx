@@ -1,3 +1,4 @@
+import { useMotionPresence } from '../motion'
 import type { QueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -256,8 +257,22 @@ export const BackgroundActivity = ({
 }) => {
   const names = useLibraryName(http, Boolean(data?.libraries.length))
   const [open, setOpen] = useState(false)
+  const present = useMotionPresence(open)
   const trigger = useRef<HTMLButtonElement>(null)
   const popover = useRef<HTMLElement>(null)
+  const closeAfterTab = useRef(false)
+  const tabCloseTimer = useRef<number | null>(null)
+  const cancelTabClose = () => {
+    closeAfterTab.current = false
+    if (tabCloseTimer.current !== null) window.clearTimeout(tabCloseTimer.current)
+    tabCloseTimer.current = null
+  }
+  useEffect(
+    () => () => {
+      if (tabCloseTimer.current !== null) window.clearTimeout(tabCloseTimer.current)
+    },
+    [],
+  )
   const opener = useRef<HTMLElement | null>(null)
   const [previousRequest, setPreviousRequest] = useState(sourceRequest)
   if (previousRequest !== sourceRequest) {
@@ -352,7 +367,7 @@ export const BackgroundActivity = ({
     setOpen(false)
     requestAnimationFrame(() => {
       const active = document.activeElement
-      if (active && active !== document.body) return
+      if (active && active !== document.body && !popover.current?.contains(active)) return
       const main = document.getElementById('main-content')
       ;(main?.querySelector<HTMLElement>('[data-route-focus]') ?? main)?.focus({
         preventScroll: true,
@@ -366,6 +381,12 @@ export const BackgroundActivity = ({
   return (
     <div
       className="preparation-activity"
+      onBlurCapture={() => {
+        if (closeAfterTab.current) {
+          cancelTabClose()
+          setOpen(false)
+        }
+      }}
       // Escape closes from the trigger or from anywhere inside the popover,
       // and ``close`` already returns focus to the trigger. Tabbing off either
       // end closes it where it stands -- the Dropdown precedent -- so the
@@ -373,7 +394,8 @@ export const BackgroundActivity = ({
       // browser keeps the tab order it was going to follow. Nothing is bound
       // while the popover is shut, so both keys stay available to the page.
       onKeyDown={(event) => {
-        if (!open) return
+        cancelTabClose()
+        if (!open || event.defaultPrevented) return
         if (event.key === 'Escape') {
           event.preventDefault()
           event.stopPropagation()
@@ -386,7 +408,12 @@ export const BackgroundActivity = ({
         )
         if (!focusable?.length) return
         const edge = event.shiftKey ? focusable[0] : focusable[focusable.length - 1]
-        if (event.target === edge) setOpen(false)
+        if (event.target === edge) {
+          closeAfterTab.current = true
+          // A prevented default or a browser that keeps focus must not leave
+          // a pending close for an unrelated later blur.
+          tabCloseTimer.current = window.setTimeout(cancelTabClose, 0)
+        }
       }}
     >
       <IconButton
@@ -395,14 +422,22 @@ export const BackgroundActivity = ({
         label={status.name}
         aria-expanded={open}
         onClick={() => {
+          cancelTabClose()
           opener.current = trigger.current
           setOpen((value) => !value)
         }}
       >
         <StatusIcon centre={status.centre} active={status.active} fill={status.fill} />
       </IconButton>
-      {open && data ? (
-        <section ref={popover} className="preparation-popover" aria-label="Background activity">
+      {present && data ? (
+        <section
+          ref={popover}
+          className="preparation-popover"
+          aria-label="Background activity"
+          inert={!open}
+          aria-hidden={!open || undefined}
+          data-motion={open ? 'open' : 'closing'}
+        >
           <h2>{data.recovery_required ? 'Preparation stopped' : 'Background activity'}</h2>
           {data.recovery_required ? (
             <p role="status">

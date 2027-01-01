@@ -394,7 +394,7 @@ class GenreLists:
         }
 
     def unknown(
-        self, labels: Labels, library: str, cursor: str | None
+        self, labels: Labels, library: str, cursor: str | None, name: str | None = None
     ) -> dict[str, object]:
         chosen = self._library(labels, library)
         assert chosen is not None
@@ -412,7 +412,17 @@ class GenreLists:
                 )
             except ReviewWebError:
                 raise GenreListRefused("invalid") from None
-        page = self._unknown_page(chosen, reading, reading.unknown(), offset)
+        if name is not None:
+            if cursor is not None or re.fullmatch(r"[0-9a-f]{64}", name) is None:
+                raise GenreListRefused("invalid")
+            unknown = [
+                (key, value)
+                for key, value in reading.unknown()
+                if genre_name_digest(key) == name
+            ]
+        else:
+            unknown = reading.unknown()
+        page = self._unknown_page(chosen, reading, unknown, offset)
         return {
             "schema_version": REVIEW_GENRE_UNKNOWN_SCHEMA,
             "library": chosen,

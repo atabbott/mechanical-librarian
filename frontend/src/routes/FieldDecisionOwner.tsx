@@ -1,12 +1,13 @@
 // A Library field's owner controls. Moved out of the Library route under the
 // route-size rule (#1571).
 import { Isolates } from '../components/Isolates'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, RefObject, SyntheticEvent } from 'react'
 
 import { displayValue, isClear } from '../api/http'
 import type { DecisionCommand } from '../api/http'
 import type { ReviewField } from '../fieldDecision'
+import { focusOpenTab } from '../focus'
 import {
   clearedSentence,
   destinationLabel,
@@ -114,6 +115,21 @@ export function OwnerControls({
   useEffect(
     () => () => {
       held.current?.style.removeProperty('min-height')
+    },
+    [],
+  )
+  // A withdrawn field with nothing left to decide leaves the ribbon and takes
+  // these controls with it, so the tab now open takes their focus.
+  useLayoutEffect(
+    () => () => {
+      if (
+        sent.current?.outcome !== 'withdraw' &&
+        !section.current?.contains(document.activeElement)
+      )
+        return
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body) focusOpenTab()
+      })
     },
     [],
   )

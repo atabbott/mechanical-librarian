@@ -2,6 +2,7 @@
 // results and confirmation, each refusal's words, and what None of these and
 // Close send (nothing).
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { invalidationKeys } from '../src/liveInvalidation'
 import userEvent from '@testing-library/user-event'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
@@ -29,6 +30,7 @@ import {
 } from '../src/findThisBook'
 import {
   createHttp,
+  createLiveStream,
   detail,
   library,
   renderRoute,
@@ -1286,4 +1288,321 @@ describe('where the open More list lies', () => {
   it('starts at the first bound when it is wider than the room', () => {
     expect(menuShift(-40, 300, 16, 304)).toBe(56)
   })
+})
+
+describe('a search survives the same work receiving a fresh case (#2935)', () => {
+  it.each(['form', 'results', 'isbn', 'expired', 'waiting', 'unavailable'] as const)(
+    'keeps the %s while Library follows replacement',
+    async (step) => {
+      const updates = createLiveStream()
+      let replaced = false
+      const http = withView(offered)
+      http.getLibrary = vi.fn(async () => ({
+        ...library,
+        works: library.works.map((work) => ({
+          ...work,
+          findOffered: true,
+          reviewCaseId: replaced ? 'case-2' : 'case-1',
+        })),
+      }))
+      http.getCaseDetail = vi.fn<ReviewHttp['getCaseDetail']>(async (id) => {
+        if (replaced && id === 'case-1') throw new ApiError(409, 'stale')
+        return { ...detail, id }
+      })
+      http.searchOwnerLink = vi.fn(async () => results())
+      let chosen = false
+      let completeRead: ((view: OwnerLinkView) => void) | undefined
+      let allowResume = false
+      let pendingRead: Promise<OwnerLinkView> | undefined
+      http.getOwnerLinkView = vi.fn(async () => {
+        if (replaced && !chosen) {
+          if (step === 'waiting') {
+            pendingRead ??= new Promise<OwnerLinkView>((resolve) => {
+              completeRead = resolve
+            })
+            return await pendingRead
+          }
+          if (step === 'unavailable' && !allowResume) throw new ApiError(503, 'unavailable')
+        }
+        return chosen
+          ? { ...offered, link: linked({ state: 'preparing' }) }
+          : replaced
+            ? {
+                ...offered,
+                prefill: {
+                  ...offered.prefill,
+                  title: 'Updated wording',
+                  isbn: step === 'isbn' ? '9780441172719' : null,
+                },
+              }
+            : offered
+      })
+      http.chooseOwnerLink = vi.fn(async () => {
+        if (step === 'expired') throw new ApiError(404, 'search_not_found')
+        chosen = true
+        return {
+          action: 'link' as const,
+          link_row_id: linked().link_row_id,
+          scan_requested: true,
+          schema_version: 'owner-link-change-v1' as const,
+        }
+      })
+      const { router } = renderRoute('/library?lens=all&preview=case-1', http, updates)
+      const user = userEvent.setup()
+      await user.click(await screen.findByRole('button', { name: 'Find this book' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Find this book' })
+      const title = within(dialog).getByRole('textbox', { name: 'Title' })
+      await user.clear(title)
+      await user.type(title, 'My corrected title')
+      if (step !== 'form') await user.click(within(dialog).getByRole('button', { name: 'Search' }))
+      if (step !== 'form') await within(dialog).findByText('Dune Messiah')
+      if (step === 'isbn')
+        await user.click(within(dialog).getByRole('button', { name: 'Choose Dune' }))
+      replaced = true
+      act(() => updates.announce({ topic: 'library', subject: 'case-2', sequence: 1 }))
+      await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'))
+      expect(screen.getByRole('dialog', { name: 'Find this book' })).toBe(dialog)
+      if (step === 'form')
+        expect(within(dialog).getByRole('textbox', { name: 'Title' })).toHaveValue(
+          'My corrected title',
+        )
+      else if (step === 'isbn') {
+        await within(dialog).findByText(
+          'The ISBN in your library changed during the search. Search again.',
+        )
+        expect(within(dialog).queryByRole('button', { name: 'Choose Dune' })).toBeNull()
+        expect(within(dialog).getByRole('textbox', { name: 'Title' })).toHaveValue(
+          'My corrected title',
+        )
+      } else expect(within(dialog).getByText('Dune Messiah')).toBeVisible()
+      expect(http.searchOwnerLink).toHaveBeenCalledTimes(step !== 'form' ? 1 : 0)
+      if (step === 'waiting') {
+        await waitFor(() => expect(completeRead).toBeDefined())
+        expect(within(dialog).getByRole('button', { name: 'Search' })).toHaveAttribute(
+          'aria-disabled',
+          'true',
+        )
+        expect(within(dialog).queryByText('Searching Hardcover…')).toBeNull()
+        await user.click(within(dialog).getByRole('button', { name: 'Choose Dune' }))
+        const action = within(dialog).getByRole('button', { name: 'This book' })
+        expect(action).toHaveAttribute('aria-disabled', 'true')
+        await user.click(action)
+        expect(http.chooseOwnerLink).not.toHaveBeenCalled()
+        act(() => completeRead?.(offered))
+        await waitFor(() => expect(action).not.toHaveAttribute('aria-disabled'))
+        return
+      }
+      if (step === 'unavailable') {
+        expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+          'The book link could not be checked.',
+        )
+        await user.click(within(dialog).getByRole('button', { name: 'Choose Dune' }))
+        const action = within(dialog).getByRole('button', { name: 'This book' })
+        expect(action).toHaveAttribute('aria-disabled', 'true')
+        await user.click(action)
+        expect(http.chooseOwnerLink).not.toHaveBeenCalled()
+        await user.click(within(dialog).getByRole('button', { name: 'Back to results' }))
+        allowResume = true
+        await user.click(within(dialog).getByRole('button', { name: 'Try again' }))
+      }
+      if (step === 'results' || step === 'expired' || step === 'unavailable') {
+        await waitFor(() => expect(within(dialog).queryByText('Checking this work…')).toBeNull())
+        await user.click(within(dialog).getByRole('button', { name: 'Choose Dune' }))
+        await user.click(within(dialog).getByRole('button', { name: 'This book' }))
+        if (step === 'expired') {
+          expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+            'This search has expired. Search again.',
+          )
+          expect(http.searchOwnerLink).toHaveBeenCalledTimes(1)
+          return
+        }
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+        const pill = await screen.findByRole('button', { name: 'Linked, preparing' })
+        expect(pill).toHaveFocus()
+        expect(http.chooseOwnerLink).toHaveBeenCalledWith(
+          'search_secret-identity',
+          { position: 0, scope: 'work' },
+          expect.any(String),
+        )
+      }
+    },
+  )
+})
+
+it('closes retained results when the route selects another work', async () => {
+  const http = withView(offered, {
+    getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({
+      ...detail,
+      id,
+      target: { ...detail.target, item: id === 'case-1' ? detail.target.item : 'another-item' },
+    })),
+    searchOwnerLink: vi.fn(async () => results()),
+  })
+  const { router } = renderRoute('/library?lens=all&preview=case-1', http)
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: 'Find this book' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Find this book' })
+  await user.click(within(dialog).getByRole('button', { name: 'Search' }))
+  await within(dialog).findByText('Dune Messiah')
+  await act(async () => {
+    await router.navigate({ to: '/library', search: { lens: 'all', preview: 'case-2' } })
+  })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(http.chooseOwnerLink).not.toHaveBeenCalled()
+  expect(http.searchOwnerLink).toHaveBeenCalledTimes(1)
+})
+
+it.each(['delayed', 'failed'] as const)(
+  'holds withdrawal during a %s local read and asks anew for a changed link',
+  async (mode) => {
+    const first = { ...offered, link: linked() }
+    const next = {
+      ...offered,
+      link: linked({ link_row_id: `owner_link_${'b'.repeat(64)}`, title: 'Dune Messiah' }),
+    }
+    let checking = false
+    let recovered = false
+    let finish: ((view: OwnerLinkView) => void) | undefined
+    const pending = new Promise<OwnerLinkView>((resolve) => {
+      finish = resolve
+    })
+    const http = withView(first, {
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({ ...detail, id })),
+      getOwnerLinkView: vi.fn(async () => {
+        if (recovered) return next
+        if (!checking) return first
+        if (mode === 'failed') throw new ApiError(503, 'unavailable')
+        return await pending
+      }),
+    })
+    const { router } = renderRoute('/library?lens=all&preview=case-1', http)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Linked on Hardcover' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Book link' })
+    await user.click(within(dialog).getByRole('button', { name: 'Withdraw the link' }))
+    expect(within(dialog).getByRole('button', { name: 'Keep the link' })).toBeVisible()
+    checking = true
+    await act(async () => {
+      await router.navigate({ to: '/library', search: { lens: 'all', preview: 'case-2' } })
+    })
+    if (mode === 'failed') await within(dialog).findByRole('alert')
+    else await within(dialog).findByText('Checking this work…')
+    expect(within(dialog).getByRole('button', { name: 'Withdraw' })).toBeDisabled()
+    expect(http.withdrawOwnerLink).not.toHaveBeenCalled()
+    recovered = true
+    if (mode === 'failed')
+      await user.click(within(dialog).getByRole('button', { name: 'Try again' }))
+    else act(() => finish?.(next))
+    await waitFor(() =>
+      expect(within(dialog).queryByRole('button', { name: 'Keep the link' })).toBeNull(),
+    )
+    expect(http.withdrawOwnerLink).not.toHaveBeenCalled()
+    await user.click(within(dialog).getByRole('button', { name: 'Withdraw the link' }))
+    expect(within(dialog).getByText(/Withdraw the link to Dune Messiah/)).toBeVisible()
+    expect(http.withdrawOwnerLink).not.toHaveBeenCalled()
+  },
+)
+
+it('removes stale withdrawal after an uncertain write reads back no link', async () => {
+  let removed = false
+  const http = withView(
+    { ...offered, link: linked() },
+    {
+      getOwnerLinkView: vi.fn(async () => (removed ? offered : { ...offered, link: linked() })),
+      withdrawOwnerLink: vi.fn(async () => {
+        removed = true
+        throw new ApiError(409, 'idempotency_conflict')
+      }),
+    },
+  )
+  const user = userEvent.setup()
+  await openCase(http)
+  await user.click(await screen.findByRole('button', { name: 'Linked on Hardcover' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Book link' })
+  await user.click(within(dialog).getByRole('button', { name: 'Withdraw the link' }))
+  await user.click(within(dialog).getByRole('button', { name: 'Withdraw' }))
+  await waitFor(() => expect(within(dialog).queryByRole('button', { name: 'Withdraw' })).toBeNull())
+  expect(within(dialog).getByRole('button', { name: 'Search' })).toBeVisible()
+  expect(http.withdrawOwnerLink).toHaveBeenCalledTimes(1)
+})
+
+it('reads the replacing case again from the dialog when that read failed', async () => {
+  let failing = true
+  const http = withView(offered, {
+    getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async (id) => {
+      if (id === 'case-2' && failing) throw new ApiError(503, 'unavailable')
+      return { ...detail, id }
+    }),
+    searchOwnerLink: vi.fn(async () => results()),
+  })
+  const { router } = renderRoute('/library?lens=all&preview=case-1', http)
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: 'Find this book' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Find this book' })
+  await user.click(within(dialog).getByRole('button', { name: 'Search' }))
+  await within(dialog).findByText('Dune Messiah')
+  await act(async () => {
+    await router.navigate({ to: '/library', search: { lens: 'all', preview: 'case-2' } })
+  })
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+    'The book link could not be checked.',
+  )
+  failing = false
+  await user.click(within(dialog).getByRole('button', { name: 'Try again' }))
+  await waitFor(() => expect(within(dialog).queryByRole('alert')).toBeNull())
+  await waitFor(() => expect(within(dialog).queryByText('Checking this work…')).toBeNull())
+  expect(within(dialog).getByText('Dune Messiah')).toBeVisible()
+  expect(http.searchOwnerLink).toHaveBeenCalledTimes(1)
+})
+
+it('shows a link another window wrote while the dialog is open', async () => {
+  let link = linked()
+  const http = withView(
+    { ...offered, link },
+    {
+      getOwnerLinkView: vi.fn(async () => ({ ...offered, link })),
+    },
+  )
+  const { queryClient } = renderRoute('/library?lens=all&preview=case-1', http)
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: 'Linked on Hardcover' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Book link' })
+  link = linked({ link_row_id: `owner_link_${'b'.repeat(64)}`, title: 'Dune Messiah' })
+  const keys = invalidationKeys({ sequence: 1, subject: null, topic: 'library' })
+  await act(() => Promise.all(keys.map((queryKey) => queryClient.invalidateQueries({ queryKey }))))
+  expect(await within(dialog).findByText(/Linked to Dune Messiah/u)).toBeVisible()
+  await user.click(within(dialog).getByRole('button', { name: 'Withdraw the link' }))
+  expect(await within(dialog).findByText(/Withdraw the link to Dune Messiah/u)).toBeVisible()
+})
+
+it('drops a withdrawn link when its case was replaced before the answer was lost', async () => {
+  let removed = false
+  let lose: (() => void) | undefined
+  const http = withView(
+    { ...offered, link: linked() },
+    {
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({ ...detail, id })),
+      getOwnerLinkView: vi.fn(async () => (removed ? offered : { ...offered, link: linked() })),
+      withdrawOwnerLink: vi.fn(async () => {
+        await new Promise<void>((resolve) => {
+          lose = resolve
+        })
+        removed = true
+        throw new ApiError(409, 'idempotency_conflict')
+      }),
+    },
+  )
+  const { router } = renderRoute('/library?lens=all&preview=case-1', http)
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: 'Linked on Hardcover' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Book link' })
+  await user.click(within(dialog).getByRole('button', { name: 'Withdraw the link' }))
+  await user.click(within(dialog).getByRole('button', { name: 'Withdraw' }))
+  await act(async () => {
+    await router.navigate({ to: '/library', search: { lens: 'all', preview: 'case-2' } })
+  })
+  await waitFor(() => expect(within(dialog).queryByText('Checking this work…')).toBeNull())
+  await act(async () => lose?.())
+  expect(await within(dialog).findByRole('button', { name: 'Search' })).toBeVisible()
+  expect(within(dialog).queryByRole('button', { name: 'Withdraw' })).toBeNull()
 })
