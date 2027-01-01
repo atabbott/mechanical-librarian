@@ -14,6 +14,7 @@ import {
 import type { CaseDetailView, DecisionCommand, DecisionOutcome } from './api/http'
 import {
   authoredOwnerRecorded,
+  contextualEditable,
   formattedNoWayBackSentence,
   sameSelectedValue,
 } from './fieldDecision'
@@ -288,6 +289,7 @@ interface ControllerPage {
   linkPending?: boolean
   active: (destination: string) => boolean
   onAdvance: (field: string) => Promise<void> | void
+  onConfirmed?: (caseId: string, command: DecisionCommand) => void
   onAnswered?: (destination: string, fields: CaseDetailView['fields']) => Promise<boolean>
   onComplete?: (fields: CaseDetailView['fields']) => Promise<void> | void
   onRecorded?: (
@@ -491,6 +493,7 @@ export const useReviewDecisionController = (page: ControllerPage) => {
         return
       }
       mark(caseId, command, 'confirmed')
+      page.onConfirmed?.(caseId, command)
       if (pin) {
         following.current.delete(command.idempotencyKey)
         const field = refreshed.fields.find((item) => item.destination === command.destination)
@@ -545,7 +548,12 @@ export const useReviewDecisionController = (page: ControllerPage) => {
       const refreshedField = refreshed?.fields.find(
         (field) => field.destination === command.destination,
       )
-      if (refreshedField && !choiceAvailable(refreshedField)) forget(caseId, command)
+      const contextualEntry =
+        command.outcome === 'owner_entered' &&
+        refreshedField !== undefined &&
+        contextualEditable(refreshedField)
+      if (refreshedField && !choiceAvailable(refreshedField) && !contextualEntry)
+        forget(caseId, command)
       if (classifyDecisionFailure(error) === 'stale') {
         // Stale authority has no local outcome. Drop this attempt before
         // returning to Library so reopening a current replacement cannot
@@ -630,6 +638,7 @@ export const useReviewDecisionController = (page: ControllerPage) => {
       if (
         refreshedField &&
         !choiceAvailable(refreshedField) &&
+        !contextualEntry &&
         retryableDecisionFailure(error) &&
         !(error instanceof CsrfRenewedError)
       ) {
@@ -720,7 +729,11 @@ export const useReviewDecisionController = (page: ControllerPage) => {
   const outstanding = entries.filter((entry) => entry.phase === 'recording')
   const chosen = (destination: string) =>
     [...entries].reverse().find((entry) => entry.command.destination === destination) ?? null
-  const retry = () => {
+  // The named field's failed command: another field's may have failed since.
+  const retry = (destination: string) => {
+    const failed = entries.find(
+      (entry) => entry.phase === 'failed' && entry.command.destination === destination,
+    )
     if (!failed || held !== null || linkPending) return
     announce(
       reviewCaseId,

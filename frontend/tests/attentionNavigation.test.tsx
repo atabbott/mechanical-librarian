@@ -1,9 +1,16 @@
 import { act, renderHook } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
+import type * as Router from '../src/router'
 import type { CaseDetailView, LibrarySearch } from '../src/api/http'
 import { useAttentionNavigation } from '../src/attentionNavigation'
 import type { useAttentionQueue } from '../src/attentionQueue'
 import { attentionItem } from './fixtures'
+
+// The review session reads a skipped case's successor through the context.
+vi.mock('../src/router', async (load) => ({
+  ...(await load<typeof Router>()),
+  useReviewContext: () => ({ http: {} }),
+}))
 
 const row = (id: string) => ({ ...attentionItem({ id }), attentionCursor: undefined })
 type Queue = ReturnType<typeof useAttentionQueue>
@@ -21,6 +28,7 @@ const setup = (refetch: () => Promise<unknown>, ids: readonly string[]) => {
       return useAttentionNavigation({
         search: { attention: 'open', preview, field: 'title' } as LibrarySearch,
         queue: { attention, attentionItems: items, loadedItems: items } as unknown as Queue,
+        caseMoves: {},
         select,
         selectedLibrary: 'Books',
         selectedDestination: 'title',
@@ -41,7 +49,7 @@ const decided: CaseDetailView['fields'] = []
 it('goes to the next question when a refresh has already dropped the answered one', async () => {
   const { result, rerender, select } = setup(async () => read(['a', 'c']), ['a', 'b', 'c'])
   rerender({ ids: ['a', 'b', 'c'], preview: 'b' })
-  act(() => result.current.beginAnswer())
+  act(() => result.current.beginAnswer('key-b', 'title'))
   rerender({ ids: ['a', 'c'], preview: 'b' })
   await act(async () => {
     await result.current.answered('title', decided)
@@ -59,7 +67,7 @@ it('moves on from a newer answer while an earlier move is still reading', async 
     .mockReturnValueOnce(held)
     .mockResolvedValue(read(['c']))
   const { result, rerender, select } = setup(refetch, ['a', 'b', 'c'])
-  act(() => result.current.beginAnswer())
+  act(() => result.current.beginAnswer('key-a', 'title'))
   let first!: Promise<unknown>
   act(() => {
     first = result.current.answered('title', decided)
@@ -68,7 +76,7 @@ it('moves on from a newer answer while an earlier move is still reading', async 
   // The owner opens another question and answers it before that read ends.
   rerender({ ids: ['a', 'b', 'c'], preview: 'b' })
   expect(result.current.busy).toBe(false)
-  act(() => result.current.beginAnswer())
+  act(() => result.current.beginAnswer('key-b', 'title'))
   await act(async () => {
     await result.current.answered('title', decided)
   })

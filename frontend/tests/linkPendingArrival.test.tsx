@@ -75,6 +75,7 @@ const openPage = async (
   const updates = createLiveStream()
   const openField = { current: shown }
   let page = { address, works, preparation: {} as unknown }
+  const recordMove = vi.fn()
   const navigate = vi.fn(async ({ search }: { search: (current: Address) => Address }) =>
     show({ address: search(page.address) }),
   )
@@ -97,6 +98,7 @@ const openPage = async (
         updates,
         queryClient,
         navigate: navigate as unknown as Parameters<typeof useLinkPendingArrival>[0]['navigate'],
+        recordMove,
       })
     },
     { initialProps: page },
@@ -141,6 +143,7 @@ const openPage = async (
     server,
     http,
     navigate,
+    recordMove,
     view,
     show,
     announce,
@@ -419,7 +422,7 @@ describe('when the case is refused', () => {
   })
 
   it('opens the case that replaced it between two reads, without searching Library', async () => {
-    const { http, server, address, announce } = await openPage({ preview: 'case-1' })
+    const { http, server, address, announce, recordMove } = await openPage({ preview: 'case-1' })
     server.cases = { 'case-2': ready() }
     server.successor = 'case-2'
     vi.mocked(http.getCaseSuccessor).mockResolvedValueOnce(null)
@@ -427,6 +430,8 @@ describe('when the case is refused', () => {
     await after(quiet)
     expect(address()).toMatchObject({ preview: 'case-2' })
     expect(http.getLibrary).not.toHaveBeenCalled()
+    // An answer held for the old case follows the work.
+    expect(recordMove).toHaveBeenCalledExactlyOnceWith('case-1', 'case-2')
   })
 
   it('opens the newest case when its successor was replaced too', async () => {

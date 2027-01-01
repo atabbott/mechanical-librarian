@@ -16,7 +16,7 @@ export const useStaleCoverReview = ({
   settle,
   navigate,
   selectedReviewCaseId,
-  setReconciledSuccessorIdentity,
+  followSuccessor,
   identityShown,
   detailFailed,
 }: {
@@ -25,7 +25,7 @@ export const useStaleCoverReview = ({
   settle: () => Promise<unknown>
   navigate: UseNavigateResult<'/library'>
   selectedReviewCaseId: string
-  setReconciledSuccessorIdentity: (caseId: string) => void
+  followSuccessor: (predecessor: string, successor: string) => void
   /** Whether the selected work's identity is shown above the notice. */
   identityShown: boolean
   /** Whether the selected work's detail read failed. */
@@ -54,7 +54,7 @@ export const useStaleCoverReview = ({
         (field) => field.destination === 'cover' && field.coverConsideration !== null,
       )
       if (!currentDetail.current || currentCover === undefined) throw new Error('stale cover')
-      if (successor !== null) setReconciledSuccessorIdentity(currentCaseId)
+      if (successor !== null) followSuccessor(stale.caseId, currentCaseId)
       await navigate({
         replace: true,
         search: (current) =>

@@ -7,7 +7,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 
 import { StatusPill } from '../components/StatusPill'
 import { visibleText } from '../descriptionFormatting'
-import { decisionValue } from '../fieldDecision'
+import { decisionValue, contextualEditable } from '../fieldDecision'
 import type { ReviewField } from '../fieldDecision'
 import { valuePin } from '../fieldPin'
 import { contextKind, fieldReason } from '../fieldReasons'
@@ -15,6 +15,8 @@ import { destinationLabel } from '../labels'
 import { policyChapterOf } from '../policyFields'
 import type { useReviewDecisionController } from '../reviewDecisionController'
 import { PinButton } from './FieldDecisionPin'
+import { ContextualEditor } from './ContextualEditor'
+import type { CaseDetailView, DecisionCommand } from '../api/http'
 
 // What a press is doing or did: announced in the row, never printed under it.
 const QUIET = new Set(['Pinning…', 'Unpinning…', 'Pinned.', 'Unpinned.'])
@@ -44,18 +46,29 @@ export function ContextualFields({
   choose,
   notice,
   pinsHidden = false,
+  detail,
+  entryProgress,
 }: {
+  detail?: CaseDetailView | undefined
+  entryProgress?: ReturnType<typeof useReviewDecisionController>['phase']
   fields: readonly ReviewField[]
   controller: Pick<
     ReturnType<typeof useReviewDecisionController>,
     'recording' | 'checking' | 'reloadRequired' | 'statusFor' | 'alertFor' | 'messageFor'
-  >
-  choose: (field: ReviewField, outcome: 'pin' | 'unpin') => unknown
+  > &
+    Partial<Pick<ReturnType<typeof useReviewDecisionController>, 'retry' | 'canRetry'>>
+  choose: (
+    field: ReviewField,
+    outcome: 'pin' | 'unpin' | 'owner_entered',
+    value?: DecisionCommand['selectedValue'],
+  ) => unknown
   // What the owner is told on the case that replaced the one a pin was pressed on.
   notice: { destination: string; text: string } | null
   // No preparation has read the work's book link, so nothing is pinned (#2219).
   pinsHidden?: boolean
 }) {
+  const [editing, setEditing] = useState<ReviewField | null>(null)
+  const [editTrigger, setEditTrigger] = useState<HTMLElement | null>(null)
   const id = useId()
   const list = useRef<HTMLDivElement>(null)
   const told =
@@ -89,7 +102,11 @@ export function ContextualFields({
   ).length
   const busy = controller.recording || controller.checking || controller.reloadRequired
   return (
-    <details className="automatic-resolution-details" open={open}>
+    <details
+      className="automatic-resolution-details"
+      open={open}
+      hidden={!fields.length && !editing}
+    >
       <summary
         onClick={(event) => {
           event.preventDefault()
@@ -149,6 +166,20 @@ export function ContextualFields({
                     </StatusPill>
                   )}
                 </strong>
+                {contextualEditable(field) && !pinsHidden ? (
+                  <button
+                    type="button"
+                    className="owner-trigger context-edit"
+                    disabled={busy}
+                    aria-label={`Edit ${destinationLabel(destination)}`}
+                    onClick={(event) => {
+                      setEditTrigger(event.currentTarget)
+                      setEditing(field)
+                    }}
+                  >
+                    Edit
+                  </button>
+                ) : null}
                 {pin ? (
                   <PinButton
                     on={pin.on}
@@ -195,6 +226,30 @@ export function ContextualFields({
           )
         })}
       </div>
+      {editing ? (
+        <ContextualEditor
+          ownerKey={JSON.stringify(
+            detail ? [detail.target.connection, detail.target.library, detail.target.item] : [],
+          )}
+          caseId={detail?.id ?? ''}
+          workTitle={detail?.title ?? ''}
+          returnFocus={editTrigger}
+          originalField={editing}
+          currentField={(detail?.fields ?? fields).find(
+            (field) => field.destination === editing.destination,
+          )}
+          blocked={busy || pinsHidden}
+          progress={entryProgress?.(editing.destination) ?? null}
+          status={
+            controller.statusFor(editing.destination) ||
+            (controller.messageFor(editing.destination) ?? '')
+          }
+          failed={controller.alertFor(editing.destination)}
+          retry={controller.canRetry ? () => controller.retry?.(editing.destination) : undefined}
+          submit={choose}
+          close={() => setEditing(null)}
+        />
+      ) : null}
     </details>
   )
 }
