@@ -695,7 +695,7 @@ copy, with every title it keeps read against the sources.
 
 ### Text that is only added to a title (#3076)
 
-- Status: proposed (2026-12-31)
+- Status: accepted by the owner (2027-01-01)
 
 These rules run last, on a title every rule above leaves asking, for both
 media. They read a title as its main title and the text around it: a series and
