@@ -156,7 +156,12 @@ export const useReviewSession = (
     setOpening(false)
   }
   useLayoutEffect(() => {
-    lookup.current += 1
+    const end = () => {
+      lookup.current += 1
+    }
+    end()
+    // Leaving for another page is a step too, even if the owner comes back.
+    return end
   }, [view])
   // A case replaced since the owner left it is refused when read, so a question
   // no longer in the queue is opened on the case that has it now. Undefined when

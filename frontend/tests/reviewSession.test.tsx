@@ -274,3 +274,22 @@ it('keeps a newer lookup going when one the owner left ends first', async () => 
   expect(select).toHaveBeenCalledOnce()
   expect(session().returnPlace).toMatchObject({ id: 'c' })
 })
+
+it('drops a lookup still running when the owner leaves for another page', async () => {
+  const { record, rerender, select, session, unmount } = setup({ ids: ['a', 'b'], preview: 'a' })
+  record('a', 'accept')
+  rerender({ ids: ['b', 'c'], preview: 'b' })
+  let answer: (id: string | null) => void = () => undefined
+  successor.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+  let review: Promise<void> | undefined
+  act(() => {
+    review = session().reviewLast()
+  })
+  unmount()
+  await act(async () => {
+    answer(null)
+    await review
+  })
+  expect(successor).toHaveBeenCalled()
+  expect(select).not.toHaveBeenCalled()
+})
