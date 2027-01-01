@@ -1,9 +1,10 @@
 # Roadmap
 
 [GitHub milestones](https://github.com/atabbott/mechanical-librarian/milestones)
-hold the plan. Where this page and a milestone differ, the milestone is right.
-Each milestone's description states its outcome, its units in order and what it
-leaves out. This page summarises them. It changes when a milestone opens or is
+hold the scheduled work. Where this page and a milestone differ, the milestone
+is right. Each milestone's description states its outcome, its units in order
+and what it leaves out. Work with no milestone is in the backlog of open
+issues. This page summarises both. It changes when a milestone opens or is
 reordered, and in each milestone's last pull request.
 
 ## Delivered
@@ -21,8 +22,8 @@ can see, and [scope](scope.md) says what 1.0 leaves out. It has:
   changed.
 - Automatic decisions for the options that a qualification record names.
 - Writes to Audiobookshelf that need your write permission and pass every
-  check. Mechanical Librarian reads each one back. Review write permissions
-  shows what permission covers before you give it.
+  check. Mechanical Librarian reads each one back. Activity's Write
+  permissions view shows what permission covers before you give it.
 - A search of one source from a work in Library, to link the record that is
   its book. Settings links many works at once from a file of ISBNs or ASINs.
 - The workspace you sign in to: Library (with Attention and work detail),
@@ -30,8 +31,12 @@ can see, and [scope](scope.md) says what 1.0 leaves out. It has:
 - Three read-only Library views. Duplicates lists the works held more than
   once and the copy to keep. Names lists the authors and the narrators held
   under more than one form of a name. File health lists the works whose
-  files have a finding. Mechanical Librarian changes none of those files.
-- An optional AI cover reviewer and description advice.
+  files have a finding, and the book files Audiobookshelf has not added.
+  Mechanical Librarian changes none of those files.
+- A Genres view for each library's genre list. Apply writes your answer for
+  a name to the works that hold it.
+- An optional AI cover reviewer and description advice, with a monthly
+  spending limit you can set.
 - Upgrades without a command. After the
   [steps before every upgrade](../operations/upgrades.md#before-every-upgrade),
   starting the new release is the whole upgrade. Choices you made carry
@@ -45,8 +50,9 @@ can see, and [scope](scope.md) says what 1.0 leaves out. It has:
 
 ## Next
 
-These themes come from the issues left open after 1.0. They have no dates,
-and their order here promises nothing.
+These themes come from the issues left open after 1.0, most of them in the
+backlog with no milestone. They have no dates, and their order here promises
+nothing.
 
 - Series. Each series gets one identity, and a read-only view shows what a
   series is missing (#987, #988, #989).

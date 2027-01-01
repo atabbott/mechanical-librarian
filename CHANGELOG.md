@@ -33,9 +33,9 @@ permission for a library in Activity. Until then it prepares your libraries
 and records what it proposes and what it decides automatically.
 
 Leave permission off until your libraries are prepared, then read what it
-chose. Activity → Events lists the choices. Activity → Review write
-permissions shows the write plan: each change with the current value, the new
-value, the reason and the sources. You can download the plan as CSV or JSON.
+chose. Activity → Events lists the choices. Activity → Write permissions
+shows the write plan: each change with the current value, the new value, the
+reason and the sources. You can download the plan as CSV or JSON.
 Opening it grants nothing.
 
 Permission belongs to each library, so you can start with one. It covers
@@ -55,8 +55,8 @@ makes no promise for a version later than the newest one tested.
 
 Running one of those versions, or a later one, does not prove that a field
 can be written on your server. Mechanical Librarian checks each field on the
-server you run, and Review write permissions shows the fields each library
-can write.
+server you run, and Write permissions shows the fields each library can
+write.
 
 ### What it does
 
@@ -64,17 +64,20 @@ can write.
 - Ebook sources are Hardcover, Open Library, Inventaire, Google Books and
   iTunes Search. Audiobook sources are Audible, Audnexus, AudioSilo,
   Hardcover and Open Library, with iTunes Search for covers when its switch
-  is on. Hardcover and Google Books need an API key. Any source can be off.
+  is on. Hardcover and Google Books need an API key. Any source can be off,
+  for every library or for one.
 - Automatic decides a field only with options that passed qualification for
   that kind of media. Everything else with a real choice waits for you in
   Attention.
-- Library's views are Works, Covers, Duplicates, Names and File health.
-  Duplicates, Names and File health are read-only.
+- Library's views are Works, Covers, Duplicates, Names, Genres and File
+  health. Duplicates, Names and File health are read-only. Genres holds each
+  library's genre list, and writes to works only when you choose Apply.
 - Find this book, or a file of ISBNs or ASINs, links a work to the record
   that is its book.
 - With an Anthropic, OpenAI or OpenRouter key, an optional AI reviews covers,
   advises on descriptions and writes a taste profile from covers you pick.
-  It never receives the Audiobookshelf key and cannot write.
+  It never receives the Audiobookshelf key and cannot write. You can set a
+  monthly spending limit for it.
 - Activity lists every write with the value before and after.
 - The workspace is built to WCAG 2.2 AA, and works from the keyboard, on
   phones and at 200% text.
@@ -136,12 +139,15 @@ has the whole promise.
   scan that would pass that number fails.
 - Every start checks the whole database, which takes minutes with libraries
   near that size. Until it is done, the address shows a page that says so
-  and then opens Mechanical Librarian. With libraries that large, pages take
-  about two seconds after a saved change.
+  and then opens Mechanical Librarian. With libraries that large, Library,
+  Library search and Attention open more slowly right after a saved change.
 - PDFs are not prepared.
 - Matching is tuned for English.
-- Automatic sets a cover only on an ebook that has none. Replacing a cover
-  automatically is not on in this release, so a replacement is a suggestion.
+- With Cover on Automatic, a current cover is replaced only when it has a
+  fault, unless you change Current covers in Policy. The old cover is kept
+  to put back. An audiobook's cover that is confirmed for its book is never
+  replaced automatically, so its replacement is a suggestion. Your taste
+  profile switches covers only after you set its Switching to Automatic.
 - Duplicates are not removed automatically, and nothing is written into
   media files.
 - linux/arm64 has no image.
