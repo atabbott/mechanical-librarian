@@ -301,6 +301,28 @@ def validate_effect_value(destination: str, value: object) -> object:
     return list(cast("list[str]", value)) if destination in LIST_DESTINATIONS else value
 
 
+def series_landed(sent: object, held: object) -> bool:
+    """Whether the library holds the series a write sent (ADR-0119, decision 12).
+
+    The service keeps its own order and, for a series another book already
+    has, that book's capitals. So the series match in any order, by name
+    ignoring case and by exact number, each one once.
+    """
+
+    def members(value: object) -> list[tuple[str, str]] | None:
+        try:
+            listed = validate_effect_value(SERIES_DESTINATION, value)
+        except (FieldEffectError, UnicodeEncodeError):
+            return None
+        return sorted(
+            (str(item["name"]).lower(), canonical_json(item["sequence"]))
+            for item in cast("list[dict[str, object]]", listed)
+        )
+
+    written = members(sent)
+    return written is not None and written == members(held)
+
+
 def decision_value_kind(destination: str) -> str:
     """Name the envelope shape one destination's decided value is carried in."""
     return _DECISION_KINDS.get(destination, "text")

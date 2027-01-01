@@ -259,5 +259,5 @@ Status: accepted by the owner on 2026-12-31.
 
 ASIN is Automatic by default for audiobooks and only fills an empty one. It is
 not filled when the file's narrators share no name with the record's, or when
-the record's title says it is a Booktrack Edition. Those stay optional on the
+the record's title or subtitle names Booktrack. Those stay optional on the
 book's page.

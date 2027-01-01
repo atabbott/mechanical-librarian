@@ -113,6 +113,7 @@ def test_a_changed_field_shows_the_decided_value(tmp_path: Path) -> None:
     ("build", "destination", "written"),
     [
         (one_series_store, "series", ("Slough House #3",)),
+        (two_series_store, "series", ("Slough House #3", "Second Cycle #7")),
         (tags_add_store, "tags", ("Existing", "Espionage")),
         (audiobook_tags_store, "tags", ("First", "Shared", "Second")),
         (
@@ -123,6 +124,7 @@ def test_a_changed_field_shows_the_decided_value(tmp_path: Path) -> None:
     ],
     ids=[
         "series-one-membership",
+        "series-whole-list",
         "tags-add-keeps-current",
         "audiobook-tags-union",
         "audiobook-tags-add-union",
@@ -145,15 +147,6 @@ def test_a_changed_field_shows_the_value_automatic_writes(
     field = work.fields[destination]
     assert (field.group, field.lines) == ("changed", written)
     assert field.digest == correctness.value_digest(destination, written)
-
-
-def test_an_ebook_offered_two_series_needs_the_owner(tmp_path: Path) -> None:
-    database = tmp_path / "application.sqlite3"
-    two_series_store(database)
-
-    (work,) = correctness.read_copy(database)
-
-    assert work.fields["series"].group == "needs_you"
 
 
 def test_a_written_value_it_cannot_work_out_is_unreadable(

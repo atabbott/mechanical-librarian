@@ -246,8 +246,8 @@ def one_series_store(database: Path) -> None:
 
 
 def two_series_store(database: Path) -> None:
-    """An ebook with no series whose source names two: the owner's choice
-    (#2932)."""
+    """An ebook with no series whose source names two: Automatic writes
+    both (#3074)."""
     source = _target_work_candidate("catalogue", "edition-1", "work-1")
     candidate = ProviderCandidate(
         source.identity,

@@ -22,6 +22,7 @@ from math import isfinite
 from typing import Final, Literal
 
 from mechanical_librarian.domain.dropped_volume import stated_number
+from mechanical_librarian.domain.edition_words import DRAMATIZED, edition_kind
 from mechanical_librarian.domain.field_value_comparison import (
     without_format_characters,
 )
@@ -74,6 +75,18 @@ _NOT_WHOLE: Final = re.compile(
 # A year a title gives, as an award does; no series number reaches it.
 _YEAR: Final = re.compile(r"(?:1[5-9]|20)[0-9]{2}")
 _ORDINAL: Final = re.compile(r"([0-9]{1,4})(?:st|nd|rd|th)")
+# What a series name sets apart as a label: "Tide (Alternate Split)".
+_LABEL_PARTS: Final = re.compile(r"[:,;()\[\]]|\s[-\u2013\u2014]\s")
+# The closed words that name a dramatised edition anywhere in a series name,
+# and those that name an adapted, dramatised or split one as its label.
+_DRAMATISED: Final = re.compile(
+    r"\bdramati[sz](?:ed|ations?)\b|\bgraphic\s?audio\b", re.IGNORECASE
+)
+_EDITION_LABEL: Final = re.compile(
+    r"\badapt(?:ed|ations?)\b|\bfull[ -]cast\b|\b(?:audio|radio)\s+(?:dramas?|plays?)\b"
+    r"|\bsplit(?:[ -](?:editions?|volumes?|versions?)){0,2}\s*$",
+    re.IGNORECASE,
+)
 _AUTHOR_UNIVERSE: Final = re.compile(r"(?:verse|universe)$", re.IGNORECASE)
 
 
@@ -185,6 +198,58 @@ def title_gives_another_number(report: MetadataReport, series: TargetSeries) -> 
         _read_title(text, names).numbers - {_number(series.sequence)}
         for text in book_titles(report)
     )
+
+
+def names_other_edition(name: str) -> bool:
+    """Whether a series name says it lists a dramatised, adapted or split
+    edition of the books, by closed words alone (ADR-0119, #3074)."""
+    return _DRAMATISED.search(name) is not None or any(
+        _EDITION_LABEL.search(label) is not None or edition_kind(label) == DRAMATIZED
+        for label in _LABEL_PARTS.split(name)[1:]
+    )
+
+
+def numbers_book_within_itself(
+    report: MetadataReport, offered: tuple[TargetSeries, ...]
+) -> bool:
+    """Whether a list of several makes the book number 1 of a series with the
+    book's own name (ADR-0119, #3074).
+
+    That is the first book of a series named after it, or a volume of several
+    parts numbered as its first part. Nothing in a list tells them apart.
+    """
+    own = {
+        _key(name)
+        for title in book_titles(report)
+        for name in (title, _TITLE_PARTS.split(title)[0])
+    }
+    return any(
+        _number(series.sequence) == 1 and _key(series.name) in own for series in offered
+    )
+
+
+def lists_numbered_apart(
+    records: tuple[Record, ...], offered: tuple[TargetSeries, ...]
+) -> bool:
+    """Whether a cited record gives a series of the list, by its full name,
+    another number than the list does (ADR-0119, #3074).
+
+    Two records' lists are read as one where their names differ by "Trilogy"
+    or "Series" alone, so a list that holds both names can join two records
+    that number them the other way round.
+    """
+    given = {(_full(item.name), item.sequence) for item in offered}
+    return len({_key(item.name) for item in offered}) < len(offered) and any(
+        (_full(item.name), item.sequence) not in given
+        for _, candidate in records
+        for item in series_from_claims(_series_claims(candidate)) or ()
+    )
+
+
+def _full(name: str) -> tuple[str, ...]:
+    """A name's words, "Trilogy" and "Series" kept, a leading "The" not."""
+    words = bibliographic_tokens(_plain(name))
+    return words[1:] if len(words) > 1 and words[0] == "the" else words
 
 
 def _listed(

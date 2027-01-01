@@ -114,7 +114,7 @@ another book in the library already has takes that book's capitals (#2110).
 - Series fills change, so their qualification is run again at the current
   precision bar. An option that misses it stays on Ask me.
 - Until this ships, an ebook fill offered several series is not written with
-  only the first.
+  only the first. The amendment below ends this for an empty ebook field.
 - Reordering authors has the same Audiobookshelf limit and is not part of this.
 
 ## Alternatives considered
@@ -148,3 +148,44 @@ grammar names the rule it applied.
   author groupings counted. Only totals are published. Behaviour outside series
   is identical.
 - A real write to the pinned Audiobookshelf versions.
+
+## Amendment: the whole list for ebooks first (#3074)
+
+- Status: accepted (2027-01-01, the owner's own answer after the replay)
+
+Decisions 5 and 11, and the read-back of decision 12, are built first for one
+case: an ebook with no series. The rest of decision 12 stays in #987: keeping
+the spelling read back, and the write bound of 16.
+
+- **What is written.** The three fill options each write the whole list to it,
+  in the source's order. They stay three choices for now. An audiobook still
+  gets the first series of its list, until the rest of #987.
+- **What proves it.** Every record that gives the list is proven to be this
+  book, by the strict rule of ADR-0070.
+- **What still asks.** Another list holds a series this one lacks, the title or
+  another record of the book gives a series another number, or two names in the
+  list are one to Audiobookshelf.
+- **Author groupings.** Decision 11 asks when the only series offered is an
+  author's name with "verse" or "universe" and one source alone gives it. It
+  now also asks when such a series stands in a list that one source alone
+  gives, and a word of the author's name is enough. A series that holds the
+  author's whole name asks as before, however many sources give it (ADR-0070).
+- **Other editions.** Beside decision 11's patterns, a list asks when a series
+  name says it lists another edition of the books: "dramatised" or "Graphic
+  Audio" in it, or a label such as "(Adapted)", "(Full Cast)" or "(Alternate
+  Split)". The words are a fixed list. This holds for one series alone too.
+- **Several books in one volume.** A list of several that gives the book one
+  number asks when its title or subtitle, or that of a record proven to be it,
+  says "omnibus", "boxed set", "the first half of", "Books 1 and 2", "two
+  novels in one" or "in one volume", or when a description joins several books
+  that way in one sentence. It also asks when the book is number 1 of a series
+  with its own name, because a volume of several parts is listed the same way.
+  That costs some right lists.
+- **Reading it back.** Decision 12's match applies to every series write, on
+  both media: any order, names ignoring case, exact numbers. A list that comes
+  back this way is not read as the owner's change, and the owner's next answer
+  may replace it. A write that would change only order or capitals is not
+  called written, because Audiobookshelf ignores it.
+- **Checking it.** For this rule only, a replay over a full library copy, with
+  the values checked and the owner's acceptance, replaces the owner labels of
+  ADR-0097's Decision 6 and ADR-0092.

@@ -48,7 +48,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
 )
 
 DECISION_SET_SCHEMA = "shadow-decision-set-v1"
-DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v50"
+DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v51"
 MAX_DECISION_SET_BYTES = 1_048_576
 
 _SUPPORTED_DESTINATIONS = frozenset(
@@ -261,16 +261,34 @@ _RULE_TABLE = {
             "number_one",
         ],
     },
-    # A fill writes one series, so an ebook offered several is the owner's
-    # until a whole list is written (#2932, ADR-0119).
+    # An ebook with no series takes every series of the one list on offer; an
+    # audiobook takes the first (ADR-0119, #3074).
     "ebook_several_series": {
         "execution": "rich_metadata_preview",
         "options": ["primary_narrative", "source_order", "all_qualified"],
         "target": "empty",
         "chosen_list_minimum": 2,
-        "refusal": "series_several_offered",
+        "writes": "whole_list_in_source_order",
+        "proof": "every_record_strict",
+        "asks": [
+            "another_list_holds_a_series_this_one_lacks",
+            "title_gives_a_series_another_number",
+            "author_grouping_among_them",
+            "dramatised_adapted_or_split_edition_named",
+            "number_one_of_a_series_named_as_the_book",
+            "source_says_several_books_in_one_volume",
+            "one_name_with_two_numbers_across_sources",
+            "two_names_audiobookshelf_keeps_as_one",
+        ],
         "whole_list_stays_choosable": True,
-        "audiobook_unchanged": True,
+        "audiobook_writes": "first",
+    },
+    "series_author_grouping": {
+        "names": [
+            "whole_author_name_anywhere",
+            "author_name_or_word_then_verse_or_universe",
+        ],
+        "second_name_needs_one_source_alone": True,
     },
     "subtitle_series_restatement": {
         "execution": "rich_metadata_preview",

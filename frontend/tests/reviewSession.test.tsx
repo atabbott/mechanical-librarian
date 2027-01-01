@@ -227,3 +227,69 @@ it('lets go of a way back whose answer never opened', async () => {
   rerender({ ids: ['b', 'c'], preview: 'c' })
   expect(session().returnPlace).toBeNull()
 })
+
+it('drops a lookup the owner walked away from, even once they are back where it began', async () => {
+  const { record, rerender, select, session } = setup({ ids: ['a', 'b'], preview: 'a' })
+  record('a', 'accept')
+  rerender({ ids: ['b', 'c'], preview: 'b' })
+  let answer: (id: string | null) => void = () => undefined
+  successor.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+  let review: Promise<void> | undefined
+  act(() => {
+    review = session().reviewLast()
+  })
+  expect(session().opening).toBe(true)
+  rerender({ ids: ['b', 'c'], preview: 'c' })
+  // Its controls do not wait for a lookup nobody wants any more.
+  expect(session().opening).toBe(false)
+  rerender({ ids: ['b', 'c'], preview: 'b' })
+  await act(async () => {
+    answer(null)
+    await review
+  })
+  expect(select).not.toHaveBeenCalled()
+  expect(session().returnPlace).toBeNull()
+})
+
+it('keeps a newer lookup going when one the owner left ends first', async () => {
+  const { record, rerender, select, session } = setup({ ids: ['a', 'b'], preview: 'a' })
+  record('a', 'accept')
+  rerender({ ids: ['b', 'c'], preview: 'b' })
+  const answers: ((id: string | null) => void)[] = []
+  successor.mockImplementation(() => new Promise((resolve) => answers.push(resolve)))
+  const reviews: Promise<void>[] = []
+  act(() => void reviews.push(session().reviewLast()))
+  rerender({ ids: ['b', 'c'], preview: 'c' })
+  act(() => void reviews.push(session().reviewLast()))
+  await act(async () => {
+    answers[0]?.(null)
+    await reviews[0]
+  })
+  expect(session().opening).toBe(true)
+  expect(select).not.toHaveBeenCalled()
+  await act(async () => {
+    answers[1]?.(null)
+    await reviews[1]
+  })
+  expect(select).toHaveBeenCalledOnce()
+  expect(session().returnPlace).toMatchObject({ id: 'c' })
+})
+
+it('drops a lookup still running when the owner leaves for another page', async () => {
+  const { record, rerender, select, session, unmount } = setup({ ids: ['a', 'b'], preview: 'a' })
+  record('a', 'accept')
+  rerender({ ids: ['b', 'c'], preview: 'b' })
+  let answer: (id: string | null) => void = () => undefined
+  successor.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+  let review: Promise<void> | undefined
+  act(() => {
+    review = session().reviewLast()
+  })
+  unmount()
+  await act(async () => {
+    answer(null)
+    await review
+  })
+  expect(successor).toHaveBeenCalled()
+  expect(select).not.toHaveBeenCalled()
+})
