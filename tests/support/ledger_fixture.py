@@ -16,7 +16,10 @@ the shipped build can write:
   profile built from them;
 - a cover comparison day at its daily limit, and a description day that was
   resumed after its midnight (#2773);
+- the month's charges of reported, unconfirmed and unpriced questions, one
+  charge still open, and a monthly limit with the owner's answer (ADR-0120);
 - an identifiers file import with its link, and an authored description;
+- a genre list change giving a shelf name a genre;
 - Anthropic and OpenAI selected for two tasks, with all three engines' keys;
 - a write waiting to be sent;
 - an open Resume request and a policy change still checking works (#2155).
@@ -46,6 +49,7 @@ import sqlite3
 import tempfile
 import uuid
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
@@ -79,23 +83,47 @@ from mechanical_librarian.application.cover_taste_contract import (
     AdmittedTasteBuildRequest,
     TasteBuildReply,
 )
+from mechanical_librarian.application.cover_taste_judge_contract import (
+    AdmittedTasteJudgeRequest,
+    TasteJudgeReply,
+)
 from mechanical_librarian.application.description_advice import DescriptionAdviceService
+from mechanical_librarian.application.genre_answers import (
+    GenreAnswerRequest,
+    GenreAnswers,
+)
+from mechanical_librarian.application.genre_lists import (
+    GenreListChangeRequest,
+    GenreLists,
+)
 from mechanical_librarian.application.identifier_import import preview_digest
+from mechanical_librarian.application.review_web import RecordHumanDecision
 from mechanical_librarian.application.reviewer_access import (
     LabFactory,
+    LimitedTask,
+    OpenedQuestion,
     OpenRouterFactory,
     ReviewerAccessOperations,
 )
-from mechanical_librarian.application.reviewer_contracts import openrouter_profile
+from mechanical_librarian.application.reviewer_contracts import (
+    QuestionCharge,
+    openrouter_profile,
+)
 from mechanical_librarian.domain.cover_taste import TASTE_FIRST_BUILD_DECISIONS
 from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceBinding,
     DescriptionAdviceSettings,
     description_digest,
 )
+from mechanical_librarian.domain.genre_list import (
+    genre_id_for_starter,
+    genre_name_digest,
+    genre_name_key,
+)
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.identifier_file import classify_identifier_file
 from mechanical_librarian.domain.metadata_report import (
+    FileFacts,
     MetadataReport,
     TargetDestination,
 )
@@ -117,6 +145,7 @@ from tests.support.description_advice import (
     _preserved_description_report,
     select_openrouter_description,
 )
+from tests.support.genre_list_store import genre_work_report
 from tests.support.ledger_documents import DOCUMENTS
 from tests.support.ledger_partition import regenerate
 from tests.support.owner_field_record import (
@@ -150,6 +179,9 @@ REGENERATED_AT = 1_000
 # A taste build's and an advice attempt's ids are random; the fixture's are
 # fixed, as its clocks are.
 _TASTE_BUILD_ID = uuid.UUID(int=1)
+# What the taste build's charge was opened at and reported, in nanodollars.
+_TASTE_WORST_CASE = 300_000_000
+_TASTE_COST = 120_000_000
 _ATTEMPT_ID = uuid.UUID(int=2)
 _AUTHORED = "Ōwner-chosen synthetic description."
 # One more ebook of the library, which only the identifiers file names.
@@ -295,11 +327,31 @@ class _TasteBuilder:
         )
 
     def run_taste_build(
-        self, _profile: bytes, _request: AdmittedTasteBuildRequest
+        self,
+        _profile: bytes,
+        _request: AdmittedTasteBuildRequest,
+        *,
+        charge: QuestionCharge,
     ) -> TasteBuildReply:
+        charge.open(_TASTE_WORST_CASE)
+        charge.settle(_TASTE_COST)
         sections = {"drawn_to": ["Calm colour."], "avoid": ["Busy layouts."]}
         return TasteBuildReply(
             {"sections": {"keep_or_switch": [], "trade_offs": [], **sections}}, True
+        )
+
+    def run_taste_judge(
+        self,
+        _profile: bytes,
+        _request: AdmittedTasteJudgeRequest,
+        *,
+        charge: QuestionCharge,
+        sent: Callable[[], object] | None = None,
+    ) -> TasteJudgeReply:
+        """The check of the new profile on the owner's picks (#1418). The
+        fixture was frozen before it, so no charge of it is opened."""
+        return TasteJudgeReply(
+            '{"decision":"abstain","candidate":null,"confidence":50,"rules":[1]}', True
         )
 
     def close(self) -> None:
@@ -335,14 +387,53 @@ def _build_taste_profile(
 
 def _count_daily_requests(repository: SQLiteMetadataReportRepository) -> None:
     """Through the real store: a description day that reached its limit and
-    was resumed after its midnight, and a cover day at its limit (#2773)."""
+    was resumed after its midnight, and a cover day at its limit (#2773);
+    their charges settled unconfirmed and unpriced, one released, and one
+    still open (ADR-0120)."""
     store = repository.reviewer_access_store()
     day = 86_400
-    assert store.count_request("description_rewrite", day + 10, 1)
+
+    def ask(task: LimitedTask, now: int, worst_case: int | None) -> int:
+        opened = store.open_question(
+            task, "openrouter", "provider/model", 2, now, 1, worst_case, early=False
+        )
+        assert isinstance(opened, OpenedQuestion)
+        return opened.charge_id
+
+    store.settle_question(ask("description_rewrite", day + 10, 5_000), None)
     assert store.at_limit("description_rewrite", day + 20, 1)
     assert store.resume_limited_descriptions(2 * day + 60)
-    assert store.count_request("cover_observation", 2 * day + 10, 1)
-    assert not store.count_request("cover_observation", 2 * day + 20, 1)
+    store.settle_question(ask("cover_observation", 2 * day + 10, None), None)
+    assert (
+        store.open_question(
+            "cover_observation",
+            "openrouter",
+            "provider/model",
+            2,
+            2 * day + 20,
+            1,
+            None,
+            early=False,
+        )
+        == "daily_limit"
+    )
+    store.release_question(ask("cover_observation", 3 * day + 10, 7_000))
+    ask("description_rewrite", 3 * day + 20, 9_000)
+
+
+def _set_spending_limit(repository: SQLiteMetadataReportRepository) -> None:
+    """A $30 monthly limit at its second revision, with the owner's answer to
+    asking first given under it, as format 14 stores them (ADR-0120). Set
+    last, as the later unpriced questions would meet it."""
+    day = 86_400
+    connection = repository._connection
+    with connection:
+        connection.execute(
+            "INSERT INTO reviewer_spending_limit(singleton,limit_dollars,"
+            "revision,changed_at,answer,answer_month,answer_revision,"
+            "answered_at,pressed) VALUES(1,30,2,?,'ask','1970-01',2,?,1)",
+            (3 * day + 30, 3 * day + 40),
+        )
 
 
 def _import_identifiers(repository: SQLiteMetadataReportRepository, path: Path) -> None:
@@ -578,6 +669,60 @@ def _check_the_policy_again(library: Library, at: int) -> None:
     assert transition is not None and transition.state == "processing"
 
 
+def _apply_genre_answer(repository: SQLiteMetadataReportRepository, at: int) -> None:
+    for item in ("item-80", "item-81"):
+        report = genre_work_report(80, ("Fantasy",), ("Drama", "Ledger Fixture West"))
+        report = MetadataReport.create(
+            target=replace(report.target, connection="primary", item=item),
+            file=FileFacts(0, hashlib.sha256(item.encode()).hexdigest(), "f" * 64),
+            local_claims=report.local_claims,
+            local_reasons=report.local_reasons,
+            providers=report.providers,
+        )
+        repository.publish(report, lambda: True)
+        proposal = current_proposal(repository, report)
+        repository.publish_proposal(proposal)
+        repository.admit_review_case(proposal)
+    repository.record_genre_list_change(
+        GenreListChangeRequest(
+            "ebooks",
+            1,
+            "map_name",
+            name="Ledger Fixture West",
+            genres=(genre_id_for_starter("Fantasy"),),
+        ),
+        hashlib.sha256(b"ledger-fixture-genre-answer-list").hexdigest(),
+        at,
+    )
+    labels = {("primary", "ebooks"): "Ebooks"}
+    token = genre_name_digest(genre_name_key("Ledger Fixture West"))
+    offer = GenreLists(repository, lambda: at).works(labels, "ebooks", token)["apply"]
+    assert type(offer) is dict
+    works = [
+        (work["connection"], work["item_id"], work["review_case_id"])
+        for work in offer["works"]
+    ]
+    # The second work is sent as listed with no case, so it reads as changed.
+    works[1] = (works[1][0], works[1][1], None)
+    # Consent is not this fixture's subject: the decision is recorded and its
+    # write waits for a grant.
+    result = GenreAnswers(
+        repository,
+        RecordHumanDecision(repository, lambda: at).run,
+        lambda _connection, _library: True,
+        lambda: at,
+    ).apply(
+        labels,
+        GenreAnswerRequest(
+            "ebooks", offer["revision"], token, offer["group_digest"], tuple(works)
+        ),
+        "ledger-fixture-genre-answer",
+        lambda call: call(),
+    )
+    assert result.response["chosen"] == 1
+    assert result.response["skipped"]["changed"] == 1
+
+
 def generate(root: Path) -> Path:
     """Build the fixture's store under ``root``, which must be a private
     folder, and return its database."""
@@ -693,6 +838,22 @@ def generate(root: Path) -> Path:
             request_id="ledger-fixture-link-request",
             request_sha256=hashlib.sha256(b"ledger-fixture-link").hexdigest(),
         )
+        # The owner gives a shelf name a genre in the library's list; no
+        # work is sent it, so no preparation starts again (#1347).
+        library.root.record_genre_list_change(
+            GenreListChangeRequest(
+                "ebooks",
+                0,
+                "map_name",
+                name="Ledger Fixture Shelf",
+                genres=(genre_id_for_starter("Fantasy"),),
+            ),
+            hashlib.sha256(b"ledger-fixture-genre-list").hexdigest(),
+            LINKED_AT + 1,
+        )
+        # The owner answers for a name two more works hold and applies it:
+        # one work is chosen, the other changed since it was listed (#1347).
+        _apply_genre_answer(library.root, LINKED_AT + 2)
         # A write waiting to be sent, which the run closes, keeping its answer.
         _decide(library, "title", "accept", "ledger-fixture-title-accept", 900)
         library.root.grant_field_effect_consents(
@@ -712,6 +873,7 @@ def generate(root: Path) -> Path:
         )
         assert request_resume(library.root, library.case_id(), "authors", 904)
         _check_the_policy_again(library, 905)
+        _set_spending_limit(library.root)
         assert_record_recomputes(library.root._connection)
         database = library.database
     assert database is not None

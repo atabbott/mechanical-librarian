@@ -312,6 +312,17 @@ class LedgerMigrationRequired(DerivedRegenerationRequired):
     """
 
 
+class DatabaseBusyError(MetadataReportError):
+    """Another connection held the database while it was being opened.
+
+    Raised once the attempt's own connection is closed, so nothing changed and
+    the same open can be tried again (#2963).
+    """
+
+    def __init__(self) -> None:
+        super().__init__("database is unavailable or incompatible")
+
+
 class ReportStorageError(MetadataReportError):
     """The report store could not publish; ``busy`` says it may succeed later.
 
@@ -5652,7 +5663,7 @@ class GenerateMetadataReport:
         )
         # Hardcover's audio editions of the book a work link names are leads
         # like a search's (#1477, S18); the lanes they feed are reached
-        # through the link (`owner_link_admission`).
+        # through the link.
         feed = audiobook_asin_feed_plan(
             initial,
             plan,

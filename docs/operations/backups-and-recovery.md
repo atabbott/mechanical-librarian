@@ -22,6 +22,7 @@ database rows, pointers or artifact files to force a store open.
 | Reviewer-answer database | `/data/private/reviewer-answers.sqlite` | Optional. Losing it means the reviewer is asked again, and paid again. Holds rewritten descriptions of your books, so keep it as private as the rest. It may be [carried across a clean rebuild](upgrades.md#keeping-earlier-answers). |
 | Cover-download database | `/data/private/cover-downloads.sqlite` | Optional, up to 8 GiB. Losing it means covers are downloaded again. Delete it to free the space; it does not shrink on its own. Holds covers of your books, so keep it as private as the rest. It may be [carried across a clean rebuild](upgrades.md#keeping-earlier-answers). |
 | Activity-facts file | `/data/private/activity-facts.sqlite` | Needs no backup. A restored copy is checked like any other, or discarded and written again from the application database while Activity answers as before. Holds what Activity shows of your books, so keep it as private as the rest. |
+| Mount-census database | `/data/private/mount-census.sqlite` | Needs no backup. Losing it means each mount is walked again and its files whose size another shares are hashed again; files to check and copies that are not works show again after a later scan and the next day's comparison. Holds the names of the book files on your mounts and the SHA-256 digests of those files, so keep it as private as the rest. |
 | Session database | `/data/private/review-sessions.sqlite` | Optional. Losing it costs one sign-in. Holds only token and client digests. |
 | Catalogue database | `/data/catalogue.sqlite3` | Optional; regenerable. |
 | Regeneration restore point | `/data/regeneration-backup/` | Present after a start or a `regenerate-derived` run that regenerated or migrated, until the next regeneration replaces it, you delete it in Settings, or 30 days after it was taken or reached the volume, whichever is later: a verified copy of the application database from before the run, secrets included in store mode. Beside each copy is a list of the cover files that existed when it was taken and the replaced covers it can still put back. Every file on the list is kept while the copy is. See [the restore point](upgrades.md#the-restore-point). |
@@ -196,10 +197,11 @@ uv run python scripts/backup_restore_drill.py --source-sha "$(git rev-parse HEAD
   question. It goes back by the steps in
   [The restore point](upgrades.md#the-restore-point). Everything from before
   the upgrade must be back and the later answer gone, as that section says.
-  When the two builds do not differ in what a start regenerates (neither the
-  derived-state version nor the ledger format moved), there is nothing to
-  roll back, and the verdict marks this case not applicable instead of
-  failing.
+  When that start regenerates nothing, because neither the derived-state
+  version nor the ledger format moved, there is no restore point: the verdict
+  says so, the drill goes back by starting the previous
+  build on the same volume, and nothing may be lost, the later answer
+  included.
 
 The result is one JSON verdict on standard output and, with `--output`, in a
 new file only you can read; an existing file is not overwritten. It holds only

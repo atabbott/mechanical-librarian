@@ -49,30 +49,24 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import (
     LevelAdmissionRecord,
-    candidate_title_and_creator_evidence,
     level_contradiction,
-    owner_link_reached,
     provider_candidate_bound_identifiers,
     provider_candidate_level_admission,
     provider_candidate_represents_target_recording,
+    report_title_and_creator_evidence,
+    unrelated_identifiers,
 )
 from mechanical_librarian.domain.work_identity_levels import (
     LevelAdmission,
     WorkIdentityLevel,
 )
 
-SCHEMA_VERSION = "cover-identity-report-v4"
+SCHEMA_VERSION = "cover-identity-report-v5"
 _OUTCOMES = frozenset(
     {
         "verified_manifestation_match",
         "verified_work_match",
         "title_creator_work_match",
-        # A cover whose every record only the owner's link or its anchor kept
-        # (#1477, S26): the linked record's own, then one that matches only the
-        # linked record's title and creators. Neither verifies, so no switch or
-        # automatic cover mode binds it.
-        "owner_link_match",
-        "owner_link_anchor_match",
         "plausible_match",
         "unknown",
         "conflict",
@@ -124,8 +118,6 @@ _CLASSIFIER_RULES = (
     "level-title-and-creator-nested-author-lists:own-list-comparison",
     "level-title-and-creator-overlapping-author-lists:level-refused",
     "level-contradiction-gate-per-level:exact-and-wide-apart",
-    "owner-link-or-anchor-admitted-records-with-a-link-record:owner-link-match",
-    "owner-link-anchor-admitted-records-only:owner-link-anchor-match",
 )
 CLASSIFIER_REFERENCE = (
     "cover_identity_classifier_"
@@ -472,20 +464,6 @@ def _classify_sources(
                 )
     if not matches:
         return "unknown", ["unbound_provider_identity"], []
-    # A cover whose every record only the owner's link or its anchor kept is
-    # shadow-first (#1477, S26): it never verifies, so no switch or automatic
-    # cover mode can bind it until the link rules qualify. A record the link
-    # lane itself kept is the linked book's; one only the anchor reached
-    # shares its title and creators and needs the unverified confirmation.
-    reached = {owner_link_reached(report, match[1], match[2]) for match in matches}
-    if None not in reached:
-        return (
-            "owner_link_match"
-            if "owner_link" in reached
-            else "owner_link_anchor_match",
-            ["owner_link_unqualified"],
-            [],
-        )
     if all(_listed(match[0]) for match in matches):
         return _classify_listed_edition(report, matches, level)
     evidence: list[str] = []
@@ -505,7 +483,7 @@ def _classify_sources(
         bound = provider_candidate_bound_identifiers(
             report, observation.provider, candidate
         )
-        conflict = _retained_conflict(candidate, bound)
+        conflict = _retained_conflict(report, observation.provider, candidate, bound)
         if conflict is not None:
             return conflict
         if _listed(source):
@@ -525,9 +503,8 @@ def _classify_sources(
                 candidate_title_agreement,
                 candidate_creator_or_contributor_agreement,
                 candidate_creator_or_contributor_disagreement,
-            ) = candidate_title_and_creator_evidence(
-                candidate,
-                getattr(report, "local_claims", ()),
+            ) = report_title_and_creator_evidence(
+                report, observation.provider, candidate
             )
             title_agreement = title_agreement or candidate_title_agreement
             creator_or_contributor_agreement = (
@@ -767,7 +744,10 @@ def _listed(source: CoverSource) -> bool:
 
 
 def _retained_conflict(
-    candidate: ProviderCandidate, bound: tuple[IdentifierEvidence, ...]
+    report: MetadataReport,
+    provider: str,
+    candidate: ProviderCandidate,
+    bound: tuple[IdentifierEvidence, ...],
 ) -> tuple[str, list[str], list[str]] | None:
     """The retained contradiction that makes a bound candidate a conflict."""
     if any(
@@ -775,11 +755,7 @@ def _retained_conflict(
         for item in candidate.evidence
     ):
         return "conflict", ["edition_work_contradiction"], []
-    unrelated = [
-        item.reference
-        for item in bound
-        if item.relation is IdentifierRelation.UNRELATED
-    ]
+    unrelated = unrelated_identifiers(report, provider, candidate, bound)
     if unrelated:
         return "conflict", ["unrelated_identifier"], unrelated
     return None
@@ -797,10 +773,11 @@ def _classify_listed_edition(
     its identifier reason, and the level seam records the rest exactly as for
     any other unverified record (#1355, S8).
     """
-    local_claims = getattr(report, "local_claims", ())
     contradicted = False
     for _source, observation, candidate, _isbn, _recording in matches:
         conflict = _retained_conflict(
+            report,
+            observation.provider,
             candidate,
             provider_candidate_bound_identifiers(
                 report, observation.provider, candidate
@@ -808,8 +785,8 @@ def _classify_listed_edition(
         )
         if conflict is not None:
             return conflict
-        _title, agreement, disagreement = candidate_title_and_creator_evidence(
-            candidate, local_claims
+        _title, agreement, disagreement = report_title_and_creator_evidence(
+            report, observation.provider, candidate
         )
         contradicted = contradicted or (disagreement and not agreement)
     return _level_outcome(

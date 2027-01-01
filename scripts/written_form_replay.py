@@ -60,8 +60,8 @@ Automatic's decision, and every disagreement. Keep that file private: the
 owner reads it before #2250 merges.
 
 The store must carry this checkout's report schema
-(``REPORT_SCHEMA`` in ``domain/metadata_report.py``, ``metadata-report-v95``
-since #2400): a build at or after that change wrote it. Reports of an older
+(``REPORT_SCHEMA`` in ``domain/metadata_report.py``, ``metadata-report-v96``
+since #1347): a build at or after that change wrote it. Reports of an older
 schema are not replayed. ``regenerate-derived`` does not rebuild them: it
 drops every derived table, ``metadata_reports``, ``review_cases``,
 ``cover_considerations`` and ``automatic_decisions`` among them, and leaves
@@ -117,7 +117,10 @@ from mechanical_librarian.application.cover_policy import (
     adjudicate_cover_policy,
 )
 from mechanical_librarian.domain import proposal_set
-from mechanical_librarian.domain.decision_question import decision_question
+from mechanical_librarian.domain.decision_question import (
+    asked_offer_part,
+    decision_question,
+)
 from mechanical_librarian.domain.field_value_comparison import values_match
 from mechanical_librarian.domain.metadata_policy import (
     ResolvedMetadataPolicy,
@@ -335,6 +338,7 @@ def _unchanged_title(
     targets: object,
     result: ProposalResult,
     observations: object,
+    keeps_disputed: bool = True,
 ) -> tuple[ProposalResult, dict[str, str]]:
     return result, {}
 
@@ -346,6 +350,12 @@ def _unchanged_authors(
     result: ProposalResult,
 ) -> ProposalResult:
     return result
+
+
+def _still_asks(
+    report: MetadataReport, result: ProposalResult, isbn_titles: set[str]
+) -> bool:
+    return False
 
 
 def _values_match_title(left: str, right: str) -> bool:
@@ -361,14 +371,25 @@ def before_2250(*, titles: bool = True, cover: bool = True) -> Iterator[None]:
     without a product option no product code would use. ``titles`` turns off
     the written-form title and author elections, which return what they
     were given; ``cover`` makes the cover title check compare as before
-    #2250, with ``values_match``. Everything is restored before the pass
-    returns, even on failure.
+    #2250, with ``values_match``. A title with nothing else to choose, which
+    #2999 keeps, asks again too, as does one that #3076 decides. Everything
+    is restored before the pass returns, even on failure.
     """
     with (
         _patched(
             proposal_set,
+            "_only_the_current_title",
+            _still_asks if titles else proposal_set._only_the_current_title,
+        ),
+        _patched(
+            proposal_set,
             "_written_form_title_election",
             _unchanged_title if titles else proposal_set._written_form_title_election,
+        ),
+        _patched(
+            proposal_set,
+            "_added_text_title_election",
+            _unchanged_title if titles else proposal_set._added_text_title_election,
         ),
         _patched(
             proposal_set,
@@ -473,10 +494,10 @@ def _verdicts(name: str, value: object, answer: Answer | None) -> tuple[str, str
     return exact, folded
 
 
-def _offer_part(proposal: ProposalSet, name: str) -> str | None:
-    """The offer half of the field's question over the live proposals; the
-    case's proposal ids never enter it."""
-    offer = tuple(
+def _offer(proposal: ProposalSet) -> tuple[dict[str, object], ...]:
+    """The live proposals as a case offers them; the case's proposal ids never
+    enter a question's offer half."""
+    return tuple(
         {
             "destination": value.destination.value,
             "proposal_id": "unbound",
@@ -484,15 +505,24 @@ def _offer_part(proposal: ProposalSet, name: str) -> str | None:
         }
         for value in proposal.results
     )
+
+
+def _carried(
+    digest: str, offer: Sequence[dict[str, object]], name: str, before: ProposalSet
+) -> bool:
+    """Whether an answer with this offer half still answers the field's
+    question over ``offer``, as the question check compares them."""
     question = decision_question(offer, None, name)
-    return None if question is None else question.offer_part
+    return question is not None and question.offer_part == asked_offer_part(
+        digest, offer, name, _offer(before), level_changed=False
+    )
 
 
 def _offer_check(
     before: ProposalSet, after: ProposalSet, name: str, digest: str
 ) -> str:
-    carried_before = _offer_part(before, name) == digest
-    carried_after = _offer_part(after, name) == digest
+    carried_before = _carried(digest, _offer(before), name, before)
+    carried_after = _carried(digest, _offer(after), name, before)
     if carried_before and carried_after:
         return "carried_before_and_after"
     if carried_before:
@@ -729,11 +759,13 @@ def direct_title_verdict(
     target = targets[TargetDestination.TITLE]
     if target.state is not TargetFieldState.VALUE or type(target.value) is not str:
         return "no_current_title", None
-    if proposal_set._written_form_material_variance(report):
-        return "material_variance", None
-    titles = proposal_set._written_titles(report, targets)
     names_series = proposal_set._book_series_names(report, targets)
+    titles = proposal_set._written_titles(report, targets)
     current_key = title_key(target.value)
+    if proposal_set._one_source_disagrees(report, targets, target.value, titles):
+        return proposal_set.CURRENT_TITLE_MOST_STATED_REASON, current_key
+    if proposal_set._written_form_material_variance(report, names_series):
+        return "material_variance", None
     if proposal_set._current_title_kept(current_key, titles, names_series):
         return proposal_set.CURRENT_TITLE_MOST_STATED_REASON, current_key
     series_kept = proposal_set._written_series_kept(report, targets, names_series)

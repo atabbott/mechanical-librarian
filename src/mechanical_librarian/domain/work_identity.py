@@ -634,15 +634,19 @@ _RECORDING_FORMAT = re.compile(
 
 
 def _holds_word(pattern: re.Pattern[str], value: str) -> bool:
-    """Whether a pattern of whole words matches, whichever way a mark is read.
+    """Whether a pattern of whole words matches, whichever way a mark is read."""
+    return any(pattern.search(reading) is not None for reading in _mark_readings(value))
+
+
+def _mark_readings(value: str) -> tuple[str, str]:
+    """A value with its spelling marks left out, and with spaces for them.
 
     A spelling mark can sit inside a word or be all that separates two (#2819).
     A soft hyphen only ever sits inside one.
     """
-    apart = spelling_marks_as_spaces(value.replace("\u00ad", ""))
-    return any(
-        pattern.search(reading) is not None
-        for reading in (without_spelling_marks(value), apart)
+    return (
+        without_spelling_marks(value),
+        spelling_marks_as_spaces(value.replace("\u00ad", "")),
     )
 
 
@@ -695,6 +699,14 @@ _ELECTION_SERIES_PREFIX = re.compile(
     r"(?P<series>[^\W\d_].*?)[\t\n\r\f\v ]+"
     rf"(?:(?:{_SERIES_WORD}|#)[\t\n\r\f\v ]*)?"
     r"(?P<sequence>\d{1,3}(?:\.\d+)?)[\t\n\r\f\v ]+[-–—][\t\n\r\f\v ]+(?P<title>.+)",
+    re.IGNORECASE,
+)
+# A whole title that is only a series and a marked position, the forms the
+# owner accepted (#1311): "Culture Book 8", "Culture, Book 8" and "Culture #8".
+# The marker is required, so "Culture 8" or "Culture Vol. 8" never agree.
+_SERIES_POSITION_TITLE = re.compile(
+    r"(?P<series>.+?)(?:[\t\n\r\f\v ]*,[\t\n\r\f\v ]*|[\t\n\r\f\v ]+)"
+    r"(?:book[\t\n\r\f\v ]*#?|#)[\t\n\r\f\v ]*(?P<sequence>\d+(?:\.\d+)?)",
     re.IGNORECASE,
 )
 # A parenthetical that gives one marked position in a named series, "(Saga, #3)".
@@ -778,6 +790,22 @@ _VARIANT = re.compile(
     r"\b(?:abridg(?:e?ment|ed)|adapt(?:ation|ed)|translat(?:ion|ed)|variant)\b",
     re.IGNORECASE,
 )
+# Where a title says how its edition differs, beside a bracket (#3004): after a
+# colon or a spaced dash, or in closing words that only an edition uses.
+_LABEL_DIVIDER = re.compile(r":|—|\s[-\u2010-\u2013]\s")
+_CLOSING_EDITION_WORDS = re.compile(
+    r"\b(?:abridged|adapted|translated)(?:\s+and(?:\s+\w+)?)?\s+"
+    r"(?:by|for|from|into|with)\b.*"
+    r"|\b(?:abridged|adapted|translated|variant)\s+(?:edition|text|version)\W*\Z"
+    r"|\b(?:contemporary|literal|modern|new|prose|revised|verse)\s+(?:english\s+)?"
+    r"(?:abridge?ment|adaptation|translation)\W*\Z"
+    r"|,\s*(?![^,]*(?:&|\b(?:and|or)\b))[^,]*\w\s+(?:abridge?ment|adaptation|translation)\W*\Z"
+    r"|\w[-\u2010-\u2013](?:adaptation|translation|variant)\W*\Z"
+    r"|\b(?:abridge?ment|abridged|adapted|translated)\W*\Z",
+    re.IGNORECASE | re.DOTALL,
+)
+_OPENING_EDITION_WORDS = re.compile(r"\W*(?:the|an)\s+abridged\s+\w", re.IGNORECASE)
+_LEADING_ARTICLE = re.compile(r"\W*(?:(?:an?|the)\b\W*)?", re.IGNORECASE)
 _TYPOGRAPHIC_TRANSLATION = str.maketrans(
     {"‐": "-", "‑": "-", "‒": "-", "–": "-", "—": "-"}
 )
@@ -1603,11 +1631,59 @@ def work_title_extends(
     return False
 
 
-def work_title_has_variant_marker(value: str) -> bool:
-    """Return whether the closed work-title variant vocabulary excludes a value."""
+def _bracketed_text(title: str) -> str:
+    """The words of a title that stand inside brackets, or after an open one."""
+    depth = 0
+    kept: list[str] = []
+    for character in title:
+        if character in "([{【〔":
+            depth += 1
+            kept.append(" ")
+        elif character in ")]}】〕":
+            depth = max(0, depth - 1)
+            kept.append(" ")
+        elif depth:
+            kept.append(character)
+    return "".join(kept)
+
+
+def edition_label_holds(
+    pattern: re.Pattern[str], value: str, *, subtitle: bool = False
+) -> bool:
+    """Whether a title's words about its edition hold a pattern (#3004).
+
+    "The Glass Harbour (Abridged)" labels an edition; "Abridged Too Far" is
+    only a name. A subtitle is such a label as a whole.
+    """
+    if subtitle:
+        return _holds_word(pattern, value)
+    for reading in _mark_readings(value):
+        folded = unicodedata.normalize("NFKC", reading)
+        labels = [_bracketed_text(folded)]
+        if (divider := _LABEL_DIVIDER.search(folded)) is not None:
+            labels.append(folded[divider.end() :])
+        if (opening := _OPENING_EDITION_WORDS.match(folded)) is not None:
+            labels.append(opening.group())
+        article = _LEADING_ARTICLE.match(folded)
+        named = 0 if article is None else article.end()
+        labels.extend(
+            closing.group()
+            for closing in _CLOSING_EDITION_WORDS.finditer(folded)
+            if closing.start() > named
+        )
+        if any(pattern.search(label) is not None for label in labels):
+            return True
+    return False
+
+
+def work_title_has_variant_marker(value: str, *, subtitle: bool = False) -> bool:
+    """Whether a title labels itself an abridgement, translation or other variant."""
     if type(value) is not str:
         raise ValueError("work title is invalid")
-    return _holds_word(_VARIANT, value) or closing_edition_cut(value) == ABRIDGED
+    return (
+        edition_label_holds(_VARIANT, value, subtitle=subtitle)
+        or closing_edition_cut(value) == ABRIDGED
+    )
 
 
 # The producers whose name at the end of a local credit says the recording is
@@ -2588,8 +2664,34 @@ def _ebook_series_decoration(
                 memberships,
             )
         ) or (bool(name) and any(_closed_equal(stated, name) for stated in names))
+    return not decoration_names_volume(inside)
+
+
+def ebook_series_decoration(
+    local_title: str,
+    memberships: tuple[tuple[str, str | None], ...],
+    names: tuple[str, ...] = (),
+) -> bool:
+    """Whether an ebook's bracketed decoration reads as its series name (#1499).
+
+    The rule `_ebook_series_decoration` states, for #1311's proof by the
+    book's own ISBN lookup (#2900).
+    """
+    return _ebook_series_decoration(local_title, memberships, names)
+
+
+def decoration_names_volume(inside: str) -> bool:
+    """Whether a decoration names a volume, part or collection (#1499, #2562).
+
+    A decoration with no word, one holding a volume, part or collection word,
+    a position written in another language, or one ending in a number names
+    another work than the bare title: "Volume 2", "Part Two", "Box Set",
+    "Band 2", "第2巻".
+    """
+    position = _PAREN_SERIES_POSITION.fullmatch(inside)
+    name = inside if position is None else _clean(position.group("series"))
     tokens = _PUNCTUATION.sub(" ", name).casefold().split()
-    return bool(tokens) and not (
+    return not tokens or (
         any(token in _EBOOK_PART_WORDS for token in tokens)
         # "(Band 2)" and "(第2巻)" are a volume, not a series name (#2562).
         or _BARE_OTHER_LANGUAGE_POSITION.fullmatch(inside) is not None
@@ -2685,6 +2787,29 @@ def band_stripped_series(
         return None
     name = _clean(match.group("series"))
     return (name, Decimal(match.group("sequence"))) if name else None
+
+
+def series_position_title_agrees(
+    title: str, memberships: tuple[tuple[str, str | None], ...]
+) -> bool:
+    """Whether a title that is only a series and a position states a membership.
+
+    Only "Culture Book 8", "Culture, Book 8" and "Culture #8" are read
+    (`_SERIES_POSITION_TITLE`, the marker required); one membership must name that series (closed-equal) at that position as a
+    decimal number (#1311).
+    """
+    match = _SERIES_POSITION_TITLE.fullmatch(_normalized_query_text(title))
+    if match is None:
+        return False
+    name = _clean(match.group("series"))
+    position = Decimal(match.group("sequence"))
+    return bool(name) and any(
+        _closed_equal(stated_name, name)
+        and stated_sequence is not None
+        and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", stated_sequence.strip()) is not None
+        and Decimal(stated_sequence.strip()) == position
+        for stated_name, stated_sequence in memberships
+    )
 
 
 def _band_decoration_corroborated(
@@ -2874,7 +2999,10 @@ __all__ = [
     "band_stripped_series",
     "admit_provider_work_identity",
     "closed_creator_display_possibility",
+    "decoration_names_volume",
     "direct_work_title_election_matches",
+    "ebook_series_decoration",
+    "series_position_title_agrees",
     "discovery_title_candidate",
     "election_series_prefix",
     "fold_lone_apostrophes",
@@ -2885,6 +3013,7 @@ __all__ = [
     "series_label_segment",
     "work_dispatch_lineage_from_data",
     "work_query_ladder",
+    "edition_label_holds",
     "work_title_has_variant_marker",
     "work_title_extends",
     "work_title_related",

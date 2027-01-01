@@ -24,6 +24,7 @@ import type {
   ReviewHttp,
   ReviewerAccessView,
   ReviewerLabAccessView,
+  ReviewerSpendingView,
   SettingsView,
   SettingsWrite,
 } from '../src/api/http'
@@ -32,6 +33,7 @@ import { formatDate, formatWhen } from '../src/dates'
 import {
   createHttp as createBaseHttp,
   idlePreparation,
+  noLimitSpending,
   renderRoute,
   loadRouteModules,
 } from './fixtures'
@@ -164,6 +166,15 @@ const pickModel = async (
 const segment = (group: string, choice: string) =>
   within(screen.getByRole('group', { name: group })).getByRole('button', { name: choice })
 
+const ebooksTitle = 'Ebooks & Audiobooks: Collected Editions'
+// The library tick list in a source's record: each library and its tick.
+const sourceLibraries = (source: string): Record<string, boolean> =>
+  Object.fromEntries(
+    within(screen.getByRole('group', { name: `Libraries for ${source}` }))
+      .getAllByRole<HTMLInputElement>('checkbox')
+      .map((box): [string, boolean] => [box.closest('label')?.textContent ?? '', box.checked]),
+  )
+
 describe('settings API field validation vocabulary', () => {
   it('matches the generated boundary at exact and unusual values', () => {
     expect(settingsEndpointValid('not a URL but API-valid')).toBe(true)
@@ -199,6 +210,222 @@ describe('settings API field validation vocabulary', () => {
 })
 
 describe('owner settings route', () => {
+  it('returns to a Browser address draft after visiting Library, without saving it', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    renderRoute('/settings', http)
+    const address = await screen.findByRole('textbox', { name: 'Browser address' })
+    await user.type(address, 'https://books.invalid')
+    await user.click(screen.getByRole('link', { name: 'Library' }))
+    await waitFor(() => expect(address).not.toBeInTheDocument())
+    const link = screen.getByRole('link', { name: 'Settings' })
+    expect(link).toHaveAccessibleDescription('Unsaved draft in this tab')
+    await user.click(link)
+    expect(await screen.findByRole('textbox', { name: 'Browser address' })).toHaveValue(
+      'https://books.invalid',
+    )
+    await user.click(screen.getByRole('button', { name: 'Discard all' }))
+    expect(link).not.toHaveAccessibleDescription()
+    expect(screen.getByRole('textbox', { name: 'Browser address' })).toHaveValue('')
+    expect(http.writeSettings).not.toHaveBeenCalled()
+  })
+
+  it('moves focus through key replacement and clear, including cancellation', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    renderRoute('/settings', http)
+    const button = (verb: string) =>
+      screen.getByRole('button', { name: verb + ' Audiobookshelf access key' })
+    await screen.findByRole('button', { name: 'Replace Audiobookshelf access key' })
+    await user.click(button('Replace'))
+    expect(screen.getByLabelText('Replacement Audiobookshelf access key')).toHaveFocus()
+    await user.click(button('Cancel replacement'))
+    expect(button('Replace')).toHaveFocus()
+    await user.click(button('Clear'))
+    expect(button('Confirm clear')).toHaveFocus()
+    await user.click(button('Keep'))
+    expect(button('Clear')).toHaveFocus()
+    await user.click(button('Clear'))
+    await user.click(button('Confirm clear'))
+    expect(button('Keep configured')).toHaveFocus()
+    await user.click(button('Keep configured'))
+    expect(button('Clear')).toHaveFocus()
+    expect(http.writeSettings).not.toHaveBeenCalled()
+  })
+
+  it('explains that a draft survives a failed read, then restores it on retry', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    const { queryClient } = renderRoute('/settings', http)
+    const address = await screen.findByRole('textbox', { name: 'Browser address' })
+    await user.type(address, 'https://books.invalid')
+    await user.click(screen.getByRole('link', { name: 'Library' }))
+    await waitFor(() => expect(address).not.toBeInTheDocument())
+    queryClient.removeQueries({ queryKey: ['settings'] })
+    vi.mocked(http.getSettings).mockRejectedValue(new ApiError(503, 'settings_unavailable'))
+    await user.click(screen.getByRole('link', { name: 'Settings' }))
+    expect(await screen.findByText('Your changes are still in this tab.')).toBeVisible()
+    vi.mocked(http.getSettings).mockResolvedValue(view())
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('textbox', { name: 'Browser address' })).toHaveValue(
+      'https://books.invalid',
+    )
+    expect(http.writeSettings).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])(
+    'keeps edits made after Save, including the submitted field (return before acknowledgement: %s)',
+    async (returnFirst) => {
+      const user = userEvent.setup()
+      const http = createHttp()
+      http.getSettings = vi.fn(async () => view())
+      let finish: (() => void) | undefined
+      const requests: SettingsWrite[] = []
+      http.writeSettings = vi.fn(async (write: SettingsWrite) => {
+        requests.push(write)
+        if (requests.length === 1)
+          await new Promise<void>((resolve) => {
+            finish = resolve
+          })
+        return { ...view(), document: savedDocument(write.document) }
+      })
+      renderRoute('/settings', http)
+      const first = await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })
+      await user.clear(first)
+      await user.type(first, 'https://first.example.invalid')
+      const save = screen.getByRole('button', { name: 'Save settings' })
+      act(() => {
+        save.click()
+        save.click()
+      })
+      await screen.findByText('Saving settings…')
+      expect(requests).toHaveLength(1)
+      expect(requests[0]?.document.connections[0]?.endpoint).toBe('https://first.example.invalid')
+      if (returnFirst) {
+        await user.click(screen.getByRole('link', { name: 'Library' }))
+        await waitFor(() => expect(first).not.toBeInTheDocument())
+        await user.click(screen.getByRole('link', { name: 'Settings' }))
+      }
+      const endpoint = await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })
+      expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled()
+      expect(
+        screen.getByRole('button', { name: 'Replace Audiobookshelf access key' }),
+      ).toBeDisabled()
+      await user.type(
+        screen.getByRole('textbox', { name: 'Browser address' }),
+        'https://books.invalid',
+      )
+      await user.clear(endpoint)
+      await user.type(endpoint, 'https://later.example.invalid')
+      expect(endpoint).toHaveValue('https://later.example.invalid')
+      finish?.()
+      await screen.findByText('Earlier changes saved. Your later edits are still in this tab.')
+      expect(screen.queryByText('Settings saved and in use.')).toBeNull()
+      expect(endpoint).toHaveFocus()
+      expect(endpoint).toHaveValue('https://later.example.invalid')
+      expect(screen.getByRole('textbox', { name: 'Browser address' })).toHaveValue(
+        'https://books.invalid',
+      )
+      expect(
+        screen.getByRole('button', { name: 'Replace Audiobookshelf access key' }),
+      ).toBeEnabled()
+      expect(screen.getByText('2 unsaved changes')).toBeVisible()
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      await screen.findByText('Settings saved and in use.')
+      expect(requests).toHaveLength(2)
+      expect(requests[1]?.expected_revision).toBe(4)
+      expect(requests[1]?.document.connections[0]?.endpoint).toBe('https://later.example.invalid')
+      expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull()
+    },
+  )
+
+  it('clears a draft when its save completes after leaving Settings', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    let resolveSave: ((value: SettingsView) => void) | undefined
+    http.writeSettings = vi.fn(
+      () =>
+        new Promise<SettingsView>((resolve) => {
+          resolveSave = resolve
+        }),
+    )
+    renderRoute('/settings', http)
+    const endpoint = await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })
+    await user.type(endpoint, '/edited')
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    await screen.findByText('Saving settings…')
+    await user.click(screen.getByRole('link', { name: 'Library' }))
+    await waitFor(() => expect(endpoint).not.toBeInTheDocument())
+    const link = screen.getByRole('link', { name: 'Settings' })
+    expect(link).toHaveAccessibleDescription('Unsaved draft in this tab')
+    const saved = {
+      ...document,
+      revision: 4,
+      connections: document.connections.map((connection) => ({
+        ...connection,
+        endpoint: 'https://library.invalid/edited',
+      })),
+    }
+    resolveSave?.({ ...view(), document: saved })
+    await waitFor(() => expect(link).not.toHaveAccessibleDescription())
+    await user.click(link)
+    expect(await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })).toHaveValue(
+      'https://library.invalid/edited',
+    )
+    expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull()
+    expect(http.writeSettings).toHaveBeenCalledOnce()
+  })
+
+  it('asks before leaving with a pending replacement, never restoring the key', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    const leave = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    try {
+      renderRoute('/settings', http)
+      await user.click(
+        await screen.findByRole('button', { name: 'Replace Audiobookshelf access key' }),
+      )
+      const replacement = screen.getByLabelText('Replacement Audiobookshelf access key')
+      await user.type(replacement, 'example-key')
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await waitFor(() => expect(leave).toHaveBeenCalledTimes(1))
+      expect(replacement).toHaveValue('example-key')
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await waitFor(() => expect(replacement).not.toBeInTheDocument())
+      await user.click(screen.getByRole('link', { name: 'Settings' }))
+      await user.click(
+        await screen.findByRole('button', { name: 'Replace Audiobookshelf access key' }),
+      )
+      expect(screen.getByLabelText('Replacement Audiobookshelf access key')).toHaveValue('')
+      expect(http.writeSettings).not.toHaveBeenCalled()
+    } finally {
+      leave.mockRestore()
+    }
+  })
+
+  it('keeps an unreadable response out of the message and returns focus after retry', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError(502, 'invalid_settings'))
+      .mockResolvedValueOnce(view())
+    renderRoute('/settings', http)
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The server sent an answer this page could not read. Try again.',
+    )
+    expect(screen.queryByText('Your changes are still in this tab.')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    const heading = await screen.findByRole('heading', { name: 'Settings', level: 1 })
+    await waitFor(() => expect(heading.closest('.settings-route')).toHaveFocus())
+    expect(http.getSettings).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps absent supported providers configurable from an empty document', async () => {
     const http = createHttp()
     http.getSettings = vi.fn(async () => ({
@@ -220,8 +447,11 @@ describe('owner settings route', () => {
       add.click()
       add.click()
     })
-    expect(segment('Use Open Library', 'Off')).toHaveAttribute('aria-pressed', 'true')
+    // It starts on, its covers on, for the library it serves (#1495).
+    expect(segment('Use Open Library', 'On')).toHaveAttribute('aria-pressed', 'true')
+    expect(segment('Open Library cover evidence', 'On')).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getAllByRole('group', { name: 'Use Open Library' })).toHaveLength(1)
+    expect(sourceLibraries('Open Library')).toEqual({ [ebooksTitle]: true })
     expect(screen.getByRole('textbox', { name: 'Contact email' })).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Add Open Library' })).not.toBeInTheDocument()
   })
@@ -271,10 +501,12 @@ describe('owner settings route', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Add Audible' }))
     await user.click(screen.getByRole('button', { name: 'Add iTunes' }))
-    await user.click(segment('Use Audible', 'On'))
-    // Switching a cover source on turns its cover evidence on (#2014).
-    expect(segment('Audible cover evidence', 'On')).toHaveAttribute('aria-pressed', 'true')
-    expect(segment('iTunes cover evidence', 'Off')).toHaveAttribute('aria-pressed', 'true')
+    // Each starts on with its cover evidence on (#2014, #1495).
+    for (const name of ['Audible', 'iTunes']) {
+      expect(segment(`Use ${name}`, 'On')).toHaveAttribute('aria-pressed', 'true')
+      expect(segment(`${name} cover evidence`, 'On')).toHaveAttribute('aria-pressed', 'true')
+    }
+    await user.click(segment('Use iTunes', 'Off'))
 
     // Keyless: no key, no email, and nothing to configure but enablement.
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
@@ -537,7 +769,7 @@ describe('owner settings route', () => {
     expect(await screen.findByText('Settings saved and in use.')).toBeVisible()
   })
 
-  it('disables providers without clearing credentials and never restores associations', async () => {
+  it('disables providers without clearing credentials, and ticks each library served when on again', async () => {
     const user = userEvent.setup()
     const http = createHttp()
     let savedRequest: SettingsWrite | undefined
@@ -574,12 +806,12 @@ describe('owner settings route', () => {
         name: /Libraries/,
       }),
     )
-    expect(screen.getByRole('checkbox', { name: 'Hardcover' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Hardcover' })).toBeChecked()
     await user.click(screen.getByRole('button', { name: 'Save settings' }))
 
     await waitFor(() => expect(http.writeSettings).toHaveBeenCalledOnce())
     expect(savedRequest?.secrets).toEqual([])
-    expect(savedRequest?.document.libraries[0]?.provider_connections).toEqual([])
+    expect(savedRequest?.document.libraries[0]?.provider_connections).toEqual(['hardcover'])
     expect(savedRequest?.document.providers).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -858,7 +1090,9 @@ describe('owner settings route', () => {
         throw new ApiError(409, 'settings_revision_stale')
       })
       renderRoute('/settings', http)
-      expect(await screen.findByRole('alert')).toHaveTextContent('If trying again does not help')
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'The server could not answer. Try again in a moment.',
+      )
       await user.click(screen.getByRole('button', { name: 'Try again' }))
       expect(await screen.findByRole('heading', { level: 1, name: 'Settings' })).toBeVisible()
       await user.clear(screen.getByDisplayValue('https://library.invalid'))
@@ -2131,7 +2365,10 @@ describe('owner settings route', () => {
     expect(cover.getByText('openai/gpt-4o-mini', { selector: 'dd' })).toBeVisible()
     expect(cover.getByText(/Image input, text output and structured output/u)).toBeVisible()
     expect(cover.getByText('Test this model to see its prices.')).toBeVisible()
+    // With no monthly limit the packaged example cost shows and no estimate
+    // does (ADR-0120, C9).
     expect(cover.getByText('Cover review: not measured for this model.')).toBeVisible()
+    expect(cover.queryByText(/Estimate for your|No estimate for this model/u)).toBeNull()
     expect(cover.getByText('One request per work, with every cover it compares.')).toBeVisible()
     expect(cover.getByText('A new model or service compares your covers again.')).toBeVisible()
     expect(cover.queryByText(/Metadata observed|Maximum-size|sample|methodology/u)).toBeNull()
@@ -2225,9 +2462,9 @@ describe('owner settings route', () => {
     expect(kept).toHaveValue('https://other.invalid')
     await user.clear(kept)
     await user.type(kept, 'https://library.invalid')
-    expect(nav.getByRole('button', { name: /Audiobookshelf/ })).toHaveAccessibleDescription(
-      '0 changed fields',
-    )
+    const connection = nav.getByRole('button', { name: /Audiobookshelf/ })
+    expect(connection).not.toHaveAccessibleDescription()
+    expect(connection.querySelector('.cm-change-count')).toBeNull()
     expect(kept.closest('.settings-field-row')).not.toHaveClass('is-changed')
     expect(screen.getByText('1 unsaved change')).toBeVisible()
     await user.click(nav.getByRole('button', { name: /Appearance/ }))
@@ -2354,6 +2591,7 @@ describe('owner settings route', () => {
 
     expect(segment('Motion', 'Follow system')).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByText('All unsaved settings changes were discarded.')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Appearance' })).toHaveFocus())
     expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull()
     await user.click(screen.getByRole('button', { name: /Audiobookshelf/ }))
     expect(screen.getByRole('textbox', { name: 'Audiobookshelf endpoint' })).toHaveValue(
@@ -2668,7 +2906,7 @@ it('discloses description prices before activation and preserves the cover task 
   }
   http.getSettings = vi.fn(async () => view())
   http.getReviewerAccess = vi.fn(async () => initial)
-  http.testDescriptionModel = vi.fn(async () => metadata)
+  http.testDescriptionModel = vi.fn(async () => ({ ...metadata, estimate: null }))
   http.configureOpenRouter = vi.fn(async () => ({
     ...initial,
     revision: 4,
@@ -2733,7 +2971,7 @@ it('saves the description model on Try again after a stale refusal', async () =>
     .fn()
     .mockResolvedValueOnce(initial)
     .mockResolvedValue({ ...initial, revision: 7 })
-  http.testDescriptionModel = vi.fn(async () => metadata)
+  http.testDescriptionModel = vi.fn(async () => ({ ...metadata, estimate: null }))
   http.configureOpenRouter = vi
     .fn()
     .mockRejectedValueOnce(new ApiError(409, 'access_changed'))
@@ -2789,7 +3027,7 @@ it('discloses an unavailable description request price and still saves the model
   const prices = '0.000001 per input token, 0.000002 per output token, Unavailable per request.'
   http.getSettings = vi.fn(async () => view())
   http.getReviewerAccess = vi.fn(async () => initial)
-  http.testDescriptionModel = vi.fn(async () => metadata)
+  http.testDescriptionModel = vi.fn(async () => ({ ...metadata, estimate: null }))
   http.configureOpenRouter = vi.fn(async () => ({
     ...initial,
     revision: 4,
@@ -3030,7 +3268,7 @@ it('shows a failed OpenRouter description selection under its button, above Refr
   const http = createHttp()
   http.getSettings = vi.fn(async () => view())
   http.getReviewerAccess = vi.fn(async () => describedOpenRouter)
-  http.testDescriptionModel = vi.fn(async () => descriptionModel)
+  http.testDescriptionModel = vi.fn(async () => ({ ...descriptionModel, estimate: null }))
   http.configureOpenRouter = vi.fn(async () => {
     throw new ApiError(400, 'invalid_key')
   })
@@ -3164,6 +3402,290 @@ it('rounds a measured cover cost under a cent to under $0.01 (#1863)', async () 
   expect(cover.queryByText(/about \$0\.00/u)).toBeNull()
 })
 
+// With a monthly limit each cover and description model says its estimate for
+// every work in place of the packaged example cost (ADR-0120 decision 15, C9).
+const limitedSpending = (estimate: number | null): ReviewerSpendingView => ({
+  ...noLimitSpending,
+  limit: 30,
+  left: 11_600_000_000,
+  estimates:
+    estimate === null
+      ? []
+      : [
+          {
+            task: 'cover_observation',
+            engine: 'openrouter',
+            model: 'openai/gpt-6-luna',
+            works: 1722,
+            per_question: 15_680_000,
+            estimate,
+          },
+        ],
+})
+
+it('says the estimate for every work beside a model and never lends it to typed models', async () => {
+  const http = createHttp()
+  http.getSettings = vi.fn(async () => view())
+  http.getReviewerSpending = vi.fn(async () => limitedSpending(27_000_000_000))
+  http.getReviewerAccess = vi.fn(async () => ({
+    ...openRouterKeyed,
+    mapping: { engine: 'openrouter' as const, model: 'openai/gpt-6-luna' },
+    cover_metadata: {
+      model: 'openai/gpt-6-luna',
+      observed_at: 1700000000,
+      prompt_price: '0.000001',
+      completion_price: null,
+      image_price: '0',
+      request_price: null,
+    },
+  }))
+  renderRoute('/settings?group=reviewer', http)
+  const cover = within(await findReviewerRow('Cover reviewer'))
+  expect(await cover.findByText('Estimate for your 1,722 works: about $27')).toBeVisible()
+  expect(screen.queryByText(/Example cost per 1,000 works|measured run/u)).toBeNull()
+  // Covers are counted per work, as the cost is (#1863).
+  expect(screen.getByText('Looks at each work’s covers and tells you what it sees.')).toBeVisible()
+  expect(screen.queryByText(/each book’s covers/u)).toBeNull()
+  expect(
+    cover.getByText(/0.000001 per input token, Unavailable per output token, 0 per image/u),
+  ).toBeVisible()
+  expect(cover.queryByText(/2023|1700000000|sample|Maximum-size/u)).toBeNull()
+  const user = userEvent.setup()
+  await pickModel(user, 'Cover model', 'Custom model ID')
+  await user.type(cover.getByRole('textbox', { name: 'Cover model ID' }), 'example/unsaved')
+  expect(cover.getByText('Test this model to see its prices.')).toBeVisible()
+  expect(cover.getByText('No estimate for this model.')).toBeVisible()
+  expect(cover.queryByText(/0.000001 per input token/u)).toBeNull()
+})
+
+it('says only the no-price sentence beside a saved model that lists no price', async () => {
+  const http = createHttp()
+  http.getSettings = vi.fn(async () => view())
+  http.getReviewerSpending = vi.fn(async () => ({
+    ...limitedSpending(null),
+    unpriced_tasks: ['cover_observation' as const],
+    estimates: [
+      {
+        task: 'cover_observation' as const,
+        engine: 'openrouter' as const,
+        model: 'openai/gpt-6-luna',
+        works: 1722,
+        per_question: null,
+        estimate: null,
+      },
+    ],
+  }))
+  http.getReviewerAccess = vi.fn(async () => ({
+    ...openRouterKeyed,
+    mapping: { engine: 'openrouter' as const, model: 'openai/gpt-6-luna' },
+  }))
+  renderRoute('/settings?group=reviewer', http)
+  const cover = within(await findReviewerRow('Cover reviewer'))
+  expect(
+    await cover.findByText(
+      'This model lists no price, so it is not asked while you have a monthly limit.',
+    ),
+  ).toBeVisible()
+  expect(cover.queryByText('No estimate for this model.')).toBeNull()
+})
+
+it.each([
+  ['off', null, null, false],
+  [
+    'a Claude family',
+    { engine: 'anthropic' as const, family: 'claude_sonnet' as const },
+    null,
+    true,
+  ],
+  [
+    'an OpenRouter model',
+    null,
+    { engine: 'openrouter' as const, model: 'anthropic/claude-sonnet-5.5' },
+    true,
+  ],
+] as const)(
+  'says the taste profile estimate only while its task has a model: %s',
+  async (_name, mapping, openRouter, shown) => {
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerSpending = vi.fn(async () => ({
+      ...limitedSpending(null),
+      taste: { build: 400_000_000, suggestions_held: false },
+    }))
+    http.getReviewerAccess = vi.fn(async () => ({
+      ...reviewerView,
+      openrouter_key_configured: openRouter !== null,
+      taste_mapping: openRouter,
+    }))
+    http.getReviewerLabAccess = vi.fn(async () =>
+      labsAt(reviewerView.revision, {
+        keys_configured: { anthropic: true, openai: false, openrouter: false },
+        mappings: {
+          cover_observation: null,
+          description_rewrite: null,
+          cover_taste_build: mapping,
+          cover_taste_judge: null,
+        },
+      }),
+    )
+    renderRoute('/settings?group=reviewer', http)
+    const taste = within(await findReviewerRow('Taste profile'))
+    await waitFor(() => expect(http.getReviewerSpending).toHaveBeenCalled())
+    if (shown)
+      expect(await taste.findByText('Estimate for one taste profile: about $0.40')).toBeVisible()
+    else {
+      await waitFor(() => expect(taskSelect('Taste profile')).toHaveValue('off'))
+      expect(taste.queryByText(/Estimate for one taste profile/u)).toBeNull()
+    }
+    expect(screen.queryByText(/suggestions due/u)).toBeNull()
+  },
+)
+
+it('says an estimate under a dollar in cents, rounded up', async () => {
+  const http = createHttp()
+  http.getSettings = vi.fn(async () => view())
+  http.getReviewerSpending = vi.fn(async () => limitedSpending(395_000_001))
+  http.getReviewerAccess = vi.fn(async () => ({
+    ...openRouterKeyed,
+    mapping: { engine: 'openrouter' as const, model: 'openai/gpt-6-luna' },
+  }))
+  renderRoute('/settings?group=reviewer', http)
+  const cover = within(await findReviewerRow('Cover reviewer'))
+  expect(await cover.findByText('Estimate for your 1,722 works: about $0.40')).toBeVisible()
+})
+
+// A cover model change while a monthly limit is set (ADR-0120 decision 16):
+// a fitting estimate saves with "ask" and no dialog; one that does not fit
+// asks first, and Escape is Cancel; one with no estimate saves as before.
+describe('the model change dialog', () => {
+  const change = async (estimate: number | null) => {
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    const spending = limitedSpending(null)
+    http.getReviewerSpending = vi.fn(async () => ({
+      ...spending,
+      estimates:
+        estimate === null
+          ? []
+          : [
+              {
+                task: 'cover_observation' as const,
+                engine: 'openrouter' as const,
+                model: 'example/new',
+                works: 1722,
+                per_question: 15_680_000,
+                estimate,
+              },
+            ],
+    }))
+    http.getReviewerAccess = vi.fn(async () => openRouterKeyed)
+    http.configureOpenRouter = vi.fn(async () => ({ ...openRouterKeyed, revision: 1 }))
+    renderRoute('/settings?group=reviewer', http)
+    const cover = within(await findReviewerRow('Cover reviewer'))
+    const user = userEvent.setup()
+    await user.selectOptions(taskSelect('Cover reviewer'), 'openrouter')
+    await pickModel(user, 'Cover model', 'Custom model ID')
+    await user.type(cover.getByRole('textbox', { name: 'Cover model ID' }), 'example/new')
+    if (estimate !== null) await cover.findByText(/^Estimate for your 1,722 works: about /u)
+    const use = cover.getByRole('button', { name: 'Use for cover reviews' })
+    await user.click(use)
+    return { http, user, use }
+  }
+
+  it('saves a change whose estimate fits with ask, and no dialog', async () => {
+    const { http } = await change(3_000_000_000)
+    await waitFor(() => expect(http.configureOpenRouter).toHaveBeenCalled())
+    expect(vi.mocked(http.configureOpenRouter).mock.calls[0]?.[0]).toMatchObject({
+      model: 'example/new',
+      spending: 'ask',
+    })
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('saves a change with no estimate without a dialog or an answer', async () => {
+    const { http } = await change(null)
+    await waitFor(() => expect(http.configureOpenRouter).toHaveBeenCalled())
+    expect(vi.mocked(http.configureOpenRouter).mock.calls[0]?.[0]).not.toHaveProperty('spending')
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('asks first when the estimate does not fit; Escape is Cancel and returns focus', async () => {
+    const { http, user, use } = await change(27_000_000_000)
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Estimate is more than is left this month',
+    })
+    expect(
+      within(dialog).getByText(
+        'example/new compares the covers of your 1,722 works again, an estimated $27. $11.60 of your $30 monthly limit is left. At the limit, books are prepared without the remaining comparisons.',
+      ),
+    ).toBeVisible()
+    expect(
+      within(dialog)
+        .getAllByRole('button')
+        .map((button) => button.textContent),
+    ).toEqual(['Ask until the limit', 'Change model without new questions', 'Cancel'])
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(use).toHaveFocus()
+    expect(http.configureOpenRouter).not.toHaveBeenCalled()
+    await user.click(use)
+    await user.click(
+      await screen.findByRole('button', { name: 'Change model without new questions' }),
+    )
+    await waitFor(() => expect(http.configureOpenRouter).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(http.configureOpenRouter).mock.calls[0]?.[0]).toMatchObject({
+      spending: 'without',
+    })
+  })
+
+  it('sends ask when the owner chooses to ask until the limit', async () => {
+    const { http, user } = await change(27_000_000_000)
+    await user.click(await screen.findByRole('button', { name: 'Ask until the limit' }))
+    await waitFor(() => expect(http.configureOpenRouter).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(http.configureOpenRouter).mock.calls[0]?.[0]).toMatchObject({
+      spending: 'ask',
+    })
+  })
+})
+
+// R5: a description model tested on OpenRouter brings its own estimate, so
+// choosing one that does not fit asks first like any listed model.
+it('asks first for a tested OpenRouter description model whose estimate does not fit', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  http.getSettings = vi.fn(async () => view())
+  http.getReviewerSpending = vi.fn(async () => limitedSpending(null))
+  http.getReviewerAccess = vi.fn(async () => describedOpenRouter)
+  http.testDescriptionModel = vi.fn(async () => ({
+    ...descriptionModel,
+    estimate: {
+      task: 'description_rewrite' as const,
+      engine: 'openrouter' as const,
+      model: descriptionModel.model,
+      works: 1722,
+      per_question: 17_421_000,
+      estimate: 30_000_000_000,
+    },
+  }))
+  http.configureOpenRouter = vi.fn(async () => describedOpenRouter)
+  renderRoute('/settings?group=reviewer', http)
+  const use = await screen.findByRole('button', {
+    name: 'Use this OpenRouter model for descriptions',
+  })
+  await user.click(screen.getByRole('button', { name: 'Test description model and prices' }))
+  const description = within(reviewerRow('Description adviser'))
+  expect(await description.findByText('Estimate for your 1,722 works: about $30')).toBeVisible()
+  await user.click(use)
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Estimate is more than is left this month',
+  })
+  await user.click(within(dialog).getByRole('button', { name: 'Ask until the limit' }))
+  await waitFor(() => expect(http.configureOpenRouter).toHaveBeenCalledTimes(1))
+  expect(vi.mocked(http.configureOpenRouter).mock.calls[0]?.[0]).toMatchObject({
+    spending: 'ask',
+  })
+})
+
 // #1584: a pending reviewer command keeps its button focused. The button is
 // aria-disabled, not natively disabled, and a second press sends nothing.
 const configuredOpenRouter: ReviewerAccessView = {
@@ -3265,7 +3787,7 @@ it.each<
     const http = createHttp()
     http.getSettings = vi.fn(async () => view())
     http.getReviewerAccess = vi.fn(async () => access)
-    http.testDescriptionModel = vi.fn(async () => descriptionModel)
+    http.testDescriptionModel = vi.fn(async () => ({ ...descriptionModel, estimate: null }))
     const held = vi.fn(() => new Promise<never>(() => undefined))
     Object.assign(http, { [command]: held })
     renderRoute('/settings?group=reviewer', http)
@@ -3506,7 +4028,7 @@ describe('settings provider throttling (#1282)', () => {
     )
   })
 
-  it('keeps no copy of a routine wait, and the notice for a missing key (#1494)', async () => {
+  it('distinguishes routine retries from owner waits in a compact status (#3058)', async () => {
     const http = createHttp()
     http.getSettings = vi.fn(async () => view())
     const routine = throttled()
@@ -3524,13 +4046,223 @@ describe('settings provider throttling (#1282)', () => {
     renderRoute('/settings?group=connection', http)
     await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })
     await waitFor(() => expect(http.getPreparation).toHaveBeenCalled())
-    expect(screen.queryByRole('region', { name: 'Source lookups waiting to retry' })).toBeNull()
+    expect(screen.getByText('0 need you · 1 retrying')).toBeVisible()
     cleanup()
     http.getPreparation = vi.fn(async () => routine)
     renderRoute('/settings?group=connection', http)
     const notice = await screen.findByRole('region', { name: 'Source lookups waiting to retry' })
-    expect(within(notice).getByRole('link', { name: 'Add a Google Books API key' })).toBeVisible()
+    expect(
+      within(notice).getByRole('link', { name: 'Metadata sources 1 needs you · 0 retrying' }),
+    ).toBeVisible()
   })
+
+  it.each([
+    [1, false],
+    [1, true],
+    [2, false],
+    [0, false],
+  ] as const)(
+    'attributes recovery only to one saved account (%s candidates, dirty %s)',
+    async (count, dirty) => {
+      const user = userEvent.setup()
+      const http = createHttp()
+      const saved = view()
+      const library = saved.document.libraries[0]
+      if (!library) throw new Error('fixture needs a library')
+      const current: SettingsView = {
+        ...saved,
+        document: {
+          ...saved.document,
+          providers: Array.from({ length: count }, (_, index) => ({
+            adapter: 'google_books' as const,
+            cover_enabled: false as const,
+            enabled: true,
+            name: `google-${String(index)}`,
+          })),
+          libraries: [
+            {
+              ...library,
+              provider_connections: Array.from(
+                { length: count },
+                (_, index) => `google-${String(index)}`,
+              ),
+            },
+          ],
+        },
+      }
+      const original = throttled()
+      if (!original.provider_throttling) throw new Error('fixture needs throttling')
+      const preparation = {
+        ...original,
+        provider_throttling: {
+          ...original.provider_throttling,
+          entries: original.provider_throttling.entries.map((entry) => ({
+            ...entry,
+            library: library.name,
+          })),
+        },
+      }
+      http.getSettings = vi.fn(async () => current)
+      http.getPreparation = vi.fn(async () => preparation)
+      renderRoute('/settings?group=connection', http)
+      const address = await screen.findByRole('textbox', { name: 'Browser address' })
+      if (dirty) await user.type(address, 'https://changed.invalid')
+      const link = await screen.findByRole('link', {
+        name: 'Metadata sources 1 needs you · 0 retrying',
+      })
+      expect(link.getAttribute('href')).toBe(
+        count === 1
+          ? '/settings?group=providers#settings-source-google-0'
+          : '/settings?group=providers',
+      )
+      await user.click(link)
+      expect(await screen.findByText(/Request quota used up/u)).toBeVisible()
+      if (count === 1) {
+        await waitFor(() =>
+          expect(window.document.getElementById('settings-source-google-0')).toHaveFocus(),
+        )
+        expect(screen.getByLabelText('Google Books recovery')).toHaveTextContent(
+          library.display_name ?? library.name,
+        )
+        expect(
+          screen.getByText(
+            'Saving a key does not retry waiting lookups. Use Retry now after saving.',
+          ),
+        ).toBeVisible()
+      } else {
+        expect(
+          screen.getByText(count === 2 ? /More than one account/u : /cannot be matched/u),
+        ).toBeVisible()
+        expect(screen.queryByLabelText('Google Books recovery')).toBeNull()
+      }
+      if (dirty) {
+        await user.click(
+          within(screen.getByRole('navigation', { name: 'Settings sections' })).getByRole(
+            'button',
+            { name: /Audiobookshelf/u },
+          ),
+        )
+        expect(screen.getByRole('textbox', { name: 'Browser address' })).toHaveValue(
+          'https://changed.invalid',
+        )
+      }
+      expect(http.writeSettings).not.toHaveBeenCalled()
+      expect(http.retryProviderRecovery).not.toHaveBeenCalled()
+    },
+  )
+
+  it('updates inline retry and owner status at the due threshold', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T12:00:00Z'))
+    try {
+      const http = createHttp()
+      http.getSettings = vi.fn(async () => view())
+      const original = throttled()
+      if (!original.provider_throttling) throw new Error('fixture needs throttling')
+      const library = document.libraries[0]
+      const throttling = original.provider_throttling
+      if (!library) throw new Error('fixture needs library')
+      http.getPreparation = vi.fn(async () => ({
+        ...original,
+        provider_throttling: {
+          ...throttling,
+          entries: [
+            {
+              library: library.name,
+              adapter: 'hardcover' as const,
+              state: 'waiting' as const,
+              reasons: ['rate_limited' as const],
+              deferred: 3,
+              remedy: null,
+              untried: false,
+              notice_at: Date.parse('2026-01-01T12:00:01Z') / 1000,
+              next_retry_at: Date.parse('2026-01-01T12:00:01Z') / 1000,
+            },
+          ],
+        },
+      }))
+      renderRoute('/settings?group=providers', http)
+      await vi.waitFor(
+        () =>
+          expect(screen.getByLabelText('Hardcover recovery')).toHaveTextContent('Automatic retry'),
+        { interval: 0 },
+      )
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(999)
+      })
+      expect(screen.getByLabelText('Hardcover recovery')).not.toHaveTextContent('Retry due now.')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      expect(screen.getByLabelText('Hardcover recovery')).toHaveTextContent('Needs you')
+      expect(screen.getByLabelText('Hardcover recovery')).toHaveTextContent('Retry due now.')
+    } finally {
+      cleanup()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([false, true])(
+    'distinguishes an empty source snapshot from a failed read (%s)',
+    async (failed) => {
+      const http = createHttp()
+      http.getSettings = vi.fn(async () => view())
+      http.getPreparation = vi.fn(async () => {
+        if (failed) throw new Error('synthetic read failure')
+        return {
+          ...idlePreparation,
+          provider_throttling: {
+            generation: 1,
+            retry: 'available' as const,
+            entries: [],
+            answered: [],
+          },
+        }
+      })
+      renderRoute('/settings?group=providers', http)
+      await screen.findByText('Get a Hardcover key')
+      await waitFor(() => expect(http.getPreparation).toHaveBeenCalled())
+      if (failed)
+        expect(await screen.findByText('Source recovery status is unavailable.')).toBeVisible()
+      else
+        await waitFor(() =>
+          expect(screen.queryByText('Source recovery status is unavailable.')).toBeNull(),
+        )
+      expect(screen.queryByRole('button', { name: 'Retry now' })).toBeNull()
+    },
+  )
+
+  it.each(['managed_by_file', 'available'] as const)(
+    'does not direct an owner to an absent retry (%s)',
+    async (retry) => {
+      const http = createHttp()
+      http.getSettings = vi.fn(async () => view(retry === 'managed_by_file' ? 'file' : 'store'))
+      const original = throttled(retry)
+      const throttling = original.provider_throttling
+      const library = document.libraries[0]
+      if (!throttling || !library) throw new Error('fixture requires source and library')
+      http.getPreparation = vi.fn(async () => ({
+        ...original,
+        provider_throttling: {
+          ...throttling,
+          entries: throttling.entries.map((entry) => ({
+            ...entry,
+            library: library.name,
+            adapter: 'hardcover' as const,
+            reasons: ['authentication' as const],
+            state: 'dormant' as const,
+            deferred: retry === 'available' ? 0 : 5,
+          })),
+        },
+      }))
+      renderRoute('/settings?group=providers', http)
+      const recovery = await screen.findByRole('group', { name: 'Hardcover recovery' })
+      expect(recovery).toHaveTextContent('Refused the API key.')
+      expect(recovery).toHaveTextContent('Saving a key does not retry waiting lookups.')
+      expect(recovery).not.toHaveTextContent('Use Retry now')
+      expect(screen.queryByRole('button', { name: 'Retry now' })).toBeNull()
+    },
+  )
 
   it('replaces the generation number with Retry now and leaves the other number rows', async () => {
     const http = createHttp()
@@ -4424,4 +5156,820 @@ describe('restore point offer after a replaced key or password', () => {
     // The removed key's row keeps focus.
     await waitFor(() => expect(row.getByLabelText('Anthropic API key')).toHaveFocus())
   })
+})
+
+describe('the libraries a metadata source is used for (#1495)', () => {
+  const inventaire = {
+    adapter: 'inventaire' as const,
+    credential: 'none' as const,
+    label: 'Inventaire',
+    name: 'inventaire',
+  }
+  const google = {
+    adapter: 'google_books' as const,
+    credential: 'api_key' as const,
+    label: 'Google Books',
+    name: 'google_books',
+  }
+  const audible = {
+    adapter: 'audible_catalog' as const,
+    credential: 'none' as const,
+    label: 'Audible',
+    name: 'audible_catalog',
+  }
+  const openLibrary = {
+    adapter: 'open_library' as const,
+    credential: 'contact_email' as const,
+    label: 'Open Library',
+    name: 'open_library',
+  }
+  // The saved ebook library beside an audiobook one, both without sources.
+  const twoLibraries = (authority: 'file' | 'store' = 'store'): SettingsView => ({
+    ...view(authority),
+    document: {
+      ...document,
+      providers: [],
+      libraries: document.libraries.flatMap((library) => [
+        {
+          ...library,
+          name: 'audio',
+          display_name: 'Audiobooks',
+          media_kind: 'audiobook' as const,
+          provider_connections: [],
+        },
+        { ...library, provider_connections: [] },
+      ]),
+    },
+    provider_capabilities: [inventaire, google, audible, openLibrary],
+  })
+  const scanLine = 'Saving scans 1 newly covered library once. Large libraries take hours or days.'
+  const pausedLine =
+    'Resuming preparation scans 1 newly covered library once. Large libraries take hours or days.'
+  const costLine = 'Each ebook gaining a cover uses one reviewer question. Total unknown.'
+  const coverReviewer = labsAt(3, {
+    keys_configured: { anthropic: true, openai: false, openrouter: false },
+    mappings: {
+      ...(labsWire.body as ReviewerLabAccessView).mappings,
+      cover_observation: { engine: 'anthropic', family: 'claude_sonnet' },
+    },
+  })
+  const openSources = (change: (http: ReviewHttp) => void = () => undefined) => {
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => twoLibraries())
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    http.getReviewerLabAccess = vi.fn(async () => labsAt(3))
+    change(http)
+    renderRoute('/settings?group=providers', http)
+    return http
+  }
+  const openSection = async (user: ReturnType<typeof userEvent.setup>, name: RegExp) =>
+    user.click(
+      within(screen.getByRole('navigation', { name: 'Settings sections' })).getByRole('button', {
+        name,
+      }),
+    )
+
+  it('adds a source on, ticked for each library it serves, and saves them in one write', async () => {
+    const user = userEvent.setup()
+    const http = openSources()
+    http.writeSettings = vi.fn(async (request: SettingsWrite) => ({
+      ...twoLibraries(),
+      document: savedDocument(request.document),
+    }))
+    await user.click(await screen.findByRole('button', { name: 'Add Inventaire' }))
+
+    // The audiobook library is never asked of Inventaire, so it is not listed.
+    expect(sourceLibraries('Inventaire')).toEqual({ [ebooksTitle]: true })
+    expect(await screen.findByText(scanLine)).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+
+    await waitFor(() => expect(http.writeSettings).toHaveBeenCalledOnce())
+    const sent = vi.mocked(http.writeSettings).mock.calls[0]?.[0]
+    expect(sent?.document.providers).toEqual([
+      { adapter: 'inventaire', cover_enabled: true, enabled: true, name: 'inventaire' },
+    ])
+    expect(sent?.document.libraries.map((library) => library.provider_connections)).toEqual([
+      [],
+      ['inventaire'],
+    ])
+    // Saved, so nothing is newly ticked and no scan is still to come.
+    expect(await screen.findByText('Settings saved and in use.')).toBeVisible()
+    expect(sourceLibraries('Inventaire')).toEqual({ [ebooksTitle]: true })
+    expect(screen.queryByText(scanLine)).toBeNull()
+    await user.click(screen.getByRole('checkbox', { name: ebooksTitle }))
+    expect(screen.queryByLabelText('Source assignment changes')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled()
+  })
+
+  it('edits one value from both sections', async () => {
+    const user = userEvent.setup()
+    openSources()
+    await user.click(await screen.findByRole('button', { name: 'Add Open Library' }))
+    expect(sourceLibraries('Open Library')).toEqual({ Audiobooks: true, [ebooksTitle]: true })
+
+    await user.click(screen.getByRole('checkbox', { name: 'Audiobooks' }))
+    await openSection(user, /Libraries/u)
+    const sources = (title: string) =>
+      within(screen.getByRole('group', { name: `Sources for ${title}` })).getByRole('checkbox', {
+        name: 'Open Library',
+      })
+    expect(sources('Audiobooks')).not.toBeChecked()
+    expect(sources(ebooksTitle)).toBeChecked()
+
+    await user.click(sources('Audiobooks'))
+    await user.click(sources(ebooksTitle))
+    await openSection(user, /Metadata sources/u)
+    expect(sourceLibraries('Open Library')).toEqual({ Audiobooks: true, [ebooksTitle]: false })
+  })
+
+  it('lists a library the source cannot serve only while it is ticked', async () => {
+    const user = userEvent.setup()
+    openSources((http) => {
+      const held = twoLibraries()
+      http.getSettings = vi.fn(async () => ({
+        ...held,
+        document: {
+          ...held.document,
+          providers: [
+            {
+              adapter: 'inventaire' as const,
+              cover_enabled: true,
+              enabled: true,
+              name: 'inventaire',
+            },
+          ],
+          libraries: held.document.libraries.map((library) => ({
+            ...library,
+            provider_connections: ['inventaire'],
+          })),
+        },
+      }))
+    })
+    await screen.findByRole('group', { name: 'Libraries for Inventaire' })
+    expect(sourceLibraries('Inventaire')).toEqual({ Audiobooks: true, [ebooksTitle]: true })
+    await user.click(screen.getByRole('checkbox', { name: 'Audiobooks' }))
+    expect(sourceLibraries('Inventaire')).toEqual({ [ebooksTitle]: true })
+  })
+
+  it.each([
+    ['Google Books', () => screen.getByLabelText('New Google Books API key')],
+    ['Open Library', () => screen.getByRole('textbox', { name: 'Contact email' })],
+    ['Audible', () => segment('Use Audible', 'On')],
+  ])('moves focus to what %s still needs once it is added', async (label, target) => {
+    const user = userEvent.setup()
+    openSources()
+    await user.click(await screen.findByRole('button', { name: `Add ${label}` }))
+    await waitFor(() => expect(target()).toHaveFocus())
+  })
+
+  it('shows the list only while the source is on', async () => {
+    const user = userEvent.setup()
+    openSources()
+    await user.click(await screen.findByRole('button', { name: 'Add Inventaire' }))
+    await user.click(segment('Use Inventaire', 'Off'))
+    expect(screen.queryByRole('group', { name: 'Libraries for Inventaire' })).toBeNull()
+    expect(screen.queryByText(scanLine)).toBeNull()
+  })
+
+  it('asks for a library while none is ticked, and promises no scan', async () => {
+    const user = userEvent.setup()
+    openSources()
+    await user.click(await screen.findByRole('button', { name: 'Add Inventaire' }))
+    expect(screen.queryByText('Tick a library to use this source.')).toBeNull()
+    await user.click(screen.getByRole('checkbox', { name: ebooksTitle }))
+    expect(screen.getByText('Tick a library to use this source.')).toBeVisible()
+    expect(screen.queryByText(scanLine)).toBeNull()
+  })
+
+  it('says so when no library can use the source', async () => {
+    const user = userEvent.setup()
+    openSources((http) => {
+      const held = twoLibraries()
+      http.getSettings = vi.fn(async () => ({
+        ...held,
+        document: {
+          ...held.document,
+          libraries: held.document.libraries.filter((library) => library.name !== 'audio'),
+        },
+      }))
+    })
+    await user.click(await screen.findByRole('button', { name: 'Add Audible' }))
+    expect(screen.getByText('None of your libraries can use this source.')).toBeVisible()
+    expect(screen.queryByText('Tick a library to use this source.')).toBeNull()
+  })
+
+  it('says a paused library is scanned on resume', async () => {
+    const user = userEvent.setup()
+    openSources((http) => {
+      http.getPreparation = vi.fn(async () => ({ ...idlePreparation, paused: true }))
+    })
+    await user.click(await screen.findByRole('button', { name: 'Add Inventaire' }))
+    expect(await screen.findByText(pausedLine)).toBeVisible()
+    expect(screen.queryByText(scanLine)).toBeNull()
+  })
+
+  it('gives no scan line until it knows whether preparation is paused', async () => {
+    const user = userEvent.setup()
+    openSources((http) => {
+      http.getPreparation = vi.fn(() => new Promise<PreparationView>(() => undefined))
+    })
+    await user.click(await screen.findByRole('button', { name: 'Add Inventaire' }))
+    expect(sourceLibraries('Inventaire')).toEqual({ [ebooksTitle]: true })
+    expect(
+      screen.getByText(/Preparation status is unavailable; scan timing is unknown/u),
+    ).toBeVisible()
+    expect(screen.queryByText(scanLine)).toBeNull()
+  })
+
+  it('summarizes libraries once across sources and both editors, with conditional reviewer use', async () => {
+    const user = userEvent.setup()
+    const http = openSources((value) => {
+      value.getReviewerLabAccess = vi.fn(async () => coverReviewer)
+    })
+    await screen.findByRole('button', { name: 'Add Inventaire' })
+    expect(http.getReviewerLabAccess).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Add Inventaire' }))
+    await user.click(screen.getByRole('button', { name: 'Add Google Books' }))
+    expect(await screen.findByText(costLine)).toBeVisible()
+    expect(screen.getAllByText(scanLine)).toHaveLength(1)
+    expect(screen.queryByRole('list', { name: 'Newly covered libraries' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Review changes' }))
+    const summary = screen.getByLabelText('Source assignment changes')
+    expect(within(summary).getByText(ebooksTitle)).toBeVisible()
+    await user.click(segment('Inventaire cover evidence', 'Off'))
+    expect(screen.queryByText(costLine)).toBeNull()
+    await openSection(user, /Libraries/u)
+    expect(screen.getByText(scanLine)).toBeVisible()
+    expect(
+      within(screen.getByLabelText('Source assignment changes')).getByText(ebooksTitle),
+    ).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Discard all' }))
+    expect(screen.queryByLabelText('Source assignment changes')).toBeNull()
+  })
+
+  it('names no cost while no cover reviewer is on', async () => {
+    const user = userEvent.setup()
+    const http = openSources()
+    await user.click(await screen.findByRole('button', { name: 'Add Inventaire' }))
+    expect(await screen.findByText(scanLine)).toBeVisible()
+    await waitFor(() => expect(http.getReviewerLabAccess).toHaveBeenCalled())
+    expect(screen.queryByText(costLine)).toBeNull()
+  })
+
+  it('shows no list in a file-managed deployment', async () => {
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view('file'))
+    renderRoute('/settings?group=providers', http)
+    expect(await screen.findByText('Get a Hardcover key')).toBeVisible()
+    expect(screen.queryByRole('group', { name: /^Libraries for/u })).toBeNull()
+    expect(window.document.querySelector('.settings-sheet input')).toBeNull()
+  })
+})
+
+function submittedSettings(http: ReviewHttp, index = 0) {
+  const write = vi.mocked(http.writeSettings).mock.calls[index]?.[0]
+  if (!write) throw new Error('Expected a Settings write')
+  return write
+}
+
+describe('Settings save recovery across routes', () => {
+  it.each([
+    ['422 away', () => new ApiError(422, 'invalid_settings'), /Nothing was saved/u, false],
+    ['CSRF away', () => new CsrfRenewedError(), /Your session was refreshed/u, false],
+    ['422 returned', () => new ApiError(422, 'invalid_settings'), /Nothing was saved/u, true],
+    ['CSRF returned', () => new CsrfRenewedError(), /Your session was refreshed/u, true],
+  ] as const)(
+    'keeps a sanitized %s refusal after leaving and returning',
+    async (_name, error, copy, returned) => {
+      const user = userEvent.setup()
+      const http = createHttp()
+      http.getSettings = vi.fn(async () => view())
+      let refuse!: (reason: unknown) => void
+      http.writeSettings = vi.fn(
+        () =>
+          new Promise<SettingsView>((_resolve, reject) => {
+            refuse = reject
+          }),
+      )
+      const prompt = vi.spyOn(window, 'confirm')
+      const { queryClient } = renderRoute('/settings', http)
+      await user.type(
+        await screen.findByRole('textbox', { name: 'Browser address' }),
+        'https://example.invalid',
+      )
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+      if (returned) {
+        await user.click(screen.getByRole('link', { name: 'Settings' }))
+        await screen.findByRole('heading', { name: 'Settings', level: 1 })
+      }
+      await act(async () => refuse(error()))
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+      if (!returned) await user.click(screen.getByRole('link', { name: 'Settings' }))
+      expect(await screen.findByRole('textbox', { name: 'Browser address' })).toHaveValue(
+        'https://example.invalid',
+      )
+      const notice = await screen.findByText(copy)
+      expect(notice).toHaveAttribute('role', 'alert')
+      await waitFor(() => expect(notice).toHaveFocus())
+      expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled()
+      expect(screen.queryByText('Settings saved and in use.')).toBeNull()
+      expect(http.writeSettings).toHaveBeenCalledOnce()
+      expect(prompt).not.toHaveBeenCalled()
+      prompt.mockRestore()
+    },
+  )
+
+  it.each([
+    ['connection', 'refusal'],
+    ['provider', 'refusal'],
+    ['connection', 'success'],
+    ['provider', 'success'],
+  ] as const)(
+    'guards a pending %s key save on cancel and confirm with %s',
+    async (kind, outcome) => {
+      const user = userEvent.setup()
+      const http = createHttp()
+      http.getSettings = vi.fn(async () => view())
+      let refuse!: (reason: unknown) => void
+      let resolve!: (value: SettingsView) => void
+      http.writeSettings = vi.fn(
+        () =>
+          new Promise<SettingsView>((done, reject) => {
+            resolve = done
+            refuse = reject
+          }),
+      )
+      const prompt = vi
+        .spyOn(window, 'confirm')
+        .mockReturnValueOnce(false)
+        .mockReturnValueOnce(true)
+      const { queryClient } = renderRoute(
+        kind === 'provider' ? '/settings?group=providers' : '/settings',
+        http,
+      )
+      const label = kind === 'provider' ? 'Hardcover API key' : 'Audiobookshelf access key'
+      await user.click(await screen.findByRole('button', { name: `Replace ${label}` }))
+      await user.type(screen.getByLabelText(`Replacement ${label}`), 'synthetic-key')
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      expect(prompt).toHaveBeenLastCalledWith(
+        'Leave Settings while the key change is still saving? The save continues, and this tab forgets the key.',
+      )
+      expect(screen.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible()
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+      expect(queryClient.isMutating()).toBe(1)
+      await act(async () =>
+        outcome === 'refusal'
+          ? refuse(new ApiError(422, 'invalid_settings'))
+          : resolve({
+              ...view(),
+              document: savedDocument(submittedSettings(http).document),
+            }),
+      )
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+      await user.click(screen.getByRole('link', { name: 'Settings' }))
+      expect(
+        await screen.findByText(
+          outcome === 'refusal' ? /Nothing was saved/u : 'Settings saved and in use.',
+        ),
+      ).toBeVisible()
+      expect(screen.queryByDisplayValue('synthetic-key')).toBeNull()
+      expect(http.writeSettings).toHaveBeenCalledOnce()
+      prompt.mockRestore()
+    },
+  )
+
+  it.each(['away', 'returned'] as const)(
+    'retains failed uncertain recovery when %s at settlement',
+    async (where) => {
+      const user = userEvent.setup()
+      const http = createHttp()
+      http.getSettings = vi.fn(async () => view())
+      let refuse!: (reason: unknown) => void
+      http.writeSettings = vi.fn(
+        () =>
+          new Promise<SettingsView>((_resolve, reject) => {
+            refuse = reject
+          }),
+      )
+      const { queryClient } = renderRoute('/settings', http)
+      await user.type(
+        await screen.findByRole('textbox', { name: 'Browser address' }),
+        'https://submitted.invalid',
+      )
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+      if (where === 'returned') {
+        await user.click(screen.getByRole('link', { name: 'Settings' }))
+        await screen.findByRole('heading', { name: 'Settings', level: 1 })
+      }
+      http.getSettings = vi.fn().mockRejectedValue(new ApiError(503, 'settings_unavailable'))
+      await act(async () => refuse(new AmbiguousMutationError()))
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+      if (where === 'away') await user.click(screen.getByRole('link', { name: 'Settings' }))
+      const failure = await screen.findByText(
+        /No answer came back, and the saved settings could not be loaded/u,
+      )
+      await waitFor(() => expect(failure.closest('[role="alert"]')).toHaveFocus())
+      expect(screen.getByRole('textbox', { name: 'Browser address' })).toHaveValue(
+        'https://submitted.invalid',
+      )
+      expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Load saved settings' })).toBeVisible()
+      http.getSettings = vi.fn(async () => view())
+      await user.click(screen.getByRole('button', { name: 'Load saved settings' }))
+      expect(await screen.findByText(/Saved settings loaded/u)).toBeVisible()
+      expect(screen.getByRole('textbox', { name: 'Browser address' })).toHaveValue('')
+      expect(http.writeSettings).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('cancels the exact older Library read before installing an acknowledgement', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    let done!: (value: SettingsView) => void
+    let earlier!: (value: SettingsView) => void
+    let signal: AbortSignal | undefined
+    http.getSettings = vi
+      .fn()
+      .mockResolvedValueOnce(view())
+      .mockImplementationOnce((s: AbortSignal) => {
+        signal = s
+        return new Promise<SettingsView>((resolve) => {
+          earlier = resolve
+        })
+      })
+      .mockResolvedValue(view())
+    http.writeSettings = vi.fn(
+      () =>
+        new Promise<SettingsView>((resolve) => {
+          done = resolve
+        }),
+    )
+    const { queryClient } = renderRoute('/settings', http)
+    await user.type(
+      await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' }),
+      '/edited',
+    )
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    await user.click(screen.getByRole('link', { name: 'Library' }))
+    await waitFor(() => expect(http.getSettings).toHaveBeenCalledTimes(2))
+    const sent = submittedSettings(http)
+    await act(async () => done({ ...view(), document: savedDocument(sent.document) }))
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+    expect(signal?.aborted).toBe(true)
+    await act(async () => earlier(view()))
+    expect(queryClient.getQueryData<SettingsView>(['settings'])?.document.revision).toBe(4)
+    await user.click(screen.getByRole('link', { name: 'Settings' }))
+    const endpoint = await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })
+    expect(endpoint).toHaveValue('https://library.invalid/edited')
+    await user.type(endpoint, '/later')
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    expect(submittedSettings(http, 1).expected_revision).toBe(4)
+    await act(async () =>
+      done({
+        ...view(),
+        document: savedDocument(submittedSettings(http, 1).document),
+      }),
+    )
+  })
+})
+
+describe('Settings settlement ordering', () => {
+  it.each([
+    ['conflict', false],
+    ['conflict', true],
+    ['uncertain', false],
+    ['uncertain', true],
+    ['build', false],
+    ['build', true],
+    ['read-build', false],
+    ['read-build', true],
+  ] as const)(
+    'keeps the %s outcome across remount (returned first: %s)',
+    async (outcome, returned) => {
+      const user = userEvent.setup()
+      const http = createHttp()
+      http.getSettings = vi.fn(async () => view())
+      let reject!: (reason: unknown) => void
+      http.writeSettings = vi.fn(
+        () =>
+          new Promise<SettingsView>((_resolve, fail) => {
+            reject = fail
+          }),
+      )
+      const { queryClient } = renderRoute('/settings', http)
+      const endpoint = await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })
+      await user.type(endpoint, '/submitted')
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+      if (returned) {
+        await user.click(screen.getByRole('link', { name: 'Settings' }))
+        await user.type(
+          await screen.findByRole('textbox', { name: 'Browser address' }),
+          'https://later.invalid',
+        )
+      }
+      const newer: SettingsView = {
+        ...view(),
+        document: { ...document, revision: 4, reduced_motion: 'always_reduced' },
+      }
+      http.getSettings =
+        outcome === 'read-build'
+          ? vi.fn().mockRejectedValue(new BuildMismatchError())
+          : vi.fn(async () => newer)
+      const error =
+        outcome === 'build'
+          ? new BuildMismatchError()
+          : outcome === 'conflict'
+            ? new ApiError(409, 'settings_revision_stale')
+            : new ApiError(0, 'unavailable')
+      await act(async () => reject(error))
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+      if (!returned) await user.click(screen.getByRole('link', { name: 'Settings' }))
+      if (outcome === 'build' || outcome === 'read-build') {
+        const reload = await screen.findByRole('button', { name: 'Reload' })
+        await waitFor(() => expect(reload).toHaveFocus())
+        expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled()
+        expect(screen.queryByRole('button', { name: 'Load saved settings' })).toBeNull()
+        expect(screen.queryByText(/Settings changed elsewhere/u)).toBeNull()
+      } else if (outcome === 'conflict') {
+        const notice = await screen.findByText(
+          /Settings changed elsewhere. Your changes were kept/u,
+        )
+        await waitFor(() => expect(notice).toHaveFocus())
+        expect(screen.getByRole('textbox', { name: 'Audiobookshelf endpoint' })).toHaveValue(
+          'https://library.invalid/submitted',
+        )
+        expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled()
+        expect(queryClient.getQueryData<SettingsView>(['settings'])?.document.revision).toBe(4)
+      } else {
+        expect(await screen.findByText(/Saved settings loaded/u)).toBeVisible()
+        expect(screen.getByRole('textbox', { name: 'Audiobookshelf endpoint' })).toHaveValue(
+          'https://library.invalid',
+        )
+      }
+      if (returned)
+        expect(screen.getByRole('textbox', { name: 'Browser address' })).toHaveValue(
+          'https://later.invalid',
+        )
+      expect(screen.queryByText('Settings saved and in use.')).toBeNull()
+      expect(http.writeSettings).toHaveBeenCalledOnce()
+    },
+  )
+
+  it.each(['store', 'file'] as const)(
+    'orders acknowledgements only within %s authority',
+    async (authority) => {
+      const user = userEvent.setup()
+      const http = createHttp()
+      let earlier!: (value: SettingsView) => void
+      http.getSettings = vi
+        .fn()
+        .mockResolvedValueOnce(view())
+        .mockImplementationOnce(
+          () =>
+            new Promise<SettingsView>((done) => {
+              earlier = done
+            }),
+        )
+        .mockResolvedValue(view())
+      let resolve!: (value: SettingsView) => void
+      http.writeSettings = vi.fn(
+        () =>
+          new Promise<SettingsView>((done) => {
+            resolve = done
+          }),
+      )
+      const { queryClient } = renderRoute('/settings', http)
+      await user.type(
+        await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' }),
+        '/submitted',
+      )
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+      await waitFor(() => expect(http.getSettings).toHaveBeenCalledTimes(2))
+      const newer: SettingsView = {
+        ...view(),
+        document: { ...document, revision: 5, reduced_motion: 'always_reduced' },
+      }
+      act(() => {
+        queryClient.setQueryData(['settings'], newer)
+      })
+      const sent = submittedSettings(http)
+      const reply: SettingsView =
+        authority === 'store'
+          ? { ...view(), document: savedDocument(sent.document) }
+          : { ...view('file'), document: { ...document, revision: 1 } }
+      await act(async () => resolve(reply))
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+      await act(async () => earlier(view()))
+      expect(queryClient.getQueryData<SettingsView>(['settings'])).toEqual(
+        authority === 'store' ? newer : reply,
+      )
+      expect(queryClient.getQueryData(['appearance'])).toEqual({
+        reduced_motion: authority === 'store' ? 'always_reduced' : 'follow_system',
+      })
+      await user.click(screen.getByRole('link', { name: 'Settings' }))
+      if (authority === 'file') {
+        expect(await screen.findByText('Set in /data/config.json')).toBeVisible()
+        expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull()
+        expect(screen.getByRole('link', { name: 'Settings' })).not.toHaveAccessibleDescription()
+      } else {
+        await user.type(
+          await screen.findByRole('textbox', { name: 'Browser address' }),
+          'https://later.invalid',
+        )
+        await user.click(screen.getByRole('button', { name: 'Save settings' }))
+        expect(submittedSettings(http, 1).expected_revision).toBe(5)
+        await act(async () =>
+          resolve({
+            ...newer,
+            document: savedDocument(submittedSettings(http, 1).document),
+          }),
+        )
+      }
+    },
+  )
+})
+
+describe.each([false, true])('refused key saves with ordinary edits: %s', (mixed) => {
+  it.each([
+    'away-422',
+    'away-csrf',
+    'returned-422',
+    'returned-csrf',
+    'stayed-422',
+    'stayed-csrf',
+  ] as const)('offers the truthful next step for %s', async (scenario) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    let reject!: (error: unknown) => void
+    http.writeSettings = vi
+      .fn<ReviewHttp['writeSettings']>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<SettingsView>((_resolve, fail) => {
+            reject = fail
+          }),
+      )
+      .mockImplementation(async (write) => ({ ...view(), document: savedDocument(write.document) }))
+    const prompt = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const { queryClient } = renderRoute('/settings', http)
+    const label = 'Audiobookshelf access key'
+    await user.click(await screen.findByRole('button', { name: `Replace ${label}` }))
+    await user.type(screen.getByLabelText(`Replacement ${label}`), 'synthetic-first-key')
+    if (mixed)
+      await user.type(
+        screen.getByRole('textbox', { name: 'Browser address' }),
+        'https://edited.invalid',
+      )
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    const left = !scenario.startsWith('stayed')
+    const returned = scenario.startsWith('returned')
+    const csrf = scenario.endsWith('csrf')
+    if (left) {
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+    }
+    if (returned) {
+      await user.click(screen.getByRole('link', { name: 'Settings' }))
+      await screen.findByRole('heading', { name: 'Settings', level: 1 })
+    }
+    await act(async () =>
+      reject(csrf ? new CsrfRenewedError() : new ApiError(422, 'invalid_settings')),
+    )
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+    if (left && !returned) await user.click(screen.getByRole('link', { name: 'Settings' }))
+    const copy = left
+      ? csrf
+        ? 'Your session was refreshed. Make your key changes again before saving.'
+        : 'Nothing was saved. Make your key changes again before saving.'
+      : csrf
+        ? 'Your session was refreshed. Press again.'
+        : 'Nothing was saved. Check the values and save again.'
+    const notice = await screen.findByText(copy)
+    expect(notice).toHaveAttribute('role', 'alert')
+    await waitFor(() => expect(notice).toHaveFocus())
+    expect(screen.queryByText('Settings saved and in use.')).toBeNull()
+    expect(http.writeSettings).toHaveBeenCalledOnce()
+    expect(screen.getByRole('textbox', { name: 'Browser address' })).toHaveValue(
+      mixed ? 'https://edited.invalid' : '',
+    )
+    if (left) {
+      expect(screen.queryByDisplayValue('synthetic-first-key')).toBeNull()
+      if (!mixed) expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled()
+      await user.click(screen.getByRole('button', { name: `Replace ${label}` }))
+      await user.type(screen.getByLabelText(`Replacement ${label}`), 'synthetic-new-key')
+    } else {
+      expect(screen.getByLabelText(`Replacement ${label}`)).toHaveValue('synthetic-first-key')
+      expect(screen.queryByText(/Make your key changes again/u)).toBeNull()
+    }
+    expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    expect(await screen.findByText('Settings saved and in use.')).toBeVisible()
+    expect(http.writeSettings).toHaveBeenCalledTimes(2)
+    expect(submittedSettings(http, 1).secrets[0]?.value).toBe(
+      left ? 'synthetic-new-key' : 'synthetic-first-key',
+    )
+    prompt.mockRestore()
+  })
+})
+
+describe('Settings acknowledgement and committed reads', () => {
+  it.each([
+    [4, true],
+    [5, true],
+    [5, false],
+  ] as const)(
+    'preserves later edits under committed revision %s (returned before reply: %s)',
+    async (revision, returned) => {
+      const user = userEvent.setup()
+      const http = createHttp()
+      let latest = view()
+      http.getSettings = vi.fn(async () => latest)
+      let done!: (value: SettingsView) => void
+      http.writeSettings = vi.fn(
+        () =>
+          new Promise<SettingsView>((resolve) => {
+            done = resolve
+          }),
+      )
+      const { queryClient } = renderRoute('/settings', http)
+      const endpoint = await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })
+      await user.clear(endpoint)
+      await user.type(endpoint, 'https://submitted.invalid')
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      const acknowledged = { ...view(), document: savedDocument(submittedSettings(http).document) }
+      await user.clear(endpoint)
+      await user.type(endpoint, 'https://later.invalid')
+      await user.type(
+        screen.getByRole('textbox', { name: 'Browser address' }),
+        'https://independent.invalid',
+      )
+      latest =
+        revision === 4
+          ? acknowledged
+          : {
+              ...acknowledged,
+              document: {
+                ...acknowledged.document,
+                revision,
+                connections: [
+                  {
+                    ...document.connections[0],
+                    adapter: 'audiobookshelf',
+                    name: 'home',
+                    endpoint: 'https://elsewhere.invalid',
+                  },
+                ],
+              },
+            }
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+      await waitFor(() =>
+        expect(queryClient.getQueryData<SettingsView>(['settings'])?.document.revision).toBe(
+          revision,
+        ),
+      )
+      if (returned) {
+        await user.click(screen.getByRole('link', { name: 'Settings' }))
+        expect(await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })).toHaveValue(
+          'https://later.invalid',
+        )
+        expect(screen.queryByText(/Settings changed elsewhere/u)).toBeNull()
+      }
+      await act(async () => done(acknowledged))
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+      if (!returned) await user.click(screen.getByRole('link', { name: 'Settings' }))
+      expect(await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })).toHaveValue(
+        revision === 4 ? 'https://later.invalid' : 'https://elsewhere.invalid',
+      )
+      expect(screen.getByRole('textbox', { name: 'Browser address' })).toHaveValue(
+        'https://independent.invalid',
+      )
+      expect(
+        await screen.findByText(
+          revision === 4
+            ? /Earlier changes saved/u
+            : /1 of your edits now shows the newer saved value/u,
+        ),
+      ).toBeVisible()
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      expect(submittedSettings(http, 1).expected_revision).toBe(revision)
+      expect(submittedSettings(http, 1).document.connections[0]?.endpoint).toBe(
+        revision === 4 ? 'https://later.invalid' : 'https://elsewhere.invalid',
+      )
+      await act(async () =>
+        done({ ...latest, document: savedDocument(submittedSettings(http, 1).document) }),
+      )
+    },
+  )
 })

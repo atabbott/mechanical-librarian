@@ -39,6 +39,7 @@ from mechanical_librarian.application.contained_reviewer_contract import canonic
 from mechanical_librarian.domain import (
     decision_question,
     field_effect,
+    genre_list,
     human_decision,
     metadata_policy,
     owner_field_answer,
@@ -105,6 +106,34 @@ def _names(document: str) -> object:
     value = json.loads(document)
     if type(value) is not list or any(type(name) is not str for name in value):
         raise ValueError("not a list of names")
+    return value
+
+
+def _genre_ids(document: str) -> object:
+    """The one or two genres an owner mapped a name to, by id (#1347)."""
+    value = json.loads(document)
+    if (
+        type(value) is not list
+        or not 1 <= len(value) <= 2
+        or any(
+            type(genre) is not str or re.fullmatch(r"[0-9a-f]{64}", genre) is None
+            for genre in value
+        )
+    ):
+        raise ValueError("not a list of genre ids")
+    return value
+
+
+def _genre_names(document: str) -> object:
+    """The one or two genre names an applied answer wrote in place of a name,
+    as the list showed them then (#1347)."""
+    value = json.loads(document)
+    if (
+        type(value) is not list
+        or not 1 <= len(value) <= 2
+        or any(type(genre) is not str or not 1 <= len(genre) <= 512 for genre in value)
+    ):
+        raise ValueError("not a list of genre names")
     return value
 
 
@@ -289,6 +318,10 @@ DOCUMENTS: dict[tuple[str, str], LedgerDocument] = {
         _canonical_json,
         (human_decision.COVER_SELECTION_AUTHORITY_SCHEMA,),
     ),
+    ("genre_answer_applications", "genres"): LedgerDocument(
+        _genre_names, _canonical_json
+    ),
+    ("genre_list_changes", "genres"): LedgerDocument(_genre_ids, _canonical_json),
     ("owner_field_answers", "value_document"): LedgerDocument(_json, _canonical_json),
     ("owner_library_edits", "observed_value_document"): LedgerDocument(
         _json, _canonical_json
@@ -310,14 +343,15 @@ DOCUMENTS: dict[tuple[str, str], LedgerDocument] = {
 
 
 def consent_envelope_probe() -> str:
-    """This build's consent envelope for a fixed library under the built-in
+    """This build's consent envelope for a fixed library under a fixed
     policy's first-generation resolution: one digest over the destination
     set, the envelope schema and formula, and the resolution's shape
-    (#2184)."""
+    (#2184). The policy is the built-in one as it was before #3059: a store
+    resolves the policy it saved, so a new default moves no stored consent."""
     return field_effect_activity.consent_envelope_identity(
         "library",
         metadata_policy.resolve_policy(
-            MetadataPolicyProfile.builtin(), "library"
+            MetadataPolicyProfile.asked_asin_builtin(), "library"
         ).resolved_id,
         destinations=field_effect.SUPPORTED_DESTINATIONS,
         schema_version=field_effect_activity.FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
@@ -345,6 +379,7 @@ VOCABULARIES: dict[str, object] = {
     "PROVISIONAL_CARRY_OUTCOMES": sorted(question_check.PROVISIONAL_CARRY_OUTCOMES),
     "CONSENT_BASIS_KINDS": sorted(CONSENT_BASES),
     "CONSENT_ENVELOPE": consent_envelope_probe(),
+    "GENRE_LIST_CHANGES": list(genre_list.GENRE_LIST_CHANGES),
 }
 
 

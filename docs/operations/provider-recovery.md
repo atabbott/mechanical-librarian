@@ -29,7 +29,8 @@ A failure sets the next attempt, on the first report and on every retry:
 An ebook's refused lookup is checked once more, usually 2 hours later, before
 it stops the source in that library. That check can come within 24 hours of
 one for another library, and so can the check of a new book in a library whose
-stopped lookups had all ended.
+stopped lookups had all ended. A check already due in another library keeps its
+time until the source next answers a lookup.
 
 A wait the source asks for replaces the step it falls in, shorter or longer,
 and the attempt that follows still uses one of the item's five tries.
@@ -113,8 +114,10 @@ only when an item is prepared.
 
 After fixing a dormant cause (a key, a permission, a setting), press
 **Retry now** in the popover of the status icon in the workspace header, which
-lists every source and library with lookups waiting. Library and Settings show
-the same command in a notice only when a source needs you: nothing will retry
+lists every source and library with lookups waiting. Library opens that popover
+from a short source cue. Settings shows a compact count of waits needing you
+and routine retries, with account-attributable details in Metadata sources.
+Its Retry now command appears only when a source needs you: nothing will retry
 it unless you act, its key is missing or refused, or its lookups have waited
 24 hours without recovering. Either place offers it only while some lookups
 wait, since with none it has nothing to retry. Time spent waiting for a daily quota does not
@@ -228,7 +231,7 @@ other provider closes as `stale` without a request.
 
 ## What Activity shows
 
-Activity shows each scope's phase: waiting, checking, retrying items,
+Activity’s Progress view shows each scope’s phase: waiting, checking, retrying items,
 recovered, dormant (configuration or authentication) or exhausted, with scope
 or item counts and the next eligible time. The next eligible time is when a
 retry may start, not an estimate of when it will finish. The reason shown is

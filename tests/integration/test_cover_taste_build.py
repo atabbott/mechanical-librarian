@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -19,7 +20,7 @@ import pytest
 
 from mechanical_librarian.adapters.operational_evidence import SupportBundle
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
-from mechanical_librarian.adapters.persistence.cover_taste import _ELIGIBLE, _USABLE
+from mechanical_librarian.adapters.persistence.cover_taste import _ELIGIBLE
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
@@ -28,15 +29,23 @@ from mechanical_librarian.application.cover_taste_build import CoverTasteBuildSe
 from mechanical_librarian.application.cover_taste_contract import (
     AdmittedTasteBuildRequest,
     TasteBuildReply,
+    TasteChargeUnknownError,
 )
 from mechanical_librarian.application.cover_taste_inputs import assemble_taste_inputs
+from mechanical_librarian.application.cover_taste_judge_contract import (
+    AdmittedTasteJudgeRequest,
+    TasteJudgeReply,
+)
 from mechanical_librarian.application.operations import support_preparation_incidents
 from mechanical_librarian.application.reviewer_access import (
     OpenRouterFactory,
     ReviewerAccessApplicationError,
     ReviewerAccessOperations,
 )
-from mechanical_librarian.application.reviewer_contracts import OpenRouterReviewerError
+from mechanical_librarian.application.reviewer_contracts import (
+    OpenRouterReviewerError,
+    QuestionCharge,
+)
 from mechanical_librarian.domain.cover_taste import TASTE_MIN_ARTS, TasteProfile
 from mechanical_librarian.interfaces.web.app import REVIEW_TASTE_PROFILE_SCHEMA
 from tests.support.cover_selections import ALL_COVER_SELECTIONS
@@ -75,16 +84,16 @@ def _built(
     decisions: int = 25,
     *,
     daily_limit: int = 8,
+    check: Callable[[AdmittedTasteJudgeRequest], TasteJudgeReply] | None = None,
 ) -> Iterator[_Built]:
     """Select OpenRouter for the taste build."""
     repository = open_repository(root / "reports.sqlite", cross_thread=True)
     clients: list[_TasteOpenRouter] = []
 
     def factory(key: str, model: str) -> _TasteOpenRouter:
-        client = _TasteOpenRouter(key, model)
+        client = _TasteOpenRouter(key, model, opened=clients, verdict=check)
         if clients and clients[0].answer is not None:
             client.answer = clients[0].answer
-        clients.append(client)
         return client
 
     access = _reviewer_access(repository, factory)
@@ -470,10 +479,7 @@ def _taste_reading(path: Path, watermark: int) -> tuple[object, ...]:
                 (TASTE_MIN_ARTS,),
             )
         ]
-        new = repository._connection.execute(
-            f"SELECT count(*) {_USABLE} AND selection.rowid>?",
-            (TASTE_MIN_ARTS, watermark),
-        ).fetchone()[0]
+        new = store._usable(watermark)
         return (
             made,
             store.eligible_count(),
@@ -602,6 +608,70 @@ def test_a_build_waits_for_choices_it_can_use_after_a_regeneration(
         repository.close()
 
 
+def _succeed(store: Any, build_id: str) -> object:
+    """End a claimed build with a one-rule profile."""
+    return store.succeed(
+        build_id,
+        NOW,
+        TasteProfile.from_output(
+            {
+                "sections": {
+                    "drawn_to": ["Calm colour."],
+                    "avoid": [],
+                    "trade_offs": [],
+                    "keep_or_switch": [],
+                }
+            }
+        ),
+        {
+            "corrections": 0,
+            "dropped": 0,
+            "eligible": 25,
+            "images": 50,
+            "included": 25,
+            "input_sha256": "0" * 64,
+            "truncated": False,
+        },
+        failure="invalid_output",
+    )
+
+
+def test_only_a_first_profile_is_scheduled_while_books_are_waiting(
+    tmp_path,
+) -> None:
+    """#2979: the owner is told a first profile is being written, so it does
+    not wait for the books; a later one waits until all are read."""
+    repository = open_repository(tmp_path / "reports.sqlite", cross_thread=True)
+    try:
+        store = repository.cover_taste_store()
+        record_owner_cover_decisions(tmp_path, repository, 24, keep=True)
+        assert not store.schedule(NOW, True, 8, True)
+        record_owner_cover_decisions(tmp_path, repository, 1, start=24, keep=True)
+        assert store.schedule(NOW, True, 8, True)
+        build_id = store.pending()
+        assert build_id is not None
+        assert store.claim(build_id, NOW, MODEL, 8) is None
+        assert _succeed(store, build_id) == 1
+        record_owner_cover_decisions(tmp_path, repository, 10, start=25, keep=True)
+        assert not store.schedule(NOW, True, 8, True)
+        assert store.schedule(NOW, True, 8)
+    finally:
+        repository.close()
+
+
+def test_a_later_profile_is_not_paid_for_while_books_are_waiting(tmp_path) -> None:
+    """#2979: a wake that says books are waiting asks for a first profile and
+    for no later one, until one says that none are."""
+    with _built(tmp_path) as built:
+        built.service.wake(NOW, preparing=True)
+        assert len(built.openrouter) == 1
+        record_owner_cover_decisions(tmp_path, built.repository, 10, start=25)
+        built.service.wake(NOW + 120, preparing=True)
+        assert len(built.openrouter) == 1
+        built.service.wake(NOW + 240)
+        assert [len(client.requests) for client in built.openrouter] == [1, 1]
+
+
 def test_a_profile_is_kept_after_a_regeneration(tmp_path) -> None:
     """A store with a profile keeps it after a regeneration, shows no
     failure, and rebuilds once it has 25 new choices a build can use."""
@@ -609,33 +679,7 @@ def test_a_profile_is_kept_after_a_regeneration(tmp_path) -> None:
     def succeed(store: Any) -> None:
         build_id = store.pending()
         assert store.claim(build_id, NOW, MODEL, 8) is None
-        assert (
-            store.succeed(
-                build_id,
-                NOW,
-                TasteProfile.from_output(
-                    {
-                        "sections": {
-                            "drawn_to": ["Calm colour."],
-                            "avoid": [],
-                            "trade_offs": [],
-                            "keep_or_switch": [],
-                        }
-                    }
-                ),
-                {
-                    "corrections": 0,
-                    "dropped": 0,
-                    "eligible": 25,
-                    "images": 50,
-                    "included": 25,
-                    "input_sha256": "0" * 64,
-                    "truncated": False,
-                },
-                failure="invalid_output",
-            )
-            == 1
-        )
+        assert _succeed(store, build_id) == 1
 
     _path, regenerated = _decide_then_regenerate(tmp_path, 26, succeed)
     repository = open_repository(regenerated, create=False, cross_thread=True)
@@ -667,10 +711,263 @@ class _TasteLab(_TasteOpenRouter):
         return None
 
     def run_taste_build(
-        self, profile: bytes, request: AdmittedTasteBuildRequest
+        self,
+        profile: bytes,
+        request: AdmittedTasteBuildRequest,
+        *,
+        charge: QuestionCharge,
     ) -> TasteBuildReply:
         self.profiles.append(profile)
-        return super().run_taste_build(profile, request)
+        return super().run_taste_build(profile, request, charge=charge)
+
+
+def _ends_on(wanted: str) -> Callable[[AdmittedTasteJudgeRequest], TasteJudgeReply]:
+    """A judge that ends each pick on the owner's cover, the only wide one, or
+    on the one they passed over."""
+
+    def answer(request: AdmittedTasteJudgeRequest) -> TasteJudgeReply:
+        covers = json.loads(request.packet_document)["candidates"]
+        assert {cover["width"] for cover in covers} == {301, 1200}
+        [cover] = [c for c in covers if (c["width"] == 1200) == (wanted == "chosen")]
+        verdict = (
+            {"decision": "keep_current", "candidate": None}
+            if cover["current"]
+            else {"decision": "choose", "candidate": cover["reference"]}
+        )
+        return TasteJudgeReply(
+            json.dumps({**verdict, "confidence": 90, "rules": [1]}), True
+        )
+
+    return answer
+
+
+def _judge_questions(built: _Built) -> int:
+    row = built.repository._connection.execute(
+        "SELECT requests FROM reviewer_task_requests WHERE task='cover_taste_judge'"
+    ).fetchone()
+    return 0 if row is None else row[0]
+
+
+def test_a_profile_that_goes_against_the_owners_picks_is_not_kept(tmp_path) -> None:
+    """The judge reads the new rules on 12 of the picks before they are kept,
+    on the profile's own model while no suggestion model is chosen (#1418)."""
+    with _built(tmp_path, check=_ends_on("passed over")) as built:
+        built.service.wake(NOW)
+        state = built.service.read()
+        assert cast("dict[str, Any]", state["build"])["failure"] == "unavailable"
+        assert state["versions"] == []
+        assert _judge_questions(built) == 12
+    (tmp_path / "kept").mkdir(mode=0o700)
+    with _built(tmp_path / "kept", check=_ends_on("chosen")) as built:
+        built.service.wake(NOW)
+        assert [row[0] for row in built.service.read()["versions"]] == [1]
+        assert _judge_questions(built) == 12
+
+
+@pytest.mark.parametrize(
+    ("reply", "failure", "asked"),
+    (
+        # Eight answers are needed, so the fifth silence settles it.
+        (TasteJudgeReply("not a verdict", True), "unavailable", 5),
+        (TasteJudgeReply(None, False), "unknown_charge", 1),
+    ),
+)
+def test_a_profile_nobody_could_check_is_not_kept(
+    tmp_path, reply: TasteJudgeReply, failure: str, asked: int
+) -> None:
+    with _built(tmp_path, check=lambda _request: reply) as built:
+        built.service.wake(NOW)
+        state = built.service.read()
+        assert cast("dict[str, Any]", state["build"])["failure"] == failure
+        assert state["versions"] == []
+        assert _judge_questions(built) == asked
+
+
+def test_a_lost_check_answer_ends_the_build_though_its_first_write_fails(
+    tmp_path,
+) -> None:
+    """The database is busy as the build is ended: the end is written once
+    more, so no build is left running, and its day stops (#1418)."""
+
+    def lost(_request: AdmittedTasteJudgeRequest) -> TasteJudgeReply:
+        raise TasteChargeUnknownError
+
+    with _built(tmp_path, check=lost) as built:
+        store = built.repository.cover_taste_store()
+        fail = store.fail
+        refusals = [sqlite3.OperationalError("database is locked")]
+
+        def busy_once(*args: Any, **options: Any) -> None:
+            if refusals:
+                raise refusals.pop()
+            fail(*args, **options)
+
+        store.fail = busy_once  # type: ignore[method-assign]
+        built.service._repository = lambda: store
+        with pytest.raises(sqlite3.OperationalError):
+            built.service.wake(NOW)
+        assert refusals == []
+        assert _build_failure(built) == "unknown_charge"
+        assert built.service.read()["versions"] == []
+        assert built.repository._connection.execute(
+            "SELECT state FROM cover_taste_builds"
+        ).fetchall() == [("failed",)]
+        assert built.repository._connection.execute(
+            "SELECT stopped FROM reviewer_task_requests WHERE task='cover_taste_build'"
+        ).fetchone() == ("unknown_charge",)
+
+
+def test_a_rebuild_with_no_rule_beside_the_owners_keeps_theirs(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """There is no new rule to ask the judge about, so the merge with the
+    owner's rules decides, and the build is not paid for in vain (#1418)."""
+    with _built(tmp_path) as built:
+        built.service.wake(NOW)
+        _owner_edits(built)
+        record_owner_cover_decisions(tmp_path, built.repository, 10, start=25)
+        asked = _judge_questions(built)
+        sections: dict[str, list[str]] = {
+            name: [] for name in ("drawn_to", "avoid", "trade_offs", "keep_or_switch")
+        }
+        monkeypatch.setattr(
+            _TasteOpenRouter,
+            "_answer",
+            lambda _client, _request: TasteBuildReply({"sections": sections}, True),
+        )
+        built.service.wake(NOW + 120)
+        version, _at, document = cast(
+            "list[tuple[int, int, dict[str, Any]]]", built.service.read()["versions"]
+        )[0]
+        assert version == 5
+        assert [rule["text"] for rule in document["rules"]] == [
+            OWNER_TEXT,
+            "Keeps sharp art.",
+        ]
+        assert _judge_questions(built) == asked
+
+
+def _build_failure(built: _Built) -> str | None:
+    build = cast("dict[str, Any] | None", built.service.read()["build"])
+    return None if build is None else build["failure"]
+
+
+@pytest.mark.parametrize(
+    ("requests", "stopped", "failure"),
+    ((0, "unknown_charge", "unknown_charge"), (4_989, None, "ceiling")),
+)
+def test_a_profile_is_not_paid_for_on_a_day_it_cannot_be_checked(
+    tmp_path, requests: int, stopped: str | None, failure: str
+) -> None:
+    """The judge's day is stopped, or has room for 11 of the 12 questions."""
+    with _built(tmp_path, check=_ends_on("chosen")) as built:
+        built.repository._connection.execute(
+            "INSERT INTO reviewer_task_requests(task,day,requests,stopped) "
+            "VALUES('cover_taste_judge',?,?,?)",
+            (NOW // 86_400, requests, stopped),
+        )
+        built.repository._connection.commit()
+        built.service.wake(NOW)
+        assert _build_failure(built) == failure
+        assert built.openrouter == []
+        assert _judge_questions(built) == requests
+
+
+@pytest.mark.parametrize(("limit", "asked"), ((7, 0), (8, 8)))
+def test_a_low_daily_limit_never_keeps_an_unchecked_profile(
+    tmp_path, limit: int, asked: int
+) -> None:
+    """Too few questions a day to tell whether a profile goes against the
+    owner: none is written. With just enough, one that does is refused."""
+    with _built(tmp_path, check=_ends_on("passed over")) as built:
+        built.service._judge_daily_limit = limit
+        built.service.wake(NOW)
+        assert _build_failure(built) == ("unavailable" if asked else "ceiling")
+        assert built.service.read()["versions"] == []
+        assert _judge_questions(built) == asked
+        assert len(built.openrouter) == (1 if asked else 0)
+
+
+def test_a_check_refused_at_the_daily_limit_names_the_limit(tmp_path) -> None:
+    """The day filled up after the profile was asked for: the first refused
+    question ends the build as the limit, not as an unreadable answer."""
+    with _built(tmp_path) as built:
+
+        def last(request: AdmittedTasteJudgeRequest) -> TasteJudgeReply:
+            built.repository._connection.execute(
+                "UPDATE reviewer_task_requests SET requests=5000 "
+                "WHERE task='cover_taste_judge'"
+            )
+            built.repository._connection.commit()
+            return _ends_on("chosen")(request)
+
+        built.openrouter.append(_TasteOpenRouter("k", MODEL))
+        checks: list[object] = []
+        judge = built.access.open_taste_judge
+
+        def opened(**options: bool):
+            question = judge(**options)
+            cast("Any", question[3])._client.verdict = last
+            checks.append(options)
+            return question
+
+        built.access.open_taste_judge = opened  # type: ignore[method-assign]
+        built.service.wake(NOW)
+        assert _build_failure(built) == "ceiling"
+        assert built.service.read()["versions"] == []
+        # The opening before the build, the last question and the refused one.
+        assert len(checks) == 3
+
+
+def test_a_paused_check_service_costs_no_profile_and_try_again_goes_through(
+    tmp_path,
+) -> None:
+    """The suggestion model runs on a service of its own that is out of
+    credit: a scheduled build is not paid for, and the owner's Try again does
+    not wait for the pause (#2817)."""
+    with _built(tmp_path) as built:
+        now = [NOW]
+        built.access._clock = built.service._clock = lambda: now[0]
+        out_of_credit = [True]
+
+        def answer(request: AdmittedTasteJudgeRequest) -> TasteJudgeReply:
+            if out_of_credit[0]:
+                raise OpenRouterReviewerError("quota_exhausted")
+            return _ends_on("chosen")(request)
+
+        built.access._lab_factory = cast(
+            "Any",
+            lambda engine, key, model: _TasteLab(
+                key, model, engine=engine, verdict=answer
+            ),
+        )
+        built.access.configure_lab(
+            "anthropic",
+            built.access.read().revision,
+            "synthetic-lab-key",
+            "claude_sonnet",
+            "cover_taste_judge",
+        )
+
+        def sent() -> int:
+            return sum(len(client.requests) for client in built.openrouter)
+
+        built.service.wake(NOW)
+        assert (_build_failure(built), sent()) == ("unavailable", 1)
+        assert len(built.access.paused_services()) == 1
+
+        now[0] = NOW + 60
+        record_owner_cover_decisions(tmp_path, built.repository, 10, start=25)
+        built.service.wake(now[0])
+        assert (_build_failure(built), sent()) == ("unavailable", 1)
+
+        out_of_credit[0] = False
+        now[0] = NOW + 120
+        build = cast("dict[str, Any]", built.service.read()["build"])
+        built.service.retry(build["build_id"])
+        built.service.wake(now[0])
+        assert [row[0] for row in built.service.read()["versions"]] == [1]
+        assert (sent(), built.access.paused_services()) == (2, ())
 
 
 def test_a_profile_is_written_by_a_lab_family_and_names_its_pinned_model(
@@ -684,8 +981,7 @@ def test_a_profile_is_written_by_a_lab_family_and_names_its_pinned_model(
     labs: list[_TasteLab] = []
 
     def lab_factory(engine: str, key: str, model: str) -> _TasteLab:
-        labs.append(_TasteLab(key, model, engine=engine))
-        return labs[-1]
+        return _TasteLab(key, model, opened=cast("Any", labs), engine=engine)
 
     def no_openrouter(*_args: object) -> object:
         raise AssertionError("a lab build opens no OpenRouter client")

@@ -6,6 +6,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 
 import { ApiError, CsrfRenewedError, sessionRefreshedCopy, uncertainWriteOutcome } from './api/http'
+import type { SpendingAnswer } from './api/http'
 import type {
   LabEngine,
   ModelFamily,
@@ -34,7 +35,13 @@ export type TaskChoice = 'off' | 'openrouter' | ModelFamily
 export type Action =
   | { kind: 'key'; service: ReviewerService; key: string }
   | { kind: 'remove'; service: ReviewerService }
-  | { kind: 'family'; task: ReviewerTask; engine: LabEngine; family: ModelFamily }
+  | {
+      kind: 'family'
+      task: ReviewerTask
+      engine: LabEngine
+      family: ModelFamily
+      spending?: SpendingAnswer | undefined
+    }
   | { kind: 'off'; task: ReviewerTask }
 
 export const labsKey = ['reviewer-access', 'labs'] as const
@@ -139,6 +146,30 @@ export const reviewerMutationFailure = (
   return lab ?? failureCopy[error.code] ?? 'The reviewer change was refused. Reload and try again.'
 }
 
+// Whether the configured reviewer can be asked about covers. False until the
+// reads it rests on arrive.
+export const useCoverReviewerReady = (http: ReviewHttp) => {
+  const access = useQuery({
+    queryKey: ['reviewer-access'] as const,
+    queryFn: (context) => http.getReviewerAccess(context.signal, queryWorkClass(context)),
+    retry: false,
+  })
+  // A lab cover reviewer counts while its key is saved (ADR-0109).
+  const labs = useQuery({
+    queryKey: labsKey,
+    queryFn: (context) => http.getReviewerLabAccess(context.signal, queryWorkClass(context)),
+    retry: false,
+  })
+  const lab = labs.isSuccess ? labs.data.mappings.cover_observation : null
+  if (lab !== null && labs.isSuccess && labs.data.keys_configured[lab.engine]) return true
+  const mapping = access.isSuccess ? access.data.mapping : null
+  const currentReviewer = mapping && access.isSuccess ? access.data.openrouter : null
+  return (
+    currentReviewer !== null &&
+    ['configured', 'usable', 'unreachable', 'malformed_response'].includes(currentReviewer.state)
+  )
+}
+
 /**
  * `onKeyReplaced` runs once a saved key is replaced or removed, even when the
  * row has left the page meanwhile, so Settings can offer the restore point's
@@ -194,6 +225,7 @@ export const useReviewerAccess = (http: ReviewHttp, onKeyReplaced?: () => void) 
             api_key: '',
             family: action.family,
             task: action.task,
+            ...(action.spending ? { spending: action.spending } : {}),
           }),
         }
       if (action.service === 'openrouter')

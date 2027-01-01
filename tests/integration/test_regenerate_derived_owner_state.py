@@ -506,6 +506,36 @@ _WRITTEN_BY_THE_RUN = frozenset(
 )
 
 
+def _spend(path: Path) -> None:
+    """One question settled into its month and one still open, and a
+    monthly limit (ADR-0120, #2278)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+    from mechanical_librarian.application.reviewer_access import OpenedQuestion
+
+    repository = open_repository(path, create=False)
+    try:
+        store = repository.reviewer_access_store()
+        for cost in (400, None):
+            opened = store.open_question(
+                "cover_observation",
+                "openrouter",
+                "example/vision",
+                1,
+                1_769_903_999,
+                10,
+                1_000,
+                early=False,
+            )
+            assert isinstance(opened, OpenedQuestion)
+            if cost is not None:
+                store.settle_question(opened.charge_id, cost)
+        store.set_spending_limit(30, 0, 1_769_903_999)
+    finally:
+        repository.close()
+
+
 def test_the_run_keeps_every_ledger_row_it_does_not_name(tmp_path: Path) -> None:
     """Design 14.5 case 5: a store with consents, a written answer (its plan,
     events and actions), a Resume answered and completed, policy rows and the
@@ -524,11 +554,15 @@ def test_the_run_keeps_every_ledger_row_it_does_not_name(tmp_path: Path) -> None
         assert resume(root, library.case_id(), "authors", 14)
         library.close()
     path = tmp_path / "application.sqlite3"
+    _spend(path)
     _another_build(path)
     before = _ledger_digests(path)
     authorities = _rows(path, "SELECT decision_id FROM field_effect_authorities")
     assert authorities
     for table in (
+        "reviewer_open_charges",
+        "reviewer_spending",
+        "reviewer_spending_limit",
         "field_effect_consents",
         "field_effects",
         "field_effect_events",

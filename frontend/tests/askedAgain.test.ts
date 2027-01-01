@@ -3,7 +3,12 @@ import { describe, expect, it } from 'vitest'
 import type { AskedAgainView, CaseDetailView } from '../src/api/http'
 import { formatDate, formatWhen } from '../src/dates'
 import { fieldDecisionMode } from '../src/fieldDecisionMode'
-import { askedAgainSentence, keptFromSentence } from '../src/fieldReasons'
+import {
+  askedAgainExplanation,
+  askedAgainNextAction,
+  askedAgainSentence,
+  keptFromSentence,
+} from '../src/fieldReasons'
 import { detail } from './fixtures'
 
 // The sentences of #2039 (contract 3.1 and U2), with the formatter's locale
@@ -138,7 +143,7 @@ describe('askedAgainSentence (#2039)', () => {
   // A cover asked again after an upgrade (#2154) names no artifact id.
   it.each([
     ['question_changed', 'The cover choices changed since you chose one on Tue 3 Nov.'],
-    ['target_changed', 'Audiobookshelf already shows the cover you chose on Tue 3 Nov.'],
+    ['target_changed', 'The cover in Audiobookshelf changed after you chose one on Tue 3 Nov.'],
     ['other', 'You chose a cover on Tue 3 Nov. This field asks you again.'],
   ] as const)('says a cover asked again by %s without its artifact id', (reason, sentence) => {
     const cover = { kind: 'cover', value: `cover_${'a'.repeat(64)}` } as const
@@ -155,16 +160,22 @@ describe('askedAgainSentence (#2039)', () => {
 
 describe('keptFromSentence (#2039)', () => {
   it('names the day of the choice a carried answer kept', () => {
-    expect(keptFromSentence(day, 'title', now, zone)).toBe(
+    expect(keptFromSentence(day, 'title', false, now, zone)).toBe(
       'Kept from your choice on Tue 3 Nov, because the same choices were offered.',
     )
-    expect(keptFromSentence(lastYear, 'title', now, zone)).toBe(
+    expect(keptFromSentence(lastYear, 'title', false, now, zone)).toBe(
       'Kept from your choice on Tue, 4 Nov 2025, because the same choices were offered.',
     )
   })
 
+  it('gives no reason where the review offered no choices (#3013)', () => {
+    expect(keptFromSentence(day, 'title', true, now, zone)).toBe(
+      'Kept from your choice on Tue 3 Nov.',
+    )
+  })
+
   it('says a carried cover kept the same picture (#2154)', () => {
-    expect(keptFromSentence(day, 'cover', now, zone)).toBe(
+    expect(keptFromSentence(day, 'cover', false, now, zone)).toBe(
       'Kept from your choice on Tue 3 Nov, because the same cover was offered again.',
     )
   })
@@ -191,5 +202,74 @@ describe('a cover asked again after an upgrade (#2154)', () => {
   it('records nothing while the cover is asked again, so its choices stay', () => {
     const askedCover = { ...cover, askedAgain: asked('question_changed') }
     expect(fieldDecisionMode(askedCover).recorded).toBe(false)
+  })
+})
+
+describe('returning question explanation (#3072)', () => {
+  it.each([
+    ['question_changed', 'The choices offered for this field changed.'],
+    ['target_changed', 'Audiobookshelf shows a different value from when you answered.'],
+    ['matching_changed', 'Book matching changed what this field offers.'],
+    ['withdrawn', 'You withdrew your later choice.'],
+    ['resume_failed', 'Resume automatic handling did not finish.'],
+    ['retired', 'Your earlier choice was not written before the upgrade.'],
+    ['other', 'The record does not say why this field is being asked again.'],
+  ] as const)('separates the retained answer from %s', (reason, cause) => {
+    expect(askedAgainExplanation(asked(reason), now, zone)).toEqual({
+      earlier: 'You chose “Example Title” on Tue 3 Nov.',
+      now: cause,
+    })
+  })
+
+  it('keeps cover and retired-decline evidence honest', () => {
+    const explanation = askedAgainExplanation(
+      asked('target_changed', 'accept', { kind: 'cover', value: `cover_${'a'.repeat(64)}` }),
+      now,
+      zone,
+    )
+    expect(explanation).toEqual({
+      earlier: 'You chose a cover on Tue 3 Nov.',
+      now: 'The cover in Audiobookshelf changed after you chose one.',
+    })
+    expect(askedAgainExplanation(asked('retired', 'reject', null), now, zone)).toEqual({
+      earlier: 'You declined the proposed change on Tue 3 Nov.',
+      now: 'This field is being asked again after the upgrade.',
+    })
+  })
+
+  it('bounds long values without adding a clock time', () => {
+    const result = askedAgainExplanation(
+      asked('other', 'owner_entered', { kind: 'text', value: 'x'.repeat(200) }),
+      now,
+      zone,
+    )
+    expect(result.earlier).toBe(`You entered “${'x'.repeat(157)}…” on Tue 3 Nov.`)
+  })
+})
+
+describe('returning question next action', () => {
+  it.each([
+    ['title', 'Keep the current title or choose another one.'],
+    ['isbn', 'Keep the current ISBN or choose another one.'],
+    ['authors', 'Keep the current author list or choose another one.'],
+    ['series', 'Keep the current series list or choose another one.'],
+    ['explicit', 'Keep the current explicit-content setting or choose another one.'],
+  ] as const)('names the available %s choices', (field, expected) => {
+    expect(askedAgainNextAction(field, true, true, false)).toBe(expected)
+  })
+  it('offers only actions the controls support', () => {
+    expect(askedAgainNextAction('title', false, true, false)).toBe(
+      'Choose an available title below.',
+    )
+    expect(askedAgainNextAction('title', true, false, true)).toBe(
+      'Keep the current title or enter your own value.',
+    )
+    expect(askedAgainNextAction('title', true, false, false)).toBe(
+      'Keep the current title using the choice below.',
+    )
+    expect(askedAgainNextAction('title', false, false, true)).toBe('Enter your own title below.')
+    expect(askedAgainNextAction('title', false, false, false)).toBe(
+      'There are no choices to record right now.',
+    )
   })
 })

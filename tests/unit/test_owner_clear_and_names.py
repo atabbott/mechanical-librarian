@@ -98,8 +98,8 @@ def test_a_clear_is_written_read_back_held_and_audited(
 ) -> None:
     control = _field(store, destination)["owner_control"]
     # No source returns a subtitle or publisher here, so those rows are
-    # context only and offer no control (#1527); the store still takes a clear.
-    assert (control and control["clear"]) is (True if destination == "genres" else None)
+    # context only; a value already there can still be edited or cleared (#1527).
+    assert control["clear"] is True
     decision = store.decide("owner_entered", EMPTY, destination=destination)
     # Every clear holds its field, with no automatic decision on the case.
     assert _hold(store, destination) == decision.decision_id
@@ -211,6 +211,26 @@ def test_the_longest_name_is_written_in_any_script(store: OwnerStore) -> None:
     longest = _names("\U00020000" * 512)
     written = store.write(store.decide("owner_entered", longest, destination="authors"))
     assert store.target.read(written.plan).value == longest["value"]
+
+
+def test_authors_are_taken_only_in_the_order_audiobookshelf_keeps(
+    store: OwnerStore,
+) -> None:
+    """Audiobookshelf keeps the authors a work has in their order and adds new
+    names after them, so a list in another order is refused (#2880)."""
+    _refused(
+        store,
+        "owner_value_invalid",
+        "owner_entered",
+        _names("Bo Writer", "Ada Example"),
+        destination="authors",
+    )
+    written = store.write(
+        store.decide(
+            "owner_entered", _names("Ada Example", "Bo Writer"), destination="authors"
+        )
+    )
+    assert written.plan.desired_value == ["Ada Example", "Bo Writer"]
 
 
 def test_previous_names_are_offered_once_the_field_moved_on(store: OwnerStore) -> None:
@@ -367,7 +387,7 @@ def test_a_name_is_added_beside_one_with_an_invisible_mark(marked: OwnerStore) -
     assert marked.target.read(written.plan).value == [listed, "Bo Writer"]
     # The case now holds what it wrote, so the next change starts from there.
     marked.decide(
-        "owner_entered", _names("Cy Writer", listed, "Bo Writer"), destination="authors"
+        "owner_entered", _names(listed, "Bo Writer", "Cy Writer"), destination="authors"
     )
 
 

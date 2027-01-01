@@ -64,6 +64,7 @@ export const useLinkPendingArrival = ({
   updates,
   queryClient,
   navigate,
+  recordMove,
 }: {
   /** The URL's selected case, and its read. */
   preview: string | undefined
@@ -82,6 +83,8 @@ export const useLinkPendingArrival = ({
   updates: RouterContext['updates']
   queryClient: QueryClient
   navigate: UseNavigateResult<'/library'>
+  /** Tells the page the open case was replaced. */
+  recordMove: (predecessor: string, successor: string) => void
 }) => {
   // The case each followed case was opened as, so the page treats the two as
   // one work: focus, scroll and what the owner opened all stay.
@@ -232,6 +235,7 @@ export const useLinkPendingArrival = ({
   const arrive = useEffectEvent(async (from: string, successor: string) => {
     void refreshLists().catch(() => undefined)
     setOrigins((current) => ({ ...current, [successor]: current[from] ?? from }))
+    if (preview === from) recordMove(from, successor)
     const shown = openField.current
     await navigate({
       replace: true,

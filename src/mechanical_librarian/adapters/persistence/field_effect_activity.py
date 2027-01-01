@@ -39,6 +39,7 @@ from __future__ import annotations
 import hashlib
 import heapq
 import json
+import math
 import os
 import re
 import sqlite3
@@ -94,6 +95,7 @@ from mechanical_librarian.adapters.persistence.field_effect_validation import (
 from mechanical_librarian.adapters.persistence.field_effects import (
     readback_waiting_sql,
 )
+from mechanical_librarian.adapters.persistence.genre_lists import proposal_genre_list
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     stored_level_offer_documents,
 )
@@ -114,6 +116,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _RETRIED_STALE_SQL,
     _RETRY_ROOM_SQL,
     _RETRY_ROUNDS_SQL,
+    _RETURNED_CHANGE_SQL,
     _STOPPED_FOR_OWNER_SQL,
     _STOPPED_WRITE_BLOCKED_SQL,
     _STOPPED_WRITE_COMPANION_CURRENT_SQL,
@@ -125,6 +128,8 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     asked_again_reason_sql,
     asked_again_sql,
     asked_again_unsettled_sql,
+    lost_answer_sql,
+    result_ignored_sql,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     _AUTOMATIC_POSTURE_SQL,
@@ -136,7 +141,7 @@ from mechanical_librarian.adapters.persistence.schema import (
     _LINK_UNREAD_EFFECT_SQL,
     _READING_REPLACED_EFFECT_SQL,
     _STOPPED_WRITE_WAITING_SQL,
-    _UNRECONCILED_OWNER_EFFECT_SQL,
+    _UNRECONCILED_EFFECT_SQL,
     _link_unread_case_sql,
     _reading_replaced_case_sql,
     _validate_report_row,
@@ -149,9 +154,13 @@ from mechanical_librarian.adapters.persistence.transactions import (
     local_operation,
 )
 from mechanical_librarian.application.cover_packets import cover_source_reference
+from mechanical_librarian.application.genre_answers import (
+    GENRE_ANSWER_OUTCOMES,
+    MOST_APPLIED_WORKS,
+)
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.operation_admission import AdmissionClosedError
-from mechanical_librarian.application.operations import NEEDS_OWNER
+from mechanical_librarian.application.operations import NEEDS_OWNER, TARGET_REFUSALS
 from mechanical_librarian.application.review_pipeline import (
     preparation_failure_reference,
 )
@@ -278,6 +287,10 @@ _ACTIVITY_CATCH_UP_STALLS = 4
 _ACTIVITY_PROJECTOR_GAP_SECONDS = 0.02
 _ACTIVITY_PROJECTOR_POLL_SECONDS = 1.0
 _ACTIVITY_PROJECTOR_COALESCE_SECONDS = 5.0
+# One of the projector's steps of the rolling sweep renders stored events again
+# for about this long, at least one, so a request or a writer that arrives
+# meanwhile waits for no more than that (#3069).
+_ACTIVITY_PROJECTOR_SWEEP_SECONDS = 0.1
 # Until a generation's facts serve, each request first takes bounded steps of
 # their build for about this long, at least one, so requests that keep the
 # reader busy cannot hold the projector off (ADR-0117).
@@ -307,13 +320,15 @@ _RECORDED_ONLY_EXCLUDED_SQL = (
 # once the connection is observed healthy (#1402), or by a write permission
 # withdrawn before its claim, which a later grant plans again under its own
 # consent (#2245). So does one whose read failed after its permission ended:
-# alone among failed reads, its decision keeps its authority (#2812).
+# alone among failed reads, its decision keeps its authority (#2812). So does
+# an automatic change that ended unsent, once its work is back on its case (#2944).
 _FIELD_EFFECT_HOLDS_DECISION_SQL = (
     "state NOT IN ('superseded','abandoned') AND NOT (state='stale' "
     "AND (json_extract(document,'$.failure') IN ('connection','consent') "
     "OR (json_extract(document,'$.failure')='restart_readback' "
     "AND EXISTS (SELECT 1 FROM field_effect_authorities held "
-    "WHERE held.decision_id=field_effects.decision_id AND held.current=1))))"
+    "WHERE held.decision_id=field_effects.decision_id AND held.current=1)))) "
+    "AND NOT " + _RETURNED_CHANGE_SQL
 )
 
 # What a waiting decision's evaluation reads while no write permission is given
@@ -360,12 +375,17 @@ _WAITING_STAMP_ROWS = {
     "field_effect_authorities": "decision_id,current,updated_at",
     "field_effects": "plan_id,decision_id,connection_name,library_name,work_id,"
     "destination,state,attempt,updated_at",
+    # The genre list revision a case's set was read under, and the changes
+    # that list folds, which its check reads it through (#1347). Neither has a
+    # rowid to name its rows by.
+    "genre_list_changes": "*",
     "ledger_meta": "*",
     "metadata_policy_resolutions": "*",
     "metadata_policy_state": "*",
     "owner_cover_pointers": "*",
     "owner_field_answers": "*",
     "owner_settings": "*",
+    "proposal_set_genre_lists": "*",
     "review_case_episodes": "*",
     "review_case_field_facts": "*",
     "reviewer_access": "*",
@@ -397,8 +417,8 @@ _OWNER_ACTION_FAILURES = (
     # owner again (#1355).
     "matching_changed",
 )
-_OWNER_ACTION_COUNT_SQL = (
-    "SELECT count(*) FROM field_effects effect JOIN field_effect_authorities authority "
+_OWNER_ACTION_FROM_SQL = (
+    " FROM field_effects effect JOIN field_effect_authorities authority "
     "ON authority.decision_id=effect.decision_id AND authority.current=1 "
     "JOIN current_review_case_lineages lineage "
     "ON lineage.connection_name=effect.connection_name "
@@ -420,8 +440,12 @@ _CONFIGURED_EFFECT_SQL = (
     "WHERE json_extract(configured.value,'$[0]')=effect.connection_name "
     "AND json_extract(configured.value,'$[1]')=effect.library_name))"
 )
+_OWNER_ACTION_COUNT_SQL = "SELECT count(*)" + _OWNER_ACTION_FROM_SQL
+_CONFIGURED_OWNER_ACTION_FROM_SQL = (
+    _OWNER_ACTION_FROM_SQL + " AND " + _CONFIGURED_EFFECT_SQL
+)
 _CONFIGURED_OWNER_ACTION_COUNT_SQL = (
-    _OWNER_ACTION_COUNT_SQL + " AND " + _CONFIGURED_EFFECT_SQL
+    "SELECT count(*)" + _CONFIGURED_OWNER_ACTION_FROM_SQL
 )
 # The changes only preparation moves: unsent ones, and stopped ones that would
 # otherwise be tried again. While preparation is paused, Activity's status says
@@ -1187,6 +1211,7 @@ _PLAN_REUSE = 256
 
 
 _IDENTIFIER_IMPORT_ID = re.compile(r"identifier_import_[0-9a-f]{64}")
+_GENRE_ANSWER_ID = re.compile(r"[0-9a-f]{64}")
 _FILE_LINK_IDENTITY = {
     "edition": re.compile(r"97[89][0-9]{10}"),
     "recording": re.compile(r"[0-9A-Z]{10}"),
@@ -1228,6 +1253,7 @@ _ACTIVITY_SOURCE_KINDS = frozenset(
         "policy_transition",
         "owner_link",
         "identifier_import",
+        "genre_answer_application",
     }
 )
 
@@ -1692,6 +1718,23 @@ _IMPORT_READ = (
     "json_object('kind',event.kind,'import_id',event.import_id,'rows',held.row_count,"
     "'linked',held.will_link,'affected',event.affected)"
 )
+# One genre answer application and its works' outcomes, counted (#1347): the
+# rows the press has reached so far, each outcome apart.
+_GENRE_ANSWER_COUNTS = (
+    "(SELECT json_object('listed',applied.listed,'chosen',"
+    "count(CASE WHEN work.outcome='chosen' THEN 1 END),'skipped',json_object("
+    + ",".join(
+        f"'{outcome}',count(CASE WHEN work.outcome='{outcome}' THEN 1 END)"
+        for outcome in GENRE_ANSWER_OUTCOMES
+        if outcome != "chosen"
+    )
+    + ")) FROM genre_answer_application_works work "
+    "WHERE work.application_id=applied.application_id)"
+)
+_GENRE_ANSWER_READ = (
+    "json_object('application_id',applied.application_id,'name',applied.name,"
+    "'genres',json(applied.genres),'counts',json(" + _GENRE_ANSWER_COUNTS + "))"
+)
 _DESCRIPTION_READ = (
     _REPORT_READ + "+(json_extract(decision.document,'$.origin') IS NULL)"
 )
@@ -1783,6 +1826,14 @@ _ACTIVITY_SINGLE_KEYS = (
                    event.event_id, {_read_with(_IMPORT_READ, "'review'")}
               FROM identifier_import_events event
               JOIN identifier_imports held ON held.import_id=event.import_id""",
+    ),
+    (
+        "genre_answer_application",
+        f"""
+            SELECT applied.application_id,
+                   {_read_with(_GENRE_ANSWER_READ, "applied.created_at")},
+                   applied.application_id, {_read_with(_GENRE_ANSWER_READ, "'review'")}
+              FROM genre_answer_applications applied""",
     ),
 )
 # Kinds whose partition can hold more than one row stay ranked, by the
@@ -2285,6 +2336,21 @@ def _identifier_import_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> 
               JOIN identifier_imports held ON held.import_id=event.import_id{scope("identifier_import", "event.event_id", "WHERE")}"""
 
 
+def _genre_answer_application_arm(
+    scope: _ActivityArmScope, scalar: dict[str, str]
+) -> str:
+    """Every press that applied a genre name's answer, one row each (#1347).
+
+    It counts the works the press listed, chose and skipped; each work's
+    decision and write keep their own rows.
+    """
+    return f"""
+            SELECT applied.application_id, NULL, 'genres', applied.library_name, applied.created_at, 'human', NULL,
+                   'owner_entered', 'Genre list', {_GENRE_ANSWER_READ},
+                   'review', 'Genre list', NULL, 'genre_answer_application', NULL, NULL, NULL, applied.application_id, NULL, NULL, 1, NULL, 0, 0
+              FROM genre_answer_applications applied{scope("genre_answer_application", "applied.application_id", "WHERE")}"""
+
+
 def _isbn_refusal_arm(scoped: bool, title: str) -> str:
     """Every ISBN the policy refused, one row per outcome set."""
     # Concatenation reads a BLOB identifier as text, so a BLOB row stays
@@ -2324,6 +2390,7 @@ _ACTIVITY_ARMS: tuple[Callable[[_ActivityArmScope, dict[str, str]], str], ...] =
     _policy_transition_arm,
     _owner_link_arm,
     _identifier_import_arm,
+    _genre_answer_application_arm,
 )
 
 
@@ -2414,6 +2481,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         binding: _LinuxDatabaseBinding | None = None,
         *,
         review_case_accepts_authority: Callable[[str], bool],
+        review_case_genre_list_current: Callable[[str], bool],
         get_review_case: Callable[[str], str],
         checked_review_case: Callable[[str], tuple[ReviewCase, bool]],
         validate_shadow_outcome_row: Callable[[tuple[object, ...]], tuple[str, int]],
@@ -2437,6 +2505,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         super().__init__(connection, binding)
         self._consent_library_ids = consent_library_ids
         self._review_case_accepts_authority = review_case_accepts_authority
+        self._review_case_genre_list_current = review_case_genre_list_current
         self.get_review_case = get_review_case
         self._checked_review_case = checked_review_case
         self._validate_shadow_outcome_row = validate_shadow_outcome_row
@@ -2493,6 +2562,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         # have finished; until then requests serve the canonical path and run
         # none of that work, which the projector does (ADR-0117).
         self._activity_fact_ready = False
+        # Whether a projector is running to take the slices of the rolling
+        # sweep that reads owe; without one, each read takes its own (#3069).
+        self._activity_projecting = False
         self._activity_fact_stamp: (
             tuple[tuple[int, int], _ActivityDatabaseIdentity, Version] | None
         ) = None
@@ -2573,6 +2645,31 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # because nothing but `sqlite3.Error` is caught here.
             raise FieldEffectError("persistence") from error
 
+    def _automatic_genres_stale(self, decision_id: str, review_case_id: str) -> bool:
+        """Whether an Automatic genres decision stands on a set the library's
+        current genre list reads differently: a list change makes it stale
+        until the work is prepared again (ADR-0118 decision 11). Where
+        Automatic decides genres from the names a work holds, the set's
+        reading covers those names too (#1347 S8). An owner's choice names
+        the values picked, so it stands.
+
+        A case whose set, report or list cannot be read back is stale, the way
+        an unreadable decision document is: it fails closed, and only a
+        storage fault (``sqlite3.Error``) passes through as an outage."""
+        if (
+            self._connection.execute(
+                "SELECT 1 FROM automatic_decisions WHERE decision_id=? "
+                "AND destination='genres'",
+                (decision_id,),
+            ).fetchone()
+            is None
+        ):
+            return False
+        try:
+            return not self._review_case_genre_list_current(review_case_id)
+        except (MetadataReportError, ValueError):
+            return True
+
     def keep_authority_source(
         self,
         decision: AutomaticDecision | AuthoredDescriptionDecision,
@@ -2599,6 +2696,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         paired_bundle_id = None
         paired_decision_id = None
         if not self._review_case_accepts_authority(decision.review_case_id):
+            raise FieldEffectError("authority_binding")
+        if self._automatic_genres_stale(decision.decision_id, decision.review_case_id):
             raise FieldEffectError("authority_binding")
         if type(decision) is AuthoredDescriptionDecision:
             row = self._connection.execute(
@@ -3033,12 +3132,19 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 report = self._parsed_report(report_row[0])
                 proposal = self._parsed_proposal(proposal_row[0])
                 outcome_set = self._parsed_outcome(outcome_row[0])
+                _, genre_list = proposal_genre_list(
+                    self._connection,
+                    proposal.proposal_set_id,
+                    report.target.library,
+                    self._documents,
+                )
                 value = _automatic_decision_value(
                     cast(AutomaticDecision, automatic),
                     case,
                     report,
                     proposal,
                     outcome_set,
+                    genre_list,
                 )
                 from mechanical_librarian.domain.automatic_decision import (
                     audiobook_title_subtitle_bundle,
@@ -3083,6 +3189,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                         report,
                         proposal,
                         outcome_set,
+                        genre_list,
                     )
                     paired_decision_id = sibling.decision_id
         except (
@@ -3776,6 +3883,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             ).fetchone()
             == (1,)
             and self._review_case_accepts_authority(authority.review_case_id)
+            and not self._automatic_genres_stale(
+                authority.decision_id, authority.review_case_id
+            )
             # An owner decision from before its case was admitted again
             # authorizes nothing in the new episode (#1358).
             and self._connection.execute(
@@ -4710,7 +4820,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     timeout=_ACTIVITY_PAGE_BUSY_TIMEOUT_MILLISECONDS / 1_000,
                 )
             ) as verifier:
-                row = verifier.execute("PRAGMA quick_check").fetchone()
+                row = cast(
+                    "tuple[object, ...] | None",
+                    verifier.execute("PRAGMA quick_check").fetchone(),
+                )
         finally:
             if binding is not None:
                 binding.finish_full_check(started, passed=row == ("ok",))
@@ -4904,7 +5017,13 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     ):
                         raise FieldEffectError("persistence")
                     current_resolved_id = resolved.resolved_id
-                elif generation == 1:
+                elif generation == 1 or (
+                    consent.connection,
+                    consent.library,
+                ) in (self._consent_library_ids() or {}):
+                    # A library added since the policy was saved resolves from
+                    # it, as a write to it does (#2941); a removed one is
+                    # covered by no later policy.
                     if profile is None:
                         profile = MetadataPolicyProfile.from_data(
                             json.loads(draft_document)
@@ -5155,6 +5274,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             "policy_transition": self._project_policy_transition,
             "owner_link": self._project_owner_link,
             "identifier_import": self._project_identifier_import,
+            "genre_answer_application": self._project_genre_answer_application,
         }
         projected_events: list[dict[str, object]] = []
         for values in rows:
@@ -5648,6 +5768,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     "unavailable",
                     "invalid_output",
                     "daily_limit",
+                    "spending_limit",
+                    "spending_held",
+                    "unconfirmed_charges",
                     "interrupted",
                 }
                 or row.destination != "description"
@@ -5888,6 +6011,12 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                         report,
                         proposal,
                         outcome,
+                        proposal_genre_list(
+                            self._connection,
+                            proposal.proposal_set_id,
+                            report.target.library,
+                            self._documents,
+                        )[1],
                     )
                     if (
                         projected_automatic.destination == "description"
@@ -6173,6 +6302,64 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         )
         return _finished_activity_event(row, durable)
 
+    def _project_genre_answer_application(
+        self, row: _ActivityRow, dependencies: _ActivityDependencies
+    ) -> dict[str, object]:
+        """One press that applied a genre answer: its counts, no work's value.
+
+        The name and the genres are the answer's own, as the press recorded
+        them; the counts are those of the works it has reached so far.
+        """
+        raw = row.raw
+        counts = raw.get("counts")
+        genres = raw.get("genres")
+        skipped = counts.get("skipped") if type(counts) is dict else None
+        skips = tuple(name for name in GENRE_ANSWER_OUTCOMES if name != "chosen")
+        if (
+            set(raw) != {"application_id", "name", "genres", "counts"}
+            or row.state != "owner_entered"
+            or row.destination != "genres"
+            or row.source_document is not None
+            or row.event_id != row.source_identity
+            or row.event_id != raw.get("application_id")
+            or row.connection is not None
+            or row.report_id is not None
+            or _GENRE_ANSWER_ID.fullmatch(row.event_id) is None
+            or type(raw.get("name")) is not str
+            or not 1 <= len(raw["name"]) <= 512
+            or not (
+                genres is None
+                or (
+                    type(genres) is list
+                    and 1 <= len(genres) <= 2
+                    and all(
+                        type(genre) is str and 1 <= len(genre) <= 512
+                        for genre in genres
+                    )
+                )
+            )
+            or type(counts) is not dict
+            or set(counts) != {"listed", "chosen", "skipped"}
+            or type(skipped) is not dict
+            or tuple(sorted(skipped)) != tuple(sorted(skips))
+            or any(
+                type(count) is not int or not 0 <= count <= MOST_APPLIED_WORKS
+                for count in (counts["listed"], counts["chosen"], *skipped.values())
+            )
+            or not 1 <= counts["listed"] <= MOST_APPLIED_WORKS
+            or counts["chosen"] + sum(skipped.values()) > counts["listed"]
+        ):
+            raise FieldEffectError("persistence")
+        durable = _shared_activity_record(row, dependencies.authored_records)
+        durable.update(
+            name=raw["name"],
+            genres=genres,
+            listed=counts["listed"],
+            chosen=counts["chosen"],
+            skipped={name: skipped[name] for name in skips},
+        )
+        return _finished_activity_event(row, durable)
+
     @local_operation
     def _activity_projection_revision(self) -> tuple[int, int]:
         """Return the complete local and cross-connection SQLite revision."""
@@ -6284,7 +6471,12 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     def field_effect_permission_readiness_snapshot(
         self, call: Callable[[bool | None], dict[str, object]]
     ) -> dict[str, object]:
-        """Bind one fresh consistency check to the permission read's revision."""
+        """Bind one fresh consistency check to the permission read's revision.
+
+        A save that lands between the two leaves the check standing by the
+        rule a write claims by: only this process's own commits followed it
+        (ADR-0039, #2654). After any other, readiness is unknown (#2990).
+        """
         with self._readiness_window, self._activity_page_cache_lock:
             self._backup_ready_cache = None
             ready = self.field_effect_backup_ready(fresh=True)
@@ -6292,9 +6484,15 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
             def project() -> dict[str, object]:
                 current = self._activity_projection_revision()
-                return call(
-                    ready if checked is not None and checked[0] == current else None
+                stands = checked is not None and (
+                    checked[0] == current
+                    or (
+                        ready
+                        and self._binding is not None
+                        and self._binding.full_check_holds()
+                    )
                 )
+                return call(ready if stands else None)
 
             # Readiness reads no Activity facts, so no catch-up widens the
             # window between the fresh check and this snapshot (#1225), and
@@ -6431,6 +6629,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self,
         *,
         search: str | None,
+        stopped_in: tuple[tuple[str, str], ...] | None = None,
         event_type: str,
         occurred_after: int,
         page: int,
@@ -6441,6 +6640,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         def noted() -> dict[str, object]:
             projection = self._field_effect_activity_page_once(
                 search=search,
+                stopped_in=stopped_in,
                 event_type=event_type,
                 occurred_after=occurred_after,
                 page=page,
@@ -6595,8 +6795,13 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 "JOIN review_case_field_facts asked_field "
                 "ON asked_field.review_case_id=current.review_case_id "
                 "AND asked_field.destination=asked.destination "
-                "AND asked_field.has_owner_decision_actions=1 "
-                "WHERE event.event_id IN ("
+                "JOIN review_cases asked_case "
+                "ON asked_case.review_case_id=current.review_case_id "
+                "WHERE (asked_field.has_owner_decision_actions=1 OR ("
+                + lost_answer_sql("asked", "current.review_case_id")
+                + " AND NOT "
+                + result_ignored_sql("asked_case", "asked.destination")
+                + ")) AND event.event_id IN ("
                 + ",".join("?" for _ in decisions)
                 + ") AND decision.decision_id="
                 "COALESCE((SELECT asked_decision.carried_from FROM human_decisions "
@@ -6632,7 +6837,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 "SELECT candidate.event_id,CASE WHEN "
                 + _LINK_UNREAD_EFFECT_SQL
                 + " THEN 'waiting_for_link' WHEN "
-                + _UNRECONCILED_OWNER_EFFECT_SQL
+                + _UNRECONCILED_EFFECT_SQL
                 + " THEN 'waiting_for_check' WHEN "
                 + _READING_REPLACED_EFFECT_SQL
                 + " THEN 'waiting_for_preparation' END "
@@ -6764,8 +6969,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         steps and finishes any remainder itself. It also takes every step of
         a new generation's start-up check, which requests never take: until
         that check and its pending projection finish, requests serve the
-        canonical path (ADR-0117). The work is derived and idempotent, reads
-        the application database only, and writes only the facts file.
+        canonical path (ADR-0117). Once caught up, it takes the slices of
+        the rolling sweep that requests owe, which they never wait for
+        (#3069). The work is derived and idempotent, reads the application
+        database only, and writes only the facts file.
 
         Given ``admitted``, it takes no step, and holds no read, until its
         generation is admitted: a long first read would otherwise hold the
@@ -6779,12 +6986,14 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         seen: object = None
         least: int | None = None
         stalls = 0
+        self._activity_projecting = True
         try:
             with (
                 nullcontext() if admission is None else admission.classify("background")
             ):
                 while not stop.is_set():
                     pause = _ACTIVITY_PROJECTOR_POLL_SECONDS
+                    owing = False
                     if admitted is not None and not admitted.is_set():
                         stop.wait(pause)
                         continue
@@ -6810,6 +7019,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                                 if head is None:
                                     code = "released"
                                     return
+                                sweep: float | None = None
                                 step = (
                                     not self._activity_fact_ready
                                     or not head.checked
@@ -6827,6 +7037,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                                     )
                                     if stamp is not None and stamp[0] == revision:
                                         behind_since = None
+                                        if store.owed:
+                                            step = True
+                                            sweep = _ACTIVITY_PROJECTOR_SWEEP_SECONDS
                                     else:
                                         # Coalesce a run of commits into one
                                         # refresh once they pause or age.
@@ -6846,11 +7059,20 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                                     head = None
                                 elif step:
                                     try:
-                                        self._activity_fact_step()
+                                        owed = store.owed
+                                        if sweep is None:
+                                            self._activity_fact_step()
+                                        else:
+                                            self._activity_fact_step(sweep)
                                     finally:
                                         self._readiness_window.release()
                                     behind_since = None
                                     head = self._activity_fact_status(store)
+                                    # A sweep step that a held file stopped
+                                    # waits for the next look.
+                                    owing = store.owed > 0 and (
+                                        sweep is None or store.owed < owed
+                                    )
                         finally:
                             lease.release()
                             if held:
@@ -6870,6 +7092,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                                 pause = _ACTIVITY_PROJECTOR_GAP_SECONDS
                         elif head is not None:
                             least, stalls = None, 0
+                            if owing:
+                                pause = _ACTIVITY_PROJECTOR_GAP_SECONDS
                     except FieldEffectError:
                         pass
                     stop.wait(pause)
@@ -6879,6 +7103,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # Requests still catch up themselves; only the thread ends.
             code, failure = "unexpected", type(error).__name__
         finally:
+            self._activity_projecting = False
             activity_projector_event(
                 code,
                 level="info" if failure is None else "warning",
@@ -7014,16 +7239,17 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 self._readiness_window.release()
 
     @local_operation
-    def _activity_fact_step(self) -> None:
+    def _activity_fact_step(self, sweep: float | None = None) -> None:
         """Take the next bounded step in its own read: one share of the
-        start-up check, or of the pending candidates."""
+        start-up check, of the pending candidates or, given the seconds to
+        ``sweep`` for, of the rolling sweep."""
         store = self._activity_facts
         if store is None:
             return
         transaction = self._transaction("activity_fact_step", deferred=True)
         try:
             transaction.begin()
-            self._admit_activity_facts(store, step=True, scope=transaction)
+            self._admit_activity_facts(store, step=True, scope=transaction, sweep=sweep)
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
         finally:
@@ -7035,6 +7261,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         *,
         step: bool = False,
         scope: TransactionScope | None = None,
+        sweep: float | None = None,
     ) -> tuple[ActivityFactStatus, _ActivityDatabaseIdentity] | None:
         """Refresh ``store`` from this reader's open read snapshot.
 
@@ -7044,8 +7271,12 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         generation take the next step of its start-up check. Given the
         outermost ``scope`` of that read, which nothing reads after this, the
         store ends the read before it writes its file, so the file's commit
-        holds off no writer of this database (#2518).
+        holds off no writer of this database (#2518). An unchanged read owes
+        its slice of the rolling sweep to a running projector, which passes
+        the seconds to ``sweep`` for (#3069).
         """
+        if sweep is None and not self._activity_projecting:
+            sweep = math.inf
         self._connection.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
         revision = self._activity_projection_revision()
         identity = self._activity_database_identity()
@@ -7091,6 +7322,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 unchanged=head.version if current and head is not None else None,
                 step=step,
                 release=None if scope is None or scope.nested else release,
+                sweep=sweep,
             )
         except (
             FieldEffectError,
@@ -7134,12 +7366,24 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self,
         *,
         search: str | None,
+        stopped_in: tuple[tuple[str, str], ...] | None = None,
         event_type: str,
         occurred_after: int,
         page: int,
         page_size: int,
     ) -> dict[str, object]:
         """Return a bounded page, reusing only an exact-current projection."""
+        if stopped_in is not None:
+            # Being stopped for the owner depends on today's case, authority
+            # and configured libraries. History facts cannot stand in for it.
+            return self._field_effect_activity_page_uncached(
+                search=search,
+                stopped_in=stopped_in,
+                event_type=event_type,
+                occurred_after=occurred_after,
+                page=page,
+                page_size=page_size,
+            )[0]
         if self._activity_facts is not None:
             self._activity_fact_request_steps()
             result = self._activity_fact_page(
@@ -7223,6 +7467,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self,
         *,
         search: str | None,
+        stopped_in: tuple[tuple[str, str], ...] | None = None,
         event_type: str,
         occurred_after: int,
         page: int,
@@ -7237,6 +7482,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     ]:
         """Return one exact, bounded page from the durable owner activity ledgers."""
         _validate_activity_query(search, event_type, occurred_after, page, page_size)
+        stopped_libraries = _configured_libraries(stopped_in)
         document_limit = 12_582_912
         scalar_limit = 512
         # The selected page and its joined report documents are validated
@@ -7262,6 +7508,15 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         if event_type != "all":
             where.append("event_type=?")
             parameters.append(event_type)
+        if stopped_libraries is not None:
+            # Rank only the latest event of the plans the status counts,
+            # applying the same restriction before search and pagination.
+            where.append(
+                "source_kind='field_effect' AND change_id IN (SELECT effect.plan_id"
+                + _CONFIGURED_OWNER_ACTION_FROM_SQL
+                + ")"
+            )
+            parameters.extend([stopped_libraries, stopped_libraries])
         predicate = " AND ".join(where)
 
         try:
@@ -7906,15 +8161,16 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             ).fetchone()
             if row is None or row[1] != expected_state:
                 raise FieldEffectError("claim_conflict")
-            # An owner write on a case still waiting for its Book matching
-            # check waits, unclaimed, even when the check began after the
-            # pre-claim guards ran (#1355, S10). So does any write once its
+            # An owner write, or a description or genre list Automatic fills
+            # (#2899), waits unclaimed while its case waits for its Book
+            # matching check, even when the check began after the pre-claim
+            # guards ran (#1355, S10). So does any write once its
             # work's book link changed (#2246), and a change Automatic
             # decided once its work was read again (#2325).
             if self._connection.execute(
                 "SELECT 1 FROM field_effects effect WHERE plan_id=? "
                 "AND json_valid(effect.document) AND ("
-                + _UNRECONCILED_OWNER_EFFECT_SQL
+                + _UNRECONCILED_EFFECT_SQL
                 + " OR "
                 + _LINK_UNREAD_EFFECT_SQL
                 + " OR "
@@ -8198,6 +8454,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     "target_connection",
                     "connection",
                     connection=connection,
+                    category=code if code in TARGET_REFUSALS else None,
                 )
             )
         for retry in (False, True):

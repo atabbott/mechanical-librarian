@@ -36,6 +36,7 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectError,
     FieldEffectPlan,
     field_value_version,
+    series_landed,
 )
 
 # Every form Audiobookshelf leaves an empty field in reads as no value: `null`,
@@ -176,6 +177,10 @@ class AudiobookshelfFieldEffectTarget:
         # with no markup or character reference left, so already-visible text
         # never matches by being decoded a second time, and markup the renderer
         # refuses, such as a script the service drops, never reads as landed.
+        # A series list lands in Audiobookshelf's own order and capitals. It
+        # ignores a write that changes only those, so there the old value
+        # reading as the new one is no proof that anything was written (#3074).
+        # The next write finds the list it replaces in that form too.
         shown = (
             visible_stored_description(plan.desired_value)
             if plan.destination == "description" and type(plan.desired_value) is str
@@ -187,7 +192,15 @@ class AudiobookshelfFieldEffectTarget:
             and not carries_markup(shown)
             and decoded_description(shown) == shown
         )
-        return TargetObservation(value, _observed_version(plan.destination, value), subtitle, landed)
+        kept = False
+        if plan.destination == "series" and not series_landed(
+            plan.desired_value, plan.pre_value
+        ):
+            landed = series_landed(plan.desired_value, value)
+            kept = series_landed(plan.pre_value, value)
+        return TargetObservation(
+            value, _observed_version(plan.destination, value), subtitle, landed, kept
+        )
 
     def read_cover_bytes(self, plan: FieldEffectPlan) -> bytes | None:
         """Read the exact pre-write cover for private recovery composition."""

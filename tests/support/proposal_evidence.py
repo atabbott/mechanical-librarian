@@ -417,13 +417,14 @@ def _target_work_candidate(
     )
 
 
-def _local_isbn(value, checksum):
+def _local_isbn(value, checksum, basis="opening_matter"):
     return LocalClaim.create(
         kind=ClaimKind.ISBN,
         observed=value,
         canonical=value,
         excerpt=value,
         applicability="ebook",
+        basis=basis,
         checksum=checksum,
         applicability_basis="ebook",
         scope=ClaimScope.EDITION,
@@ -806,8 +807,10 @@ def retained_decoration_report(
     supported: bool = True,
     state: TargetFieldState = TargetFieldState.MISSING,
     component_text: str | None = None,
+    author: str = "Ada Example",
 ) -> MetadataReport:
-    """One plain authority and one decorated representation with its component."""
+    """One plain authority and one decorated representation with its component,
+    which names `author`."""
     plain = "Plain Work"
     value = "A Second Look" if component == "subtitle" else "The Sequence"
     if component_text is not None:
@@ -866,7 +869,7 @@ def retained_decoration_report(
                 provider,
                 candidate,
                 ClaimKind.CREATOR,
-                "Ada Example",
+                author,
                 scope=ClaimScope.WORK,
                 role="author",
             ),
@@ -1233,11 +1236,15 @@ def file_stated_isbn_report(
 
 
 def _recording_with_series(
-    title: str, current: tuple[str, str] = ("Reading Order", "2")
+    title: str,
+    current: tuple[str, str] = ("Reading Order", "2"),
+    second_language: str = "fr",
 ) -> MetadataReport:
     """Two audiobook authorities giving a series, with title.
 
-    The series is the recording's own unless `current` names another.
+    The series is the recording's own unless `current` names another. Unless
+    `second_language` is "en" the two disagree on the language, so a title that
+    adds text still asks (#3076).
     """
     claims = audio_local_claims()
     series = ("Reading Order", "2")
@@ -1267,13 +1274,17 @@ def _recording_with_series(
                 provider=provider,
                 candidates=(
                     audiobook_candidate(
-                        claims, provider=provider, series=series, title=title
+                        claims,
+                        provider=provider,
+                        series=series,
+                        title=title,
+                        language=language,
                     ),
                 ),
             )
-            for provider, authority in (
-                ("catalogue", "audible_catalog"),
-                ("registry", "audnexus"),
+            for provider, authority, language in (
+                ("catalogue", "audible_catalog", "en"),
+                ("registry", "audnexus", second_language),
             )
         ),
         audio=single_track_audio_facts("b" * 64),
@@ -1288,4 +1299,33 @@ def _narrator(provider: str, candidate: str) -> ProviderClaim:
         "Nia Narrator",
         scope=ClaimScope.WORK,
         role="narrator",
+    )
+
+
+def isbn10_report(
+    provider_values: tuple[str, ...] = ("9780306406157",),
+    local: tuple[str, str] | None = ("0306406152", "valid_isbn_10"),
+) -> MetadataReport:
+    """An ebook whose current ISBN is an ISBN-10, beside one source's ISBNs."""
+    claims = tuple(
+        _claim(
+            "catalogue",
+            "edition-1",
+            ClaimKind.ISBN,
+            value,
+            scope=ClaimScope.EDITION,
+            applicability="ebook",
+            order=index,
+        )
+        for index, value in enumerate(provider_values)
+    )
+    return _report(
+        fields=_fields(
+            isbn=TargetField(
+                TargetDestination.ISBN, TargetFieldState.VALUE, "0306406152"
+            )
+        ),
+        local_claims=() if local is None else (_local_isbn(*local),),
+        providers=(_provider("catalogue", "edition-1", claims),),
+        covers=(_exact_edition_cover(),),
     )

@@ -85,6 +85,11 @@ TASTE_JUDGE_OUTPUT_SCHEMA: Final = canonical_json(_JUDGE_SCHEMA)
 TASTE_JUDGE_SCHEMA_SHA256: Final = hashlib.sha256(
     TASTE_JUDGE_OUTPUT_SCHEMA.encode("utf-8")
 ).hexdigest()
+# The schemas earlier releases asked the same question with, newest first,
+# whose kept answers still stand (ADR-0112, #2973): #2861 bounded confidence.
+_EARLIER_SCHEMAS: Final = (
+    "66fcccf27fae8bb7ef5c7eb93767ee1568c5fe5737a37677d7bd202d0b428189",
+)
 TASTE_JUDGE_REFERENCE: Final = re.compile(r"^taste_choice_[0-9a-f]{64}$")
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 # The original's decoded size, bounded as the cover observer's packet is.
@@ -419,12 +424,13 @@ def taste_verdict_document(
     )
 
 
-def taste_judge_answer_key(
+def taste_judge_answer_keys(
     request: AdmittedTasteJudgeRequest, engine: str, model: str, profile: bytes
-) -> str:
-    """The kept-answer key of one judgement (ADR-0112): the profile's rules,
-    the medium, each picture by transport digest with its current marker and
-    size, the instruction and schemas, and the reviewer.
+) -> tuple[str, ...]:
+    """The kept-answer key of one judgement (ADR-0112), then its key under
+    each earlier release's schema: the profile's rules, the medium, each
+    picture by transport digest with its current marker and size, the
+    instruction and schemas, and the reviewer.
 
     The version number, the nonce and the references are not in it: the
     rules digest is the question, and the rest changes with every request.
@@ -433,27 +439,30 @@ def taste_judge_answer_key(
     digests = {
         reference: hashlib.sha256(png).hexdigest() for reference, png in request.images
     }
-    return reviewer_answer_key(
-        "cover_taste_judge",
-        {
-            "instruction_sha256": TASTE_JUDGE_INSTRUCTION_SHA256,
-            "medium": packet["medium"],
-            "packet_schema": COVER_TASTE_JUDGE_PACKET_SCHEMA,
-            "pictures": sorted(
-                [
-                    digests[candidate["reference"]],
-                    candidate["current"],
-                    candidate["width"],
-                    candidate["height"],
-                ]
-                for candidate in packet["candidates"]
-            ),
-            "profile_digest": request.profile_digest,
-            "schema_sha256": TASTE_JUDGE_SCHEMA_SHA256,
-        },
-        engine,
-        model,
-        profile,
+    question = {
+        "instruction_sha256": TASTE_JUDGE_INSTRUCTION_SHA256,
+        "medium": packet["medium"],
+        "packet_schema": COVER_TASTE_JUDGE_PACKET_SCHEMA,
+        "pictures": sorted(
+            [
+                digests[candidate["reference"]],
+                candidate["current"],
+                candidate["width"],
+                candidate["height"],
+            ]
+            for candidate in packet["candidates"]
+        ),
+        "profile_digest": request.profile_digest,
+    }
+    return tuple(
+        reviewer_answer_key(
+            "cover_taste_judge",
+            {**question, "schema_sha256": schema},
+            engine,
+            model,
+            profile,
+        )
+        for schema in (TASTE_JUDGE_SCHEMA_SHA256, *_EARLIER_SCHEMAS)
     )
 
 
@@ -525,7 +534,7 @@ __all__ = [
     "admit_taste_judge_request",
     "admit_taste_verdict",
     "kept_taste_reply",
-    "taste_judge_answer_key",
+    "taste_judge_answer_keys",
     "taste_reply_from_kept",
     "taste_verdict_document",
 ]

@@ -48,6 +48,7 @@ from mechanical_librarian.domain.metadata_report import creator_comparison_key
 from mechanical_librarian.domain.validation import boolean, exact_type, text
 from mechanical_librarian.domain.work_identity import (
     MARKED_SERIES_PARENTHETICAL,
+    WorkTitleElectionMatch,
     direct_work_title_election_matches,
     initials_folded_name,
     work_title_has_variant_marker,
@@ -141,17 +142,42 @@ def _titles_closed_equal(left: str, right: str) -> bool:
 
 
 def _titles_decoration_equal(left: str, right: str) -> bool:
-    if _titles_closed_equal(left, right):
-        return True
-    if work_title_has_variant_marker(left) or work_title_has_variant_marker(right):
-        return False
-    for decorated, plain in ((left, right), (right, left)):
-        matches = direct_work_title_election_matches(decorated, ())
-        # One closed step only, as ADR-0067's equivalence class: a title the
-        # grammar reads more than one way is stacked and never collapses.
-        if len(matches) == 1 and _closed_title_equal(matches[0].clean_title, plain):
-            return True
-    return False
+    return _titles_closed_equal(left, right) or any(
+        one_step_decoration(decorated, plain) is not None
+        for decorated, plain in ((left, right), (right, left))
+    )
+
+
+def one_step_decoration(decorated: str, plain: str) -> WorkTitleElectionMatch | None:
+    """The one ADR-0067 decoration whose removal leaves `plain`, or None.
+
+    One closed step only, as ADR-0067's equivalence class: a title the
+    grammar reads more than one way is stacked and never collapses, and a
+    variant, translation, adaptation or abridgement marker on either side
+    gains no non-exact agreement (ADR-0018).
+    """
+    if not text(decorated) or not text(plain):
+        raise ValueError("decoration comparison input is invalid")
+    if work_title_has_variant_marker(decorated) or work_title_has_variant_marker(plain):
+        return None
+    matches = direct_work_title_election_matches(decorated, ())
+    if len(matches) == 1 and _closed_title_equal(matches[0].clean_title, plain):
+        return matches[0]
+    return None
+
+
+def creators_agree(
+    target: tuple[str, ...], record: tuple[str, ...], *, fold_initials: bool = True
+) -> bool:
+    """Equal creator sets, as `title_and_creator_exact` compares them."""
+    return any(
+        bool(target_keys) and target_keys == record_keys
+        for target_keys, record_keys in _creator_key_sets(
+            IdentityReference(None, target),
+            IdentityReference(None, record),
+            fold_initials,
+        )
+    )
 
 
 def title_and_creator_exact(
@@ -357,6 +383,7 @@ __all__ = [
     "WorkIdentityLevel",
     "admitting_level",
     "collection_of_volumes",
+    "creators_agree",
     "level_admission",
     "omnibus_against_volume",
     "title_and_creator",

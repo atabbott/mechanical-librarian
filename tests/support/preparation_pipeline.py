@@ -15,6 +15,7 @@ from mechanical_librarian.domain.owner_settings import (
     OWNER_SETTINGS_SCHEMA,
     OwnerSettingsDocument,
 )
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 PRODUCER = "f" * 64
 
@@ -90,5 +91,7 @@ def _pipeline_configuration() -> ApplicationConfiguration:
             "/run/owner-password",
             tls_certificate_file="/synthetic/review.crt",
             tls_private_key_file="/synthetic/review.key",
+            # The rigs store proposal sets holding no level's fields.
+            work_identity=WorkIdentityLevel.IDENTIFIER,
         ),
     )

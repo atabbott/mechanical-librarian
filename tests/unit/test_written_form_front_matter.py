@@ -44,9 +44,9 @@ def test_other_headings_are_not_front_matter(heading: str) -> None:
     assert not front_matter_heading(heading)
 
 
-def test_before_rule_1_a_copyright_title_claim_asked() -> None:
-    # The same report with the heading read as a title, as the projection did
-    # before rule 1: the claim alone made the title ask.
+def test_a_copyright_title_claim_read_before_rule_1_no_longer_asks() -> None:
+    # A report stored before rule 1 still holds the heading as a title. It
+    # alone made the title ask until #3076 set it aside.
     proposal = evaluate_report(
         isbn_title_report(
             current="Example Title",
@@ -56,4 +56,4 @@ def test_before_rule_1_a_copyright_title_claim_asked() -> None:
     )
     result = next(r for r in proposal.results if r.destination.value == "title")
 
-    assert result.reasons == ("isbn_title_material_conflict",)
+    assert result.reasons == ("current_title_most_stated",)

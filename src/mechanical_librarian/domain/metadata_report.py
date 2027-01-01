@@ -157,7 +157,9 @@ if TYPE_CHECKING:
 # by ISBN to one that is not reads `not_an_isbn` (#2452).
 # v95: each manifest track states its declared disc, and sequence is the
 # declared track number, not the play position (#1343).
-REPORT_SCHEMA = "metadata-report-v95"
+# v96: a Hardcover genre is read from its readers' votes and states how many it
+# has (`votes`), where v95 read a book's first 32 taggings (#1347).
+REPORT_SCHEMA = "metadata-report-v96"
 COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v8"
 # The physical SQLite schema separately fingerprints this exact report shape,
 # so any earlier development database fails closed under the clean-schema rule.
@@ -249,6 +251,8 @@ COVER_ONLY_AUDIOBOOK_AUTHORITIES = frozenset({"itunes_search"})
 MAX_CONTRIBUTIONS = 16
 MAX_SERIES = 16
 MAX_TAGS = 32
+# The most votes a genre claim states; a source's count above it is not one.
+MAX_GENRE_VOTES = 2_147_483_647
 MAX_SCALAR_CHARACTERS = 512
 MAX_DESCRIPTION_CHARACTERS = 16_384
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
@@ -1320,6 +1324,23 @@ def title_key(value: str) -> str:
     return " ".join(without_spelling_marks(normalize_title(value)).split()).casefold()
 
 
+def names_no_value(name: str | None) -> bool:
+    """Whether a source's name holds text no value of a field can (#2948).
+
+    A source may send a character that a title or a name refuses, such as a
+    zero-width space. A tag of that kind is left out of its source's list. A
+    person or a series is not: the rest of that list would misstate the book,
+    so its source gives none.
+    """
+    if name is None:
+        return False
+    try:
+        normalize_title(name)
+    except ReportValueError:
+        return True
+    return False
+
+
 SOFT_HYPHEN = "\u00ad"
 
 
@@ -2165,6 +2186,9 @@ class ProviderClaim:
     # it: "Name - translator" (#1878). The claim's value is the name before
     # the suffix; like `formatted`, the claim's identity never reads it.
     listed_credit: str | None = None
+    # How many readers gave a genre its name, where the source counts them
+    # (#1347). Like `formatted`, the claim's identity never reads it.
+    votes: int | None = None
 
     def __post_init__(self) -> None:
         if _REFERENCE.fullmatch(
@@ -2180,6 +2204,13 @@ class ProviderClaim:
             or listed_translator_name(self.listed_credit) != self.value
         ):
             raise ReportValueError("provider claim listed credit is invalid")
+        if self.votes is not None and (
+            self.kind is not ClaimKind.GENRE
+            or self.state is not FieldState.VALID
+            or type(self.votes) is not int
+            or not 1 <= self.votes <= MAX_GENRE_VOTES
+        ):
+            raise ReportValueError("provider claim votes are invalid")
         if self.formatted is not None:
             if (
                 self.kind is not ClaimKind.DESCRIPTION
@@ -2390,6 +2421,7 @@ class ProviderClaim:
                 if self.listed_credit is not None
                 else {}
             ),
+            **({"votes": self.votes} if self.votes is not None else {}),
         }
 
 
@@ -5368,6 +5400,15 @@ def provider_candidate_work_identity_contradiction(
     """
     if type(fold_initials) is not bool or type(partial_authors) is not bool:
         raise ReportValueError("work identity contradiction input is invalid")
+    # A name that cannot be read cannot be compared, and must not stop a
+    # record of another book from counting as one (#2948).
+    if any(
+        claim.scope is ClaimScope.WORK
+        and claim.kind is ClaimKind.CREATOR
+        and names_no_value(claim.value)
+        for claim in candidate.claims
+    ):
+        return WorkIdentityContradiction.EXPLICIT
     claims = _provider_candidate_work_identity_claims(
         candidate, lifted=lifted, as_listed=as_listed
     )
@@ -5704,7 +5745,7 @@ def _provider_candidate_work_identity_claims(
             claim for claim in typed if claim.state is not FieldState.ABSENT
         )
         lifted = True
-    variant_excluded = _provider_candidate_has_work_identity_veto(
+    variant_excluded = provider_candidate_has_work_identity_veto(
         candidate, lifted=lifted
     )
     if (
@@ -5714,7 +5755,9 @@ def _provider_candidate_work_identity_claims(
         or bool(typed)
         and bool(neutral)
         or any(
-            claim.state is not FieldState.VALID or claim.value is None
+            claim.state is not FieldState.VALID
+            or claim.value is None
+            or names_no_value(claim.value)
             for claim in creators
         )
         or neutral
@@ -5823,7 +5866,7 @@ def listed_translation_local_authors(
     )
 
 
-def _provider_candidate_has_work_identity_veto(
+def provider_candidate_has_work_identity_veto(
     candidate: ProviderCandidate, *, lifted: bool = False
 ) -> bool:
     """Whether a product names an abridged, adapted or translated work.
@@ -5840,7 +5883,9 @@ def _provider_candidate_has_work_identity_veto(
         and not (lifted and claim.listed_credit is not None)
         for claim in candidate.claims
     ) or any(
-        work_title_has_variant_marker(claim.value)
+        work_title_has_variant_marker(
+            claim.value, subtitle=claim.kind is ClaimKind.SUBTITLE
+        )
         for claim in candidate.claims
         if claim.kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}
         and claim.state is FieldState.VALID
@@ -6117,7 +6162,7 @@ def _corroborated_set_admission(
     eligible = tuple(
         candidate
         for candidate in candidates
-        if not _provider_candidate_has_work_identity_veto(candidate, lifted=True)
+        if not provider_candidate_has_work_identity_veto(candidate, lifted=True)
     )
 
     def admitted_by(
@@ -6126,7 +6171,7 @@ def _corroborated_set_admission(
         return tuple(
             candidate
             for candidate in candidates
-            if not _provider_candidate_has_work_identity_veto(
+            if not provider_candidate_has_work_identity_veto(
                 candidate, lifted=as_listed(candidate) or lifted(candidate)
             )
             and (
@@ -6364,7 +6409,7 @@ def _provider_candidate_set_work_identity_admission(
             if candidate.work_identity == "unresolved"
             else candidate.work_identity
         )
-        if _provider_candidate_has_work_identity_veto(
+        if provider_candidate_has_work_identity_veto(
             candidate, lifted=audiobook and lifted(candidate)
         ):
             blocked_work_identities.add(work_identity)
@@ -6816,72 +6861,6 @@ def owner_link_lanes(
         if lane.kind is ProviderQueryKind.LINK
         or (reference is not None and reference in lane.input_references)
     )
-
-
-def owner_link_admission(
-    report: MetadataReport, provider: str, candidate: str
-) -> str | None:
-    """How a report kept one record through the owner link's lanes, if it did.
-
-    `owner_link` for a record a link lane admitted, `owner_link_anchor` for
-    one only lanes the anchor reached admitted: the anchored WORK lane, and an
-    ASIN lane every input of which is that lane's (an ASIN it promoted or
-    returned, or a Hardcover audio-edition lead, #1477). `None` for any record
-    another lane also kept. Derived and never stored, like
-    `candidate_admission_basis`. `proposal_set.owner_link_reached` adds the
-    records whose own lane admission or work representation holds only
-    against the anchor.
-    """
-    facts = report.owner_link
-    if facts is None or not facts.stands:
-        return None
-    observation = next(
-        (value for value in report.providers if value.provider == provider), None
-    )
-    if observation is None:
-        return None
-    link_lanes = {
-        lane.identity
-        for value, lane in owner_link_lanes(report)
-        if value is observation
-    }
-    anchored_payloads = (
-        work_discovery_lane_payloads(
-            report.target.fields,
-            report.local_claims,
-            anchored=True,
-            anchor=facts.anchor,
-        )
-        if facts.anchor is not None
-        else ()
-    )
-    anchored = {payload.identity for payload in anchored_payloads}
-    anchor_inputs = {
-        reference
-        for payload in anchored_payloads
-        for reference in payload.input_references
-    }
-    holders = [
-        lane
-        for lane in observation.lanes
-        if any(member.edition_identity == candidate for member in lane.candidates)
-    ]
-    if not holders:
-        return None
-    if all(lane.identity in link_lanes for lane in holders):
-        return "owner_link"
-    if all(
-        lane.identity in link_lanes
-        or lane.identity in anchored
-        or (
-            lane.kind is ProviderQueryKind.ASIN
-            and bool(lane.input_references)
-            and set(lane.input_references) <= anchor_inputs
-        )
-        for lane in holders
-    ):
-        return "owner_link_anchor"
-    return None
 
 
 def report_work_identity_context(
@@ -8587,7 +8566,7 @@ def recording_association_references(
     # recording its own embedded ASIN names: that route compares no authors,
     # so a recording matched before the translator became one stays matched
     # (#1878, accepted 2026-12-24).
-    if item and not _provider_candidate_has_work_identity_veto(candidate, lifted=True):
+    if item and not provider_candidate_has_work_identity_veto(candidate, lifted=True):
         return tuple(sorted((*item, asins[0].reference)))
     context = target_work_identity_context(target)
     if context is None:
@@ -8595,7 +8574,7 @@ def recording_association_references(
     # A product read as its source listed it compares its listed translator
     # as one more author, as before (#1878).
     as_listed = listed_exact_reading_admission(candidate, *context).admitted
-    if _provider_candidate_has_work_identity_veto(candidate, lifted=as_listed):
+    if provider_candidate_has_work_identity_veto(candidate, lifted=as_listed):
         return ()
     admission = provider_candidate_set_exact_work_identity_admission(
         provider.candidates, *context, audiobook=audio is not None
@@ -9772,11 +9751,12 @@ def _comparison_method(
             == _comparison_value(kind, local_value)
             else ComparisonMethod.NONE
         )
+    subtitle = kind is ClaimKind.SUBTITLE
     provider_typographic = _typographic_text(provider_value)
     local_typographic = _typographic_text(local_value)
     if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE} and (
-        work_title_has_variant_marker(provider_value)
-        or work_title_has_variant_marker(local_value)
+        work_title_has_variant_marker(provider_value, subtitle=subtitle)
+        or work_title_has_variant_marker(local_value, subtitle=subtitle)
     ):
         return ComparisonMethod.NONE
     provider_normalized = _comparison_text(provider_value)
@@ -10821,6 +10801,8 @@ def _provider_claim_from_data(value: object) -> ProviderClaim:
     described = type(value) is dict and value.get("kind") == ClaimKind.DESCRIPTION.value
     # Present only on a listed translator (#1878); an explicit null is refused.
     listed = type(value) is dict and "listed_credit" in value
+    # Present only on a genre whose source counts its votes (#1347).
+    voted = type(value) is dict and "votes" in value
     item = _object(
         value,
         {
@@ -10839,7 +10821,8 @@ def _provider_claim_from_data(value: object) -> ProviderClaim:
             "value",
         }
         | ({"formatted"} if described else set())
-        | ({"listed_credit"} if listed else set()),
+        | ({"listed_credit"} if listed else set())
+        | ({"votes"} if voted else set()),
     )
     formatted = item.get("formatted")
     if formatted is not None and type(formatted) is not str:
@@ -10847,6 +10830,9 @@ def _provider_claim_from_data(value: object) -> ProviderClaim:
     listed_credit = item.get("listed_credit")
     if listed and type(listed_credit) is not str:
         raise ReportValueError("provider claim listed credit is invalid")
+    votes = item.get("votes")
+    if voted and type(votes) is not int:
+        raise ReportValueError("provider claim votes are invalid")
     links = tuple(_comparison_link_from_data(link) for link in _list(item["links"]))
     return ProviderClaim(
         item["reference"],
@@ -10870,6 +10856,7 @@ def _provider_claim_from_data(value: object) -> ProviderClaim:
         ),
         formatted,
         listed_credit,
+        votes,
     )
 
 
@@ -11208,6 +11195,7 @@ __all__ = [
     "TargetField",
     "TargetFieldState",
     "TargetSeries",
+    "provider_candidate_has_work_identity_veto",
     "provider_candidate_work_identity_contradiction",
     "target_work_identity_context",
     "canonical_json",

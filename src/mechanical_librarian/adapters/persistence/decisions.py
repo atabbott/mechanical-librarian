@@ -35,13 +35,17 @@ from mechanical_librarian.adapters.persistence.description_advice import (
     _advised_reading,
 )
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
+from mechanical_librarian.adapters.persistence.genre_answers import genre_hold
+from mechanical_librarian.adapters.persistence.genre_lists import genre_list_revision
+from mechanical_librarian.adapters.persistence.level_live_set import (
+    target_level,
+)
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     HUMAN_DECISION_INSERT_SQL,
     case_level_unreconciled,
     current_level_offer,
     decision_copies,
     stored_level_offer_documents,
-    target_level,
 )
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     case_episode,
@@ -72,6 +76,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _pin_record_sql,
     _record_holds_sql,
     carry_asked_again_sql,
+    cover_read_again_sql,
     library_edit_hold_sql,
 )
 from mechanical_librarian.adapters.persistence.schema import (
@@ -111,6 +116,7 @@ from mechanical_librarian.domain.field_effect import (
     field_value_version,
     project_decision_value,
 )
+from mechanical_librarian.domain.genre_list import AppliedGenreAnswer, GenreAnswer
 from mechanical_librarian.domain.human_decision import (
     CARRIED_OUTCOMES,
     HUMAN_DECISION_EVENT_SCHEMA,
@@ -121,8 +127,8 @@ from mechanical_librarian.domain.human_decision import (
     case_target_part,
     chosen_value_fingerprint,
     description_unrestorable,
+    offers_choice,
     pinned_field_fingerprint,
-    policy_ignored_proposal,
     target_value,
 )
 from mechanical_librarian.domain.owner_link import OwnerLinkAction, OwnerLinkScope
@@ -156,9 +162,8 @@ def _question_halves(
     )
 
 
-_REPLACEMENT_BLOCKING_EFFECT_SQL = (
-    "(state IN ('claimed','applying','reconciling') OR (state='verified' AND ?))"
-)
+# A write still out with the service refuses an owner's answer.
+_REPLACEMENT_BLOCKING_EFFECT_SQL = "state IN ('claimed','applying','reconciling')"
 # What the owner did that keeps Automatic from deciding a field on a case in
 # a generation: an owner decision of any episode, a withdrawal or an unpin
 # included, or a pin on the record, in force or changed (ADR-0085, Amendment
@@ -477,6 +482,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
         get_review_case: Callable[[str], str],
         requeue_title_projections: Callable[[int], None],
         review_case_accepts_authority: Callable[[str], bool],
+        review_case_genre_list_current: Callable[[str], bool],
         record_cover_decision_outcome: Callable[..., None],
         revoke_field_effect_authority_in_transaction: Callable[..., int],
         validate_shadow_outcome_row: Callable[
@@ -495,6 +501,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
         self._requeue_title_projections = requeue_title_projections
         self.get_review_case = get_review_case
         self._review_case_accepts_authority = review_case_accepts_authority
+        self._review_case_genre_list_current = review_case_genre_list_current
         self._record_cover_decision_outcome = record_cover_decision_outcome
         self._revoke_field_effect_authority_in_transaction = (
             revoke_field_effect_authority_in_transaction
@@ -881,7 +888,22 @@ class SQLiteDecisionRepository(ConnectionScoped):
         *,
         cover_consideration_id: str | None = None,
         cover_confirmation: dict[str, object] | None = None,
+        applied: AppliedGenreAnswer | None = None,
+        pinned_over: tuple[str | None] | None = None,
     ) -> str:
+        """Record one owner decision in its own write transaction.
+
+        ``applied`` names the answer for a genre name the decision applies
+        (#1347): the work is then refused inside this transaction when the
+        list moved since the request (`genre_answer_list_changed`), or when
+        its genres are pinned (`pinned`), held by the record's answer
+        (`owner_answer`) or by a change made in Audiobookshelf
+        (`library_edit`); otherwise its binding row is written with it.
+
+        ``pinned_over`` holds the owner's decision the page showed when a pin
+        was pressed, or None for none; a pin over any other is refused
+        (`answer_changed`, #3017). Without it nothing is compared.
+        """
         transaction = self._transaction("record_human_decision")
         try:
             transaction.begin()
@@ -921,6 +943,16 @@ class SQLiteDecisionRepository(ConnectionScoped):
             ):
                 raise HumanDecisionError("stale")
             case = ReviewCase.create_from_data(case_envelope["case"])
+            if applied is not None:
+                self._require_answer_applies(decision, case, applied)
+            # A genres question read under a list the owner has changed since
+            # is not answered until it is prepared again (#1347, ADR-0118):
+            # told apart from `stale`, since the case itself still stands.
+            if (
+                decision.destination == "genres"
+                and not self._review_case_genre_list_current(decision.review_case_id)
+            ):
+                raise HumanDecisionError("genre_list_changed")
             # The book link changed since this case's report was prepared
             # (#1477 Q6, L9): every owner write binding the report waits for it.
             if not owner_link_bound(self._connection, case.review_case_id):
@@ -929,8 +961,11 @@ class SQLiteDecisionRepository(ConnectionScoped):
                 raise _UnreconciledCase
             offer = self._require_current_offer(case)
             entered = decision.outcome == "owner_entered"
+            # A write of the authors may have finished since the page read them.
             written = (
-                dict(self._written_field_values(case.review_case_id)) if entered else {}
+                dict(self._written_field_values(case.review_case_id))
+                if entered or decision.destination == "authors"
+                else {}
             )
             decision.validate_new_for(
                 case,
@@ -941,6 +976,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
                 (written[decision.destination],)
                 if decision.destination in written
                 else None,
+                None if applied is None else applied.answer,
             )
             # The write every decision follows is frozen with it, by the rule
             # planning reads now, so neither a later return nor a later write
@@ -978,7 +1014,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
             pin: dict[str, object] | None = None
             annotation = decision.outcome == "unpin"
             if decision.outcome == "pin":
-                standing, pin = self._require_pinnable(decision, case)
+                standing, pin = self._require_pinnable(decision, case, pinned_over)
                 annotation = standing is not None
             elif decision.outcome == "unpin":
                 self._require_unpinnable(decision)
@@ -990,6 +1026,21 @@ class SQLiteDecisionRepository(ConnectionScoped):
                 else self._replacement_authorities(decision, case)
             )
             self._insert_owner_decision(decision, case, offer)
+            if applied is not None:
+                self._connection.execute(
+                    "INSERT INTO genre_answer_application_works(application_id,"
+                    "connection_name,item_id,position,review_case_id,outcome,"
+                    "decision_id,recorded_at) VALUES(?,?,?,?,?,'chosen',?,?)",
+                    (
+                        applied.application_id,
+                        str(case.target["connection"]),
+                        str(case.target["item"]),
+                        applied.position,
+                        case.review_case_id,
+                        decision.decision_id,
+                        decision.occurred_at,
+                    ),
+                )
             self._record_cover_decision_outcome(
                 decision,
                 cover_consideration_id,
@@ -1037,6 +1088,29 @@ class SQLiteDecisionRepository(ConnectionScoped):
         except BaseException:
             transaction.rollback()
             raise
+
+    def _require_answer_applies(
+        self, decision: HumanDecision, case: ReviewCase, applied: AppliedGenreAnswer
+    ) -> None:
+        """Refuse an applied answer's work inside the write transaction, where
+        no pin, answer or library change can land after the check (#1347)."""
+        target = case.target
+        if (
+            decision.destination != "genres"
+            or decision.outcome != "owner_entered"
+            or target["library"] != applied.library
+        ):
+            raise HumanDecisionError("invalid")
+        if genre_list_revision(self._connection, applied.library) != applied.revision:
+            raise HumanDecisionError("genre_answer_list_changed")
+        held = genre_hold(
+            self._connection,
+            str(target["connection"]),
+            applied.library,
+            str(target["item"]),
+        )
+        if held is not None:
+            raise HumanDecisionError(held)
 
     def _insert_owner_decision(
         self,
@@ -1130,6 +1204,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
             raise MetadataReportError("human decision persistence failed")
         original = HumanDecision.from_json(row[0])
         entered = original.outcome == "owner_entered"
+        answer = self._applied_answer(original) if entered else None
         written_values = (
             dict(self._written_field_values(case.review_case_id)) if entered else {}
         )
@@ -1147,28 +1222,40 @@ class SQLiteDecisionRepository(ConnectionScoped):
             case_written=(written_values[original.destination],)
             if original.destination in written_values
             else None,
+            answer=answer,
         )
         follows, _nothing_to_write = self._recorded_follows(decision)
         decision = replace(decision, follows=follows)
         previous, authored, automatic = self._replacement_authorities(decision, case)
-        # A choice carried onto a field now on Ignore keeps the question it
+        # A choice carried onto a field that offers none keeps the question it
         # was given against, so a later case that offers the field again
-        # compares that offer (#2721).
-        ignored = any(
-            proposal.get("destination") == decision.destination
-            and policy_ignored_proposal(proposal)
-            for proposal in offer
-        )
+        # compares that offer (#2721, #3013).
+        offered = offers_choice(offer, decision.destination)
         self._insert_owner_decision(
             decision,
             case,
             offer,
-            (expected.offer_part, expected.target_part) if ignored else None,
+            None if offered else (expected.offer_part, expected.target_part),
         )
         self._close_replaced_authorities(
             decision, previous, authored, automatic, pin=None
         )
         return decision.decision_id
+
+    def _applied_answer(self, original: HumanDecision) -> GenreAnswer | None:
+        """The applied genre answer the root of ``original`` was recorded
+        beside, which admits its value outside the union (#1347)."""
+        row = self._connection.execute(
+            "SELECT application.name_key,application.genres "
+            "FROM genre_answer_application_works work "
+            "JOIN genre_answer_applications application "
+            "ON application.application_id=work.application_id "
+            "WHERE work.decision_id=?",
+            (original.carried_from or original.decision_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return GenreAnswer(row[0], () if row[1] is None else tuple(json.loads(row[1])))
 
     def record_carried_cover(
         self,
@@ -1333,7 +1420,10 @@ class SQLiteDecisionRepository(ConnectionScoped):
             )
 
     def _require_pinnable(
-        self, decision: HumanDecision, case: ReviewCase
+        self,
+        decision: HumanDecision,
+        case: ReviewCase,
+        pinned_over: tuple[str | None] | None,
     ) -> tuple[str | None, dict[str, object]]:
         """Refuse a pin in its fixed order; nothing is written (ADR-0085, Amendment 2).
 
@@ -1360,6 +1450,21 @@ class SQLiteDecisionRepository(ConnectionScoped):
         ).fetchone()
         if refused:
             raise HumanDecisionError("pin_change_waiting")
+        if pinned_over is not None:
+            shown_here = self._connection.execute(
+                "SELECT decision_id FROM human_decisions WHERE decision_id=:shown "
+                "AND review_case_id=:review_case_id AND destination=:destination",
+                {**field, "shown": pinned_over[0]},
+            ).fetchone()
+            if (None if shown_here is None else shown_here[0]) != (
+                None if outcome == "withdraw" else standing
+            ):
+                raise HumanDecisionError("answer_changed")
+            if shown_here is None and pinned_over[0] is not None:
+                # The page shows the owner's answer from an earlier case while
+                # its write is in flight (#2264). A pin here would keep the
+                # library's value instead and drop that answer (#3048).
+                raise HumanDecisionError("pin_change_waiting")
         shown = pinned_field_fingerprint(case, decision.destination)
         fingerprint = (
             chosen_value_fingerprint(decision.destination, json.loads(selected))
@@ -1518,30 +1623,37 @@ class SQLiteDecisionRepository(ConnectionScoped):
         ).fetchone()
         if cover_automatic is not None and cover_automatic[1] == "automatic":
             automatic = cover_automatic
-        if previous is not None:
-            effect = self._connection.execute(
-                "SELECT 1 FROM field_effects WHERE rowid IN (SELECT rowid FROM field_effects "
-                "WHERE decision_id=? UNION ALL SELECT rowid FROM field_effects WHERE "
-                + _FIELD_EFFECT_COMPANION_DECISION_SQL
-                + "=?) AND "
-                + _REPLACEMENT_BLOCKING_EFFECT_SQL
-                + " LIMIT 1",
-                (previous[0], previous[0], decision.destination == "cover"),
-            ).fetchone()
-            if effect is not None:
-                raise HumanDecisionError("already_decided")
-        for earlier in replaced_automatic:
-            if self._connection.execute(
-                "SELECT 1 FROM field_effects WHERE rowid IN (SELECT rowid FROM field_effects "
-                "WHERE decision_id=? UNION ALL SELECT rowid FROM field_effects WHERE "
-                + _FIELD_EFFECT_COMPANION_DECISION_SQL
-                + "=?) AND "
-                + _REPLACEMENT_BLOCKING_EFFECT_SQL
-                + " LIMIT 1",
-                (earlier, earlier, decision.destination == "cover"),
-            ).fetchone():
-                raise HumanDecisionError("already_decided")
+        replaced = () if previous is None else (str(previous[0]),)
+        if any(
+            self._write_blocks_replacement(decision, earlier)
+            for earlier in (*replaced, *replaced_automatic)
+        ):
+            raise HumanDecisionError("already_decided")
         return previous, authored, automatic
+
+    def _write_blocks_replacement(self, decision: HumanDecision, replaced: str) -> bool:
+        """Whether a write of decision ``replaced`` keeps the owner from
+        replacing it with ``decision``: one still out with the service, or a
+        cover's verified one until the book is read again."""
+        return (
+            self._connection.execute(
+                "SELECT 1 FROM field_effects effect WHERE rowid IN ("
+                "SELECT rowid FROM field_effects WHERE decision_id=:replaced "
+                "UNION ALL SELECT rowid FROM field_effects WHERE "
+                + _FIELD_EFFECT_COMPANION_DECISION_SQL
+                + "=:replaced) AND ("
+                + _REPLACEMENT_BLOCKING_EFFECT_SQL
+                + " OR (state='verified' AND :cover AND NOT "
+                + cover_read_again_sql(":case", ":replaced", "effect")
+                + ")) LIMIT 1",
+                {
+                    "case": decision.review_case_id,
+                    "replaced": replaced,
+                    "cover": decision.destination == "cover",
+                },
+            ).fetchone()
+            is not None
+        )
 
     def _require_current_offer(self, case: ReviewCase) -> tuple[dict[str, object], ...]:
         """The case's current offer, read inside the command's transaction.
@@ -2061,6 +2173,12 @@ class SQLiteDecisionRepository(ConnectionScoped):
             ).fetchone()
         )
         value["kept_from"] = None if root is None else int(root[0])
+        if (
+            root is not None
+            and decision.destination != "cover"
+            and not offers_choice(case.proposals, decision.destination)
+        ):
+            value["kept_unoffered"] = True
         value["previous_value"] = (
             {"kind": kind, "value": previous} if previous is not None else None
         )

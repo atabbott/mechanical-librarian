@@ -3,22 +3,30 @@
 // route-size rule (#2039); the page keeps the check's query, the draft, the
 // ticked libraries and the consent command.
 import type { UseQueryResult } from '@tanstack/react-query'
+import { useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
 
 import type { ActivityLibraryView, CapabilityState } from '../api/http'
 import { Button } from '../components/Button'
-import { WritePlanField } from '../components/WritePlanGroups'
+import { WritePlanField, WRITE_PLAN_OPEN_ALL } from '../components/WritePlanGroups'
 import { destinationLabel } from '../labels'
-import { destinationReason, libraryWritesHeld, writesEnabled } from '../writeConsent'
+import {
+  destinationReason,
+  libraryWritesHeld,
+  preparedChanges,
+  writesEnabled,
+} from '../writeConsent'
 
 import { ActivityPermissionCheck } from './ActivityPermissionCheck'
 import type { PermissionCheck } from './ActivityPermissionCheck'
 
 // A library whose every destination already holds permission has writes
 // enabled; it is not still waiting for consent (#1286).
-const capabilityLabel = (state: CapabilityState, consented: boolean) =>
+const capabilityLabel = (state: CapabilityState, consented: boolean, paused: boolean) =>
   consented
-    ? 'Writes on'
+    ? paused
+      ? 'Permission granted'
+      : 'Writes on'
     : {
         allowed: 'Ready',
         partially_allowed: 'Some fields are ready',
@@ -27,6 +35,7 @@ const capabilityLabel = (state: CapabilityState, consented: boolean) =>
       }[state]
 
 export const ActivityWritePermissions = ({
+  paused,
   discarded,
   requested,
   permissions,
@@ -48,6 +57,7 @@ export const ActivityWritePermissions = ({
   cancel,
   confirm,
 }: {
+  paused: boolean
   /** Whether the last draft was discarded because its consent basis changed. */
   discarded: boolean
   /** Whether a check has been requested since the review opened or the library changed. */
@@ -78,6 +88,7 @@ export const ActivityWritePermissions = ({
   cancel: () => void
   confirm: () => void
 }) => {
+  const [expanded, setExpanded] = useState<ReadonlySet<string> | null>(null)
   const capability = (library: string) =>
     permission?.capabilities.find((item) => item.library === library)
   return (
@@ -117,6 +128,14 @@ export const ActivityWritePermissions = ({
           )
         const displayName = libraryName(name)
         const disabled = !selectable.has(name)
+        const open = expanded?.has(name) ?? (permission?.plan.total ?? 0) <= WRITE_PLAN_OPEN_ALL
+        const groups = permission?.plan.groups.filter((group) => group.library === name) ?? []
+        const byYou = groups
+          .filter((group) => group.kind === 'human')
+          .reduce((sum, group) => sum + group.count, 0)
+        const automatic = groups
+          .filter((group) => group.kind === 'automatic')
+          .reduce((sum, group) => sum + group.count, 0)
         return (
           <div className="activity-consent-library" key={name}>
             <label>
@@ -128,38 +147,132 @@ export const ActivityWritePermissions = ({
               />
               <strong>{displayName}</strong>
               <small>
-                {/* What permission would write, as each field below says: not a
-                    change an earlier version decided (#1261). */}
-                {(
-                  (library.prepared?.total ?? 0) - (library.prepared?.stale_manifest ?? 0)
-                ).toLocaleString('en-US')}{' '}
-                prepared ·{' '}
+                {preparedChanges(library).toLocaleString('en-US')} prepared ·{' '}
                 {permission?.backup_ready !== true
                   ? 'Backup not confirmed'
                   : libraryWritesHeld(destinations)
                     ? 'Writes held'
-                    : capabilityLabel(state, consented)}
+                    : capabilityLabel(state, consented, paused)}
               </small>
             </label>
-            <ul aria-label={`${displayName} fields`}>
-              {capability(name)?.destinations.map((entry) => (
-                <li key={entry.destination}>
-                  <span>{destinationLabel(entry.destination)}</span>
-                  <small>
-                    {writesEnabled(entry)
-                      ? `Writes on · ${entry.prepared.toLocaleString('en-US')} prepared`
-                      : entry.state === 'allowed'
-                        ? `Included · ${entry.prepared.toLocaleString('en-US')} prepared`
-                        : `${entry.consented ? 'Writes held' : 'Excluded'}: ${destinationReason(entry.state, lapsed)}`}
-                  </small>
-                  <WritePlanField
-                    plan={permission?.plan}
-                    library={name}
-                    destination={entry.destination}
-                  />
-                </li>
-              ))}
-            </ul>
+            <div className="activity-permission-summary">
+              <dl className="permission-counts" aria-label={`${displayName} prepared changes`}>
+                <div>
+                  <dt>By you</dt>
+                  <dd>{byYou.toLocaleString('en-US')}</dd>
+                </div>
+                <div>
+                  <dt>Automatic</dt>
+                  <dd>{automatic.toLocaleString('en-US')}</dd>
+                </div>
+                <div>
+                  <dt>Prepared</dt>
+                  <dd>{(byYou + automatic).toLocaleString('en-US')}</dd>
+                </div>
+              </dl>
+              <button
+                type="button"
+                aria-label={`${open ? 'Hide' : 'View'} fields for ${displayName}`}
+                aria-expanded={open}
+                onClick={() => {
+                  const next = new Set(
+                    expanded ??
+                      configured
+                        .filter(() => (permission?.plan.total ?? 0) <= WRITE_PLAN_OPEN_ALL)
+                        .map((item) => item.library),
+                  )
+                  if (open) next.delete(name)
+                  else next.add(name)
+                  setExpanded(next)
+                }}
+              >
+                {open ? 'Hide fields' : 'View fields'}
+              </button>
+            </div>
+            {open ? (
+              <ul aria-label={`${displayName} fields`}>
+                {capability(name)?.destinations.map((entry) => (
+                  <li key={entry.destination}>
+                    <span>{destinationLabel(entry.destination)}</span>
+                    <small>
+                      {writesEnabled(entry)
+                        ? `${paused ? 'Permission granted' : 'Writes on'} · ${entry.prepared.toLocaleString('en-US')} prepared`
+                        : entry.state === 'allowed'
+                          ? `Included · ${entry.prepared.toLocaleString('en-US')} prepared`
+                          : `${entry.consented ? 'Writes held' : 'Excluded'}: ${destinationReason(entry.state, lapsed)}`}
+                    </small>
+                    <dl
+                      className="permission-counts"
+                      aria-label={`${destinationLabel(entry.destination)} prepared changes`}
+                    >
+                      <div>
+                        <dt>By you</dt>
+                        <dd>
+                          {groups
+                            .filter(
+                              (group) =>
+                                group.destination === entry.destination && group.kind === 'human',
+                            )
+                            .reduce((sum, group) => sum + group.count, 0)
+                            .toLocaleString('en-US')}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Automatic</dt>
+                        <dd>
+                          {groups
+                            .filter(
+                              (group) =>
+                                group.destination === entry.destination &&
+                                group.kind === 'automatic',
+                            )
+                            .reduce((sum, group) => sum + group.count, 0)
+                            .toLocaleString('en-US')}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Prepared</dt>
+                        <dd>
+                          {groups
+                            .filter((group) => group.destination === entry.destination)
+                            .reduce((sum, group) => sum + group.count, 0)
+                            .toLocaleString('en-US')}
+                        </dd>
+                      </div>
+                    </dl>
+                    <WritePlanField
+                      plan={permission?.plan}
+                      library={name}
+                      destination={entry.destination}
+                    />
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="activity-permission-scope">
+                {[
+                  ...(['Included', 'Writes on'] as const).flatMap((label) => {
+                    const fields = destinations.filter((entry) =>
+                      label === 'Writes on'
+                        ? writesEnabled(entry)
+                        : entry.state === 'allowed' && !writesEnabled(entry),
+                    )
+                    return fields.length
+                      ? [
+                          `${label === 'Writes on' && paused ? 'Permission granted' : label}: ${fields.map((entry) => destinationLabel(entry.destination)).join(', ')}`,
+                        ]
+                      : []
+                  }),
+                  ...destinations.flatMap((entry) =>
+                    entry.state !== 'allowed' && !writesEnabled(entry)
+                      ? [
+                          `${destinationLabel(entry.destination)}: ${entry.consented ? 'Writes held' : 'Excluded'}: ${destinationReason(entry.state, lapsed)}`,
+                        ]
+                      : [],
+                  ),
+                ].join(' · ')}
+              </p>
+            )}
           </div>
         )
       })}

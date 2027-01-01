@@ -13,10 +13,12 @@ from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_cases import ReviewCaseError
 from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.audiobook_corroboration import (
-    owner_band_recordings,
+    admitted_audiobook_identity,
 )
 from mechanical_librarian.domain.audiobook_decision_qualification import (
+    F46_COVER_FILL_IDENTITY,
     qualified_policy_bases,
+    written_audiobook_date,
 )
 from mechanical_librarian.domain.automatic_decision import (
     F19A_QUALIFICATION_MANIFEST_SHA256,
@@ -29,11 +31,14 @@ from mechanical_librarian.domain.cover_qualification_policy import (
     COVER_ELECTION_QUALIFICATION_MANIFEST_SHA256,
     cover_aware_qualified_policy_options,
 )
+from mechanical_librarian.domain.genre_list import GenreList, starter_genre_list
+from mechanical_librarian.domain.level_proposal_set import live_proposal_set
 from mechanical_librarian.domain.metadata_policy import (
     OPTION_CATALOGUE,
     MetadataPolicyError,
     MetadataPolicyProfile,
     ResolvedMetadataPolicy,
+    destinations_for,
     resolve_policy,
 )
 from mechanical_librarian.domain.metadata_report import (
@@ -45,7 +50,6 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalAssessment,
     ProposalSet,
     canonical_target_fields,
-    evaluate_report,
 )
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.rich_metadata_preview import (
@@ -67,6 +71,7 @@ from mechanical_librarian.domain.shadow_outcome import (
     rich_fields_left_to_owner,
 )
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 if TYPE_CHECKING:
     from mechanical_librarian.application.configuration import ApplicationConfiguration
@@ -219,7 +224,7 @@ class CurrentPolicyResolutionRepository(Protocol):
 
     def active_metadata_policy(self) -> str: ...
 
-    def bind_initial_metadata_policy_resolution(self, document: str) -> str: ...
+    def bind_metadata_policy_resolution(self, document: str) -> str: ...
 
 
 def current_resolved_policy(
@@ -248,7 +253,7 @@ def current_resolved_policy(
         if persisted != configured_resolution:
             raise ReviewCaseError("configuration")
         return persisted
-    bound_id = repository.bind_initial_metadata_policy_resolution(
+    bound_id = repository.bind_metadata_policy_resolution(
         configured_resolution.canonical_json
     )
     if bound_id != configured_resolution.resolved_id:
@@ -262,13 +267,15 @@ class PolicyPreviewCover:
 
     ``outcome`` is the measured stage's, or None when the comparison is stale,
     belongs to another report or predates the stage. ``fillable`` says a
-    confirmed cover is recommended for a cover known to be empty.
+    confirmed cover is recommended for a cover known to be empty, and
+    ``replaceable`` that Automatic may put one in the current cover's place.
     """
 
     fetching: bool
     outcome: str | None
     reason: str | None
     fillable: bool
+    replaceable: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,8 +284,14 @@ class PolicyPreviewLibraryCapture:
     resolution: ResolvedMetadataPolicy | None
     current_unapplied_count: int
     pairs: tuple[tuple[MetadataReport, ProposalSet], ...]
+    # The Book matching level both policies fill empty fields from (#2899).
+    level: WorkIdentityLevel
     # One per pair; none at all reads as no work having a comparison.
     covers: tuple[PolicyPreviewCover | None, ...] = ()
+    # The library's current genre list, read in the preview's snapshot; both
+    # policies read names through it, so the preview compares policies only.
+    # None is the shipped list (#1347).
+    genre_list: GenreList | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -454,20 +467,19 @@ class PolicyImpactRepository(PolicyPreviewRepository, Protocol):
     def enter_shadow_preview(
         self, updated_at: int, libraries: tuple[str, ...]
     ) -> str: ...
-    def activate_qualified_automatic(self, updated_at: int) -> str: ...
+    def activate_qualified_automatic(
+        self, updated_at: int, libraries: tuple[str, ...] | None
+    ) -> str: ...
 
     def list_shadow_sample(self, limit: int) -> tuple[tuple[str, int, bool], ...]: ...
 
 
 # Why Automatic leaves a value it could name to the owner, in the stored
-# outcome's own words. A file-stated ISBN is held until its record exists
-# (#2253), and so is replacing an ISBN that is not valid (#2429).
+# outcome's own words. Replacing an ISBN that is not valid is held until its
+# record exists (#2429).
 _LEFT_TO_OWNER_REASONS: Final = frozenset(
     {
         "automatic_unqualified",
-        "owner_link_unqualified",
-        "file_isbn_unqualified",
-        "file_page_isbn_unqualified",
         "malformed_isbn_unqualified",
     }
 )
@@ -532,6 +544,7 @@ def _outcomes(
     generation: int,
     report: MetadataReport,
     proposal: ProposalSet,
+    genre_list: GenreList,
 ) -> tuple[ShadowFieldOutcome, ...]:
     """One work's outcomes from the real in-memory pipeline. Nothing is stored."""
     case = ReviewCase.create(proposal, report)
@@ -546,6 +559,7 @@ def _outcomes(
         report,
         proposal,
         media_kind=case.media_kind,
+        genre_list=genre_list,
     ).outcomes
 
 
@@ -584,20 +598,18 @@ def _outcome_fields(
         for destination, field in canonical_target_fields(report.target.fields).items()
     }
     settings, options = dict(policy.destinations), dict(policy.options)
-    # Beside a recording only the owner's link keeps, what stops Automatic is
-    # that link and not the kind of change, so no such reason is given (#2220).
-    owner_band = bool(owner_band_recordings(report))
     previews = []
     for destination, field in fields:
         outcome, target = outcomes.get(destination), targets[destination]
-        # A value only the owner's link supports is withheld and still offered.
-        link_only = outcome is not None and outcome.would_admit is not None
         desired = (
-            values.get(outcome.candidate_id or outcome.would_admit or "")
+            values.get(outcome.candidate_id or "")
             if outcome is not None
             and outcome.disposition in {"abstention", "candidate", "manual"}
             else None
         )
+        if outcome is not None and outcome.disposition == "candidate":
+            # What is written, which under Year is an audiobook's year (#2992).
+            desired = written_audiobook_date(outcome.policy_option, desired)
         # Review asks the owner to settle a conflict even with no value chosen.
         conflict = (
             outcome is not None
@@ -615,7 +627,7 @@ def _outcome_fields(
         asked = conflict or (
             desired is not None
             and outcome is not None
-            and (outcome.disposition == "manual" or link_only or held)
+            and (outcome.disposition == "manual" or held)
         )
         previews.append(
             (
@@ -637,13 +649,8 @@ def _outcome_fields(
                     if settings[field] == "ignore"
                     else outcome.reason_code
                     if conflict and outcome is not None
-                    else "owner_link_unqualified"
-                    if asked and link_only and settings[field] == "automatic"
                     else "automatic_unqualified"
-                    if asked
-                    and settings[field] == "automatic"
-                    and not owner_band
-                    and not held
+                    if asked and settings[field] == "automatic" and not held
                     else None,
                 ),
             )
@@ -670,8 +677,8 @@ def _cover_field(
 
     Only the setting varies with a draft, so the stored stage answers both
     policies with no request and no image. A fill is written only for an
-    ebook with a known-empty cover; a replacement is a suggestion, because
-    none is automatic in this release. Holds, earlier owner choices, posture
+    ebook with a known-empty cover, and a replacement never over an
+    audiobook's confirmed cover (#1418). Holds, earlier owner choices, posture
     and safety are live state the preview does not read. No reference,
     artifact id or digest is carried: the values are words.
     """
@@ -696,9 +703,22 @@ def _cover_field(
     elif cover.outcome == "fill":
         result = (
             ("projected", "Fills the empty cover", None)
-            if setting == "automatic" and cover.fillable and report.audio is None
+            if setting == "automatic"
+            and cover.fillable
+            # An audiobook's empty cover is filled once the record names the
+            # fill and the recording is admitted (#2992).
+            and (
+                report.audio is None
+                or (
+                    F46_COVER_FILL_IDENTITY
+                    in audiobook_decision_qualification.F46_PASSING_AUTOMATIC_OPTIONS
+                    and admitted_audiobook_identity(report)
+                )
+            )
             else ("suggested", "Suggests a confirmed cover", None)
         )
+    elif setting == "automatic" and cover.replaceable:
+        result = ("projected", "Replaces the current cover", cover.reason)
     else:
         outcome, words, reason = _COVER_STAGES[cover.outcome]
         result = (outcome, words, cover.reason or reason)
@@ -832,6 +852,7 @@ def _owner_reading(
     work_outcomes: _WorkOutcomes,
     report: MetadataReport,
     proposal: ProposalSet,
+    genre_list: GenreList,
 ) -> RichMetadataPreview:
     """One work's rich preview as the owner reads it.
 
@@ -839,7 +860,7 @@ def _owner_reading(
     reason (#2231). Beside a recording only their link keeps, what stops
     Automatic is the link, so an offered change names no reason (#2220).
     """
-    preview = compile_rich_metadata_preview(policy, report, proposal)
+    preview = compile_rich_metadata_preview(policy, report, proposal, genre_list)
     left = rich_fields_left_to_owner(preview, policy, report, proposal)
     if _subtitle_split_held(preview, policy, work_outcomes, proposal):
         left.setdefault("subtitle", "title_subtitle_split_held")
@@ -870,6 +891,9 @@ def _library_impact(
     generation: int,
 ) -> LibraryPolicyImpact:
     count, pairs = captured.current_unapplied_count, captured.pairs
+    genre_list = (
+        starter_genre_list() if captured.genre_list is None else captured.genre_list
+    )
     resolved_options = dict(resolved.options)
     resolved_destinations = dict(resolved.destinations)
     active_options = dict(active.options)
@@ -896,17 +920,19 @@ def _library_impact(
     # outcome rows both read the same pair of pure proposal results.
     compiled_pairs = tuple(
         (
-            evaluate_report(
+            live_proposal_set(
                 report,
-                active.resolved_id,
-                active_destinations,
-                derived_epoch=proposal.derived_epoch,
+                active,
+                captured.level,
+                proposal.derived_epoch,
+                genre_list,
             ),
-            evaluate_report(
+            live_proposal_set(
                 report,
-                resolved.resolved_id,
-                resolved_destinations,
-                derived_epoch=proposal.derived_epoch,
+                resolved,
+                captured.level,
+                proposal.derived_epoch,
+                genre_list,
             ),
         )
         for report, proposal in pairs
@@ -915,19 +941,25 @@ def _library_impact(
     # outcomes at most once under each policy.
     work_outcomes = tuple(
         (
-            cache(partial(_outcomes, active, generation, report, compiled[0])),
-            cache(partial(_outcomes, resolved, generation, report, compiled[1])),
+            cache(
+                partial(_outcomes, active, generation, report, compiled[0], genre_list)
+            ),
+            cache(
+                partial(
+                    _outcomes, resolved, generation, report, compiled[1], genre_list
+                )
+            ),
         )
         for (report, _), compiled in zip(pairs, compiled_pairs, strict=True)
     )
     active_cases = tuple(
-        _owner_reading(active, outcomes[0], report, compiled[0])
+        _owner_reading(active, outcomes[0], report, compiled[0], genre_list)
         for (report, _), compiled, outcomes in zip(
             pairs, compiled_pairs, work_outcomes, strict=True
         )
     )
     cases = tuple(
-        _owner_reading(resolved, outcomes[1], report, compiled[1])
+        _owner_reading(resolved, outcomes[1], report, compiled[1], genre_list)
         for (report, _), compiled, outcomes in zip(
             pairs, compiled_pairs, work_outcomes, strict=True
         )
@@ -941,10 +973,10 @@ def _library_impact(
                     PolicyFieldComparison(
                         before,
                         after,
-                        active_destinations[before.field],
-                        resolved_destinations[after.field],
-                        _cell(before, active_destinations[before.field])
-                        != _cell(after, resolved_destinations[after.field]),
+                        settings[0][before.field],
+                        settings[1][after.field],
+                        _cell(before, settings[0][before.field])
+                        != _cell(after, settings[1][after.field]),
                         RICH_PREVIEW_DESTINATIONS[before.field].value,
                     )
                     for before, after in zip(old.fields, new.fields, strict=True)
@@ -962,6 +994,13 @@ def _library_impact(
             covers,
             work_outcomes,
             strict=True,
+        )
+        # Each policy's routing for this work's medium (#3059).
+        for settings in (
+            tuple(
+                destinations_for(policy, proposal.media_kind)
+                for policy in (active, resolved)
+            ),
         )
     )
     return LibraryPolicyImpact(
@@ -1093,6 +1132,9 @@ def rich_qualification(profile: MetadataPolicyProfile) -> tuple[dict[str, object
                 # replaced by another language (#1496).
                 else "fill_or_respell"
                 if field == "language_rendering"
+                # Replace descriptive replaces a promotional subtitle (#2992).
+                else "replace"
+                if (field, option) == ("subtitle", "replace_descriptive")
                 else "fill"
                 # A cover is only filled: a current one is replaced by the
                 # measured rules under their own identity (#1363).
@@ -1227,10 +1269,13 @@ class PolicyNotebook:
         repository: PolicyImpactRepository,
         libraries: tuple[str, ...],
         overrides: dict[str, dict[str, object]],
+        *,
+        settings_stored: bool = False,
     ) -> None:
         self._repository = repository
         self._libraries = require_named_libraries(libraries)
         self._overrides = overrides
+        self._settings_stored = settings_stored
 
     def active(self) -> MetadataPolicyProfile:
         try:
@@ -1330,7 +1375,15 @@ class PolicyNotebook:
         if type(updated_at) is not int or updated_at < 0:
             raise MetadataPolicyApplicationError("automatic posture is invalid")
         try:
-            if self._repository.activate_qualified_automatic(updated_at) != "automatic":
+            # A save can add a library while this runs, so stored settings name
+            # the libraries themselves (#3048). Those of a file stand until the
+            # next start, and a store beside it can hold an older list.
+            if (
+                self._repository.activate_qualified_automatic(
+                    updated_at, None if self._settings_stored else self._libraries
+                )
+                != "automatic"
+            ):
                 raise ValueError
             return self.shadow_state()
         except MetadataPolicyApplicationError:

@@ -59,7 +59,12 @@
   volume](#amendment-restore-points-and-set-aside-folders-count-from-when-they-reached-the-volume-2769)
   (#2769, accepted 2026-12-25); [a chosen description is checked on its own
   case](#amendment-a-chosen-description-is-checked-on-its-own-case-2175)
-  (#2175, accepted 2026-12-16 and 2026-12-24)
+  (#2175, accepted 2026-12-16 and 2026-12-24); [title, subtitle and series are
+  asked one by
+  one](#amendment-title-subtitle-and-series-are-asked-one-by-one-2986) (#2986,
+  accepted 2026-12-29); [an answer still to be written is never
+  dropped](#amendment-an-answer-still-to-be-written-is-never-dropped-3013)
+  (#3013, accepted 2026-12-30)
 
 ## Owner answers this record rests on
 
@@ -418,14 +423,16 @@ replaced by the retry's outcome; every other outcome is final.
 
 **The question.** `decision_question` (`decision-question-v1`) is the offer
 digest's document without proposal ids, split in two halves: the **offer
-part**, every offered alternative's value and lineage rule for the whole
-title, subtitle and series group; and the **target part**, the
+part**, every alternative the field itself offers, by value and lineage rule
+(until #2986, those of the whole title, subtitle and series group); and the
+**target part**, the
 Audiobookshelf state and value of the answered destination only (with the
 subtitle where the answer's plan writes it as a companion, or, for an answer
 not yet planned, where the planner's bundle rule would write it at the
-check). Because the title,
-subtitle and series group is one question, a title answer is asked again when
-only the series offer changed. A provider-consensus title election that runs
+check). A title, subtitle or series answer is asked again only when that
+field's own choices, or its own value in Audiobookshelf, changed. A changed
+Book matching level still asks again, as before (the #2986 amendment). A
+provider-consensus title election that runs
 only while the target holds the book's own EPUB title is an expected non-carry
 too: after the owner's own write the offer gains the EPUB's decorated title,
 so that answer is asked again once, and the answer given then carries.
@@ -484,13 +491,16 @@ An owner's chosen description has halves of its own (step 5).
    unwritten corrective `keep_current`, or a constructor refusal): no carry,
    the record stays, and the outcome is `question_changed`,
    `target_changed`, `asked_again` or `invalid`. The field is asked again.
+   A field that offers no choice follows the #3013 amendment instead.
    For an owner's chosen description the offer part is the digest of the
    advice request the case's report asks under the current cleanup choices
    (the source descriptions, the instruction and the output schema), naming
    no engine, model, key or access revision, so a change of reviewer alone
-   never asks it again; a report with nothing to advise, or an audiobook
-   whose recording is not admitted, asks no question. The target part is
-   the case's description, as for any description answer. The field is
+   never asks it again. The digest matches in this release's wording or any
+   earlier one's, so a reworded instruction or schema does not ask it again
+   either (#2973, accepted 2026-12-29); a report with nothing to advise, or
+   an audiobook whose recording is not admitted, asks no question. The
+   target part is the case's description, as for any description answer. The field is
    actionable where it offers the owner a choice with advice. A chosen
    description recorded without halves, before ledger format 3, is asked
    again once (`asked_again`); the owner's next choice records them. The
@@ -564,6 +574,9 @@ a case that asks the record's cover answer again. An owner
 | --- | --- | --- |
 | Same question, answer unwritten | no (carried) | no; the owner's value writes once under consent |
 | Same question, answer written or a refusal | no (carried as `settled`) | no |
+| No choice offered, answer unwritten, value in Audiobookshelf the one the owner saw (#3013) | no (carried) | no; the owner's value writes once under consent |
+| No choice offered, answer unwritten, Audiobookshelf already holds the chosen value (#3013) | no | no; nothing to write |
+| No choice offered, answer unwritten, any other value (#3013) | yes, `asked_again`; never on Ignore | no, until Resume |
 | Choices changed, field set to Automatic | yes, `asked_again` | no, until Resume |
 | Choices changed, field under Ask me or in Preview | yes | no |
 | Value changed in Audiobookshelf | yes | no, until Resume |
@@ -1679,8 +1692,9 @@ to step 4's rule for what a chosen description writes under.
    target and policy generation are current, its candidate still answers
    the advice request its report asks under the current cleanup choices,
    and the description reviewer, model and profile are the ones that wrote
-   it (ADR-0062). It no longer holds to the reviewer access revision or to
-   any description setting other than the cleanup choices, so a save for
+   it (ADR-0062), or are what a later release runs the same model family on
+   (#2973, accepted 2026-12-29). It no longer holds to the reviewer access
+   revision or to any description setting other than the cleanup choices, so a save for
    another reviewer task or the automatic-application switch leaves it
    writing. A changed cleanup choice, description reviewer
    or profile asks it again by decision 2. A carried row still names no
@@ -2209,6 +2223,89 @@ one processor. The three health paths answer `503 checking`, and every API
 request answers 503 with the code `checking`. When the open passes, the server
 takes over the listener. When it refuses, the page stops and the start goes on
 as this record says.
+
+## Amendment: title, subtitle and series are asked one by one (#2986)
+
+- Status: accepted (2026-12-29, the owner's own answers), as drafted. The
+  owner accepted decision 4 for 1.0; #2989 is to close that gap later.
+
+This amends "The question" under "The question check". The three fields shared
+one question, so a settled series was asked again whenever a source offered
+another title. The group still shares one offer digest on a decision, and a
+Book matching change on the case an answer was given on still asks by it.
+
+1. **Own choices.** A title, subtitle or series answer is asked again only
+   when that field's own choices, or its own value in Audiobookshelf, changed.
+   A changed Book matching level still asks again, as before.
+2. **Earlier answers.** An answer given before this change was kept with the
+   choices of all three fields. It stays settled where none of the three
+   changed, or where its own field's choices did not and the reading it was
+   given on is still stored. An upgrade that rebuilds derived state removes
+   that reading, so there an earlier answer is asked once more when any of the
+   three changed.
+3. **Ignore.** A title, subtitle or series choice not yet written, on a field
+   since set to Ignore, is written without waiting for the other two.
+4. **Book matching changed around an upgrade.** An upgrade that rebuilds
+   derived state also removes the level an answer was given at. If the level
+   changes before the book is next read, only the field's own choices are
+   compared.
+
+**Effect on stored state.** No ledger or derived version moves. A kept half
+names the fields it covers, so both forms stay `decision-question-v1`.
+
+**Validation.** Within a release and across a regeneration, a series answer
+whose title choices change and a title answer whose series choices change are
+carried, and a field whose own choices change is asked again; the same for
+answers kept over all three fields, as decision 2 says; a series
+is asked again when Book matching changed the title choices since it was
+answered, on a later case, on the answered case when the book returns to it,
+and after a time on Ignore; a
+waiting title on Ignore is carried beside a series that is asked again.
+
+## Amendment: an answer still to be written is never dropped (#3013)
+
+- Status: accepted (2026-12-30, the owner's own answer)
+
+This amends steps 3 to 5 under "The question check" and the `asked_again`
+reason under "Attention", for every text field. When a new reading left a
+field with nothing to choose, the check read the owner's answer as settling
+it. An answer whose write was still waiting, with writes off, paused or not
+permitted, was then never written, while the page said the owner had decided
+the field.
+
+1. **Kept.** Where the new review offers no choice on a field, an answer still
+   to be written is carried as it stands, as on Ignore (#2721), when
+   Audiobookshelf holds the value the owner saw. It is written once, when
+   writing is allowed. It keeps its own question, so a later review that
+   offers choices again compares those.
+2. **Asked again.** Where Audiobookshelf holds another value, or the write
+   stopped or was retired, the field asks again although it offers no choice.
+   It names the earlier answer and why, and the owner enters a value or pins
+   the current one. A field on Ignore still never asks, but no longer reads as
+   decided by the owner.
+3. **Settled as before.** An answer with nothing left to write settles the
+   field: one already written, one whose value Audiobookshelf already holds
+   (unless its write stopped, which asks), a keep, and one the owner handed
+   back.
+4. **The book keeps a review** for such an answer when nothing else on it needs
+   the owner.
+5. **Answers an earlier upgrade dropped** are still in the record, so the next
+   check of their book follows this rule.
+
+Covers and descriptions chosen from the adviser keep their own rules.
+
+**Effect on stored state.** The derived version moves, for the Attention rule.
+No ledger format moves, and `carry_outcomes` keeps its closed set: on a field
+that offers no choice `question_changed` says the answer settles it, and the
+other three say its write was lost.
+
+**Validation.** Within a release and across a regeneration, a typed or chosen
+title is carried onto a review that offers none, twice, and written once; asks
+again over another library title and is answered by a typed value or a pin; is
+not asked where the library already holds it; and is compared with the choices
+it answered when they return. A kept title stays settled, Ignore never asks,
+a book with nothing else to decide keeps its review, and an answer an earlier
+build dropped is carried by the next upgrade.
 
 ## Amendment note: the ADR-0095 row edited in place (2026-11-26)
 

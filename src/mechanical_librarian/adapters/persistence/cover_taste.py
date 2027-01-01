@@ -81,6 +81,15 @@ _ELIGIBLE = (
 # new profile is built from choices made since (ADR-0108), so the count shown,
 # the 25/10 thresholds and Try again read exactly the decisions it keeps.
 _USABLE = _ELIGIBLE + " AND consideration.consideration_id IS NOT NULL"
+# Reading a work again carries its unwritten choice to the new comparison as
+# a selection of its own (ADR-0108). It is as old as the owner's own choice,
+# which it names: carried choices alone never pay for another build (#2979).
+_CHOSEN_AFTER = (
+    " AND COALESCE((SELECT original.rowid FROM human_decisions carried "
+    "JOIN owner_cover_selections original "
+    "ON original.decision_id=carried.carried_from "
+    "WHERE carried.decision_id=selection.decision_id),selection.rowid)>?"
+)
 _RECORD_KEYS = frozenset(
     {
         "corrections",
@@ -176,7 +185,7 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
         return self._usable()
 
     def _usable(self, after: int | None = None) -> int:
-        """The choices a build can use, or those recorded after `after`."""
+        """The choices a build can use, or those the owner made after `after`."""
         return cast(
             int,
             self._connection.execute(
@@ -184,7 +193,7 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
             ).fetchone()[0]
             if after is None
             else self._connection.execute(
-                f"SELECT count(*) {_USABLE} AND selection.rowid>?",
+                f"SELECT count(*) {_USABLE}{_CHOSEN_AFTER}",
                 (TASTE_MIN_ARTS, after),
             ).fetchone()[0],
         )
@@ -253,8 +262,17 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
         return build_id
 
     @local_operation
-    def schedule(self, now: int, configured: bool, daily_limit: int) -> bool:
-        """Request a cadence build when one is due (#1372 S9); say if one was."""
+    def schedule(
+        self, now: int, configured: bool, daily_limit: int, preparing: bool = False
+    ) -> bool:
+        """Request a cadence build when one is due (#1372 S9); say if one was.
+
+        While books are waiting (`preparing`) only a first profile is, since
+        the owner is told that it is being written. After an upgrade a build
+        would see only the choices whose works have been read, so a later one
+        waits for the rest rather than replace a profile made from more
+        (#2979).
+        """
         if not configured:
             return False
         with self._transaction("taste_schedule"):
@@ -274,9 +292,11 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
             # S9: kept rules that leave no rule, word or character to write
             # make a cadence build pointless, though it would still cost a
             # request.
-            budget = taste_budget(tuple(rule.text for rule in self._newest()[1]))
+            document, kept, _removed = self._newest()
+            budget = taste_budget(tuple(rule.text for rule in kept))
             if (
-                (last is not None and last[0] in {"requested", "running"})
+                (preparing and document is not None)
+                or (last is not None and last[0] in {"requested", "running"})
                 or scheduled >= TASTE_SCHEDULED_BUILDS_PER_DAY
                 or budget["rules"] <= 0
                 or budget["words"] <= 0
@@ -337,7 +357,8 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
     def claim(
         self, build_id: str, now: int, model: str, daily_limit: int
     ) -> TasteBuildFailure | None:
-        """Start one build and count its request before dispatch, or refuse it."""
+        """Start one build before dispatch, or refuse it; its charge counts
+        its request as it is sent (ADR-0120)."""
         with self._transaction("taste_claim"):
             refusal = self._refusal(now, daily_limit)
             changed = self._connection.execute(
@@ -353,13 +374,6 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
             ).rowcount
             if changed != 1:
                 return "interrupted"
-            if refusal is None:
-                self._connection.execute(
-                    "INSERT INTO reviewer_task_requests(task,day,requests,stopped) "
-                    "VALUES(?,?,1,NULL) "
-                    "ON CONFLICT(task,day) DO UPDATE SET requests=requests+1",
-                    (_TASK, _day(now)),
-                )
             return refusal
 
     @local_operation

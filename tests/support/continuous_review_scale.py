@@ -1660,6 +1660,9 @@ class _InstalledQualificationEnvironment:
                         "tls_certificate_file": str(self.certificate),
                         "tls_private_key_file": str(self.private_key),
                         "library_polling_interval_seconds": 60,
+                        # The rig stores proposal sets holding no level's
+                        # fields; at a wider one a start works them out again.
+                        "work_identity": "identifier",
                     },
                 }
             ),

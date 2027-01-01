@@ -12,7 +12,11 @@ from mechanical_librarian.application.cover_taste_contract import TASTE_OUTPUT_T
 from mechanical_librarian.application.cover_taste_judge_contract import (
     TASTE_JUDGE_OUTPUT_TOKENS,
 )
-from mechanical_librarian.application.reviewer_model_families import model_entry
+from mechanical_librarian.application.reviewer_model_families import (
+    EarlierModel,
+    ModelFamilyEntry,
+    model_entry,
+)
 from mechanical_librarian.domain.reviewer_access import (
     LabEngine,
     OpenRouterTaskSelection,
@@ -156,17 +160,47 @@ def lab_profile(engine: LabEngine, model: str, task: ReviewerTask) -> bytes:
     entry = model_entry(engine, model)
     if entry is None or task not in LAB_OUTPUT_TOKENS:
         raise ValueError("invalid lab reviewer model")
+    return _lab_profile(engine, entry, task)
+
+
+def _lab_profile(
+    engine: LabEngine, pins: ModelFamilyEntry | EarlierModel, task: ReviewerTask
+) -> bytes:
     return canonical_json(
         {
-            "effort": entry.effort,
+            "effort": pins.effort,
             "engine": engine,
             "max_tokens": LAB_OUTPUT_TOKENS[task],
-            "model": entry.model,
+            "model": pins.model,
             "schema_version": "lab-reviewer-profile-v1",
             "task": task,
-            "thinking": entry.thinking,
+            "thinking": pins.thinking,
         }
     ).encode("utf-8")
+
+
+def earlier_reviewers(
+    task: ReviewerTask, engine: str, model: str
+) -> tuple[tuple[str, bytes], ...]:
+    """The model and profile each earlier release asked `task` with for the
+    family that now runs `model`, newest first.
+
+    The owner chose the family, so an answer any of them gave is still that
+    choice's answer and is not paid for again (ADR-0112). An OpenRouter model
+    is the owner's own choice and has none.
+    """
+    if engine not in {"anthropic", "openai"}:
+        return ()
+    lab = cast("LabEngine", engine)
+    entry = model_entry(lab, model)
+    return (
+        ()
+        if entry is None
+        else tuple(
+            (earlier.model, _lab_profile(lab, earlier, task))
+            for earlier in entry.earlier
+        )
+    )
 
 
 def description_reviewer_identity(
@@ -183,6 +217,21 @@ def description_reviewer_identity(
     else:
         return None
     return model, hashlib.sha256(profile).hexdigest()
+
+
+class QuestionCharge(Protocol):
+    """One paid question's charge (ADR-0120), in whole nanodollars. `open`
+    commits the question's daily count, a paused service's check and its
+    worst case (None without a usable price) just before it is sent, or
+    raises and nothing is sent. Then exactly one of `settle`, with the
+    reported cost or None when the service confirmed none, or `release`,
+    when nothing was charged; neither raises, and each acts once."""
+
+    def open(self, worst_case: int | None) -> None: ...
+
+    def settle(self, cost: int | None) -> None: ...
+
+    def release(self) -> None: ...
 
 
 class ReviewerRunner(Protocol):
@@ -234,11 +283,13 @@ __all__ = [
     "OpenRouterPublicFailure",
     "OpenRouterReviewerError",
     "LAB_OUTPUT_TOKENS",
+    "QuestionCharge",
     "ReviewerDispatch",
     "ReviewerRunner",
     "ReviewerStatus",
     "ReviewerStatusReason",
     "description_reviewer_identity",
+    "earlier_reviewers",
     "lab_profile",
     "openrouter_profile",
     "openrouter_cover_profile",

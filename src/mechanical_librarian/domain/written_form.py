@@ -96,6 +96,25 @@ def front_matter_heading(value: str) -> bool:
     return key in FRONT_MATTER_HEADINGS
 
 
+# A heading that opens a section of a book: "Chapter One", "CHAPTER 1",
+# "Prologue", "Part I". It is read as one only on the book's own pages (#3076).
+_SECTION_HEADING: Final = re.compile(
+    r"(?:chapter|part|section|book|volume)\W*(?:[0-9]{1,3}|[ivxl]{1,6}|one|two|three"
+    r"|four|five|six|seven|eight|nine|ten)?|prologue|epilogue|introduction|foreword"
+    r"|preface|afterword|cover|half title(?: page)?|maps?|begin reading|start"
+    r"|(?:about|also by|by|other books by|books by) (?:the )?(?:author|publisher)s?"
+    r"|author'?s? note|a note (?:from|to|on) the (?:author|reader|text)"
+    r"|(?:[0-9]{1,3}|[ivxl]{1,6}|one)"
+)
+
+
+def page_heading(value: str) -> bool:
+    """Whether text the book's own pages show is a page's or a section's
+    heading, which names no book (#3076)."""
+    key = title_key(value).strip(" .:*-\u2013\u2014")
+    return front_matter_heading(value) or _SECTION_HEADING.fullmatch(key) is not None
+
+
 def name_key(value: str) -> str:
     """The written-form key of one creator name, in display order."""
     return _initials_fold(title_key(comma_inverted_name(value) or value))
@@ -118,6 +137,131 @@ def lists_written_alike(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
     return len(left) == len(right) and all(
         names_written_alike(a, b) for a, b in zip(left, right, strict=True)
     )
+
+
+# One person's name: words that each start with a capital, with at most a
+# one-word family name before a comma. Anything else may list two people.
+_ONE_NAME: Final = re.compile(
+    r"(?:[^\W\d_]+, *)?[^\W\d_][\w.'\u2019\-\u2010\u2011]*"
+    r"(?: +[^\W\d_][\w.'\u2019\-\u2010\u2011]*)*"
+)
+_NAME_JOINS: Final = frozenset("and avec con e en et i mit och og und with y".split())
+
+
+def _joined_initials_parted(value: str) -> str:
+    """A name with initials run together parted: "AB Reed" gives "A B Reed".
+
+    Only two or three capitals before a word that is not all capitals are
+    initials, so "Al Reed" and "AL REED" are left as they stand.
+    """
+    words = value.split()
+    return " ".join(
+        " ".join(word)
+        if 2 <= len(word) <= 3
+        and word.isalpha()
+        and word.isupper()
+        and not all(later.isupper() for later in words[index + 1 :])
+        else word
+        for index, word in enumerate(words)
+    )
+
+
+def names_one_person(left: str, right: str) -> bool:
+    """Whether two creator names are one person, when an identifier already
+    says their books are one (#2998).
+
+    Wider than `names_written_alike`, which decides what may be written: it
+    also reads initials run together ("AB Reed", "A. B. Reed") and one or two
+    middle names only one side gives ("Anna Reed", "Anna May Reed"). A middle
+    name counts only where each side is one person's name; two credits that
+    differ only in their initials' form still name the same people.
+    """
+    if names_written_alike(left, right):
+        return True
+    keys = [name_key(_joined_initials_parted(value)) for value in (left, right)]
+    if keys[0] == keys[1]:
+        return True
+    short, long = sorted((key.split() for key in keys), key=len)
+    return (
+        len(short) == 2
+        and 3 <= len(long) <= 4
+        and (short[0], short[1]) == (long[0], long[-1])
+        and all(len(word) > 1 for word in short)
+        and _NAME_JOINS.isdisjoint(long)
+        and not {short[0], short[1]} & set(re.findall(r"\w+", " ".join(long[1:-1])))
+        and all(
+            _ONE_NAME.fullmatch(value.strip())
+            and all(word[0].isupper() for word in value.split())
+            for value in (left, right)
+        )
+    )
+
+
+_NAME_TITLES: Final = frozenset(
+    "dr prof professor sir dame mr mrs ms jr sr phd md".split()
+)
+
+
+def names_may_be_one_person(left: str, right: str) -> bool:
+    """Whether two names could be one person's, where the books agree already.
+
+    Wider than `names_one_person`: a form of address or "Jr." is ignored, and
+    an initial stands for any name it begins ("L. Marsh", "Lena Marsh"). The
+    family names must be equal, and "Jr." is never "Sr.". It proves nothing on
+    its own; it only keeps a record from being called another book's (#2936).
+    """
+    if names_one_person(left, right):
+        return True
+    if {"jr", "sr"} <= {
+        part.strip(".,") for name in (left, right) for part in name_key(name).split()
+    }:
+        return False
+    short, long = sorted(
+        (
+            [
+                word
+                for part in name_key(_joined_initials_parted(value)).split()
+                if (word := part.strip(".,")) and word not in _NAME_TITLES
+            ]
+            for value in (left, right)
+        ),
+        key=len,
+    )
+    return (
+        len(short) > 1
+        and len(long) - len(short) <= 2
+        and _NAME_JOINS.isdisjoint((*short, *long))
+        and short[-1] == long[-1]
+        and all(
+            one == other or min(len(one), len(other)) == 1 and one[0] == other[0]
+            for one, other in zip(short[:-1], long, strict=False)
+        )
+    )
+
+
+def people_written_alike(
+    left: tuple[str, ...],
+    right: tuple[str, ...],
+    alike: Callable[[str, str], bool] = names_written_alike,
+) -> bool:
+    """Whether two creator lists name the same people, in any order: every
+    name on each side is matched, one to one, by a name written alike on the
+    other (#2901)."""
+    if len(left) != len(right):
+        return False
+    matched: dict[int, int] = {}
+
+    def assign(index: int, seen: set[int]) -> bool:
+        for other in range(len(right)):
+            if other in seen or not alike(left[index], right[other]):
+                continue
+            seen.add(other)
+            if other not in matched or assign(matched[other], seen):
+                matched[other] = index
+                return True
+        return False
+
+    return all(assign(index, set()) for index in range(len(left)))
 
 
 def written_span(text: str, other: str) -> str | None:
@@ -305,7 +449,10 @@ __all__ = [
     "front_matter_heading",
     "lists_written_alike",
     "name_key",
+    "names_one_person",
     "names_written_alike",
+    "page_heading",
+    "people_written_alike",
     "reads_as_series",
     "title_decorations",
     "title_key",

@@ -8,6 +8,10 @@
   profile, Bubblewrap sandbox, reviewer memory ceilings and device sign-in;
   what ADR-0024 and ADR-0041 still keep of the contained Codex reviewer
 - Superseded by: none
+- Amended by: [ADR-0120](0120-limit-what-the-reviewer-spends.md) (accepted
+  2026-12-27: the family table's stored-input prices, what a reply's usage is
+  read for, the service pause, and when a question left at a daily limit is
+  asked again while a monthly limit is set)
 
 ## Context
 
@@ -69,7 +73,9 @@ model ID that ran, as it does for OpenRouter today.
 When a lab releases a newer model in a family, a release updates the table.
 The newer model inherits the family's qualification without a new run
 (owner, 2026-11-29). A different tier is a different family and is qualified
-on its own.
+on its own. The table keeps the model and pins it replaced, and an answer that
+model gave is used instead of being paid for again (#2973, accepted 2026-12-29;
+[ADR-0112](0112-keep-the-reviewers-answers.md#amendment-a-release-never-asks-an-answered-question-again-2973)).
 
 The table holds only families whose current model accepts image input and
 strict structured output. OpenRouter keeps free model IDs for everything

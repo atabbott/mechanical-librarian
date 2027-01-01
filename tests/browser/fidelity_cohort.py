@@ -10,7 +10,7 @@ import zlib
 from collections import Counter
 from collections.abc import Mapping
 from copy import deepcopy
-from typing import cast
+from typing import Any, cast
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
@@ -19,10 +19,23 @@ from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp
 
 from mechanical_librarian.adapters.persistence.owner_settings import _settings_view
+from mechanical_librarian.application.configuration import (
+    ApplicationConfiguration,
+    LibraryConfiguration,
+    MediaMountConfiguration,
+    TargetConnectionConfiguration,
+)
 from mechanical_librarian.application.continuous_field_effects import (
     CONTINUOUS_FIELD_ACTIVITY_SCHEMA,
 )
 from mechanical_librarian.application.duplicate_works import REVIEW_DUPLICATES_SCHEMA
+from mechanical_librarian.application.file_census import (
+    CensusMount,
+    CensusResult,
+    FileCensus,
+    MountCensusStore,
+    census_mounts,
+)
 from mechanical_librarian.application.file_health import (
     FileHealthPage,
     FileHealthWork,
@@ -60,6 +73,7 @@ from mechanical_librarian.domain.audio_health import (
     AudioHealthObservation,
 )
 from mechanical_librarian.domain.automatic_refusal import AUTOMATIC_REFUSAL_TEXT
+from mechanical_librarian.domain.file_census import Gap
 from mechanical_librarian.domain.human_decision import HUMAN_DECISION_EVENT_SCHEMA
 from mechanical_librarian.domain.kindle_inspection import EBOOK_ENCRYPTED
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
@@ -75,6 +89,7 @@ from mechanical_librarian.interfaces.web.app import (
     METADATA_POLICY_NOTEBOOK_SCHEMA,
     METADATA_POLICY_TRANSITION_SCHEMA,
     REVIEW_TASTE_PROFILE_SCHEMA,
+    _running_build,
 )
 
 BUILD_IDENTITY = "a" * 64
@@ -2557,18 +2572,24 @@ def _duplicate_key(name: str) -> str:
 def _duplicate_copy(name: str, path: str, **facts: object) -> dict[str, object]:
     return {
         "asin": None,
+        # A work's own are its group's unless named (`_duplicate_group`).
+        "authors": [],
         "format": "EPUB",
         "isbn": None,
         "key": _duplicate_key(name),
         "language": "English",
         "library": "ebooks",
         "library_display_name": "Household ebooks",
+        "link_to": None,
         "narrators": [],
         "path": path,
+        "placement": "item",
         "publisher": None,
         "read": True,
         "running_seconds": None,
+        "same_as": None,
         "size_bytes": 1_800_000,
+        "title": None,
         "tracks": 1,
         "year": None,
     } | facts
@@ -2584,8 +2605,14 @@ def _duplicate_group(
     recommended: int | None = 0,
     kind: str = "ebook",
 ) -> dict[str, object]:
+    for member in members:
+        if member["placement"] == "item" and member["title"] is None:
+            member["title"] = title
+            member["authors"] = [DUPLICATE_AUTHORS[name]]
     return {
         "authors": [DUPLICATE_AUTHORS[name]],
+        "files_not_shown": 0,
+        "links_not_shown": 0,
         "format_reason": None,
         "key": _duplicate_key(name),
         "kind": kind,
@@ -2598,7 +2625,9 @@ def _duplicate_group(
 
 
 DUPLICATE_AUTHORS = {
+    "lamp": "Ruth Calloway",
     "salt": "Mara Venn",
+    "tidewater": "Ines Calder",
     "lanterns": "Petra Lund",
     "ferry": "Hal Okafor",
     "cartographer": "Lena Moreau",
@@ -2616,12 +2645,38 @@ def _duplicates(query: dict[str, list[str]]) -> dict[str, object]:
     """`GET /api/v1/library/duplicates` (#1342): one group per keep outcome
     the view words differently, across every tier. Two groups recommend a
     copy; the tie, the translation pair and Lanterns, whose AZW3 was never
-    read, recommend none, so each waits for a Keep. 1,287 items are not
-    compared."""
+    read, recommend none, so each waits for a Keep. The Lamplighter is two
+    works of other titles and authors that hold one file. The Tidewater Letters
+    (#1344) is one item in Audiobookshelf whose file is also held in a folder
+    not added, as an extra file inside the item and through a link. The
+    comparison of files is still running; 1,287 items are not compared, two
+    hold several books and none is their main file, and one file could not
+    be read."""
     assert set(query) <= {"match"}, query
     match = query.get("match", ["title_and_creator"])[0]
     assert match in {"title_and_creator", "title_and_creator_exact"}, match
     groups = [
+        # Two works of other titles and authors whose files are one (#1344).
+        _duplicate_group(
+            "lamp",
+            "The Lamplighter",
+            "same_file",
+            "added_first",
+            [
+                _duplicate_copy(
+                    "lamp-1",
+                    "/books/Ruth Calloway/The Lamplighter",
+                    size_bytes=2_200_000,
+                ),
+                _duplicate_copy(
+                    "lamp-2",
+                    "/books/R. Calloway/Lamplighter - Stories",
+                    title="Lamplighter: Stories",
+                    authors=["R. Calloway"],
+                    size_bytes=2_200_000,
+                ),
+            ],
+        ),
         _duplicate_group(
             "salt",
             "The Salt Road",
@@ -2641,6 +2696,49 @@ def _duplicates(query: dict[str, list[str]]) -> dict[str, object]:
                     isbn="9781914000123",
                     publisher="Hollin Press",
                     year="2021",
+                ),
+            ],
+        ),
+        _duplicate_group(
+            "tidewater",
+            "The Tidewater Letters",
+            "same_file",
+            "only_item",
+            [
+                _duplicate_copy(
+                    "tidewater-1",
+                    "/books/Ines Calder/The Tidewater Letters",
+                    link_to=_duplicate_key("tidewater-4"),
+                    size_bytes=2_400_000,
+                ),
+                _duplicate_copy(
+                    "tidewater-2",
+                    "/books/Downloads/The Tidewater Letters.epub",
+                    placement="not_added",
+                    read=False,
+                    language=None,
+                    same_as=_duplicate_key("tidewater-1"),
+                    size_bytes=2_400_000,
+                ),
+                _duplicate_copy(
+                    "tidewater-3",
+                    "/books/Ines Calder/The Tidewater Letters/"
+                    "The Tidewater Letters (1).epub",
+                    placement="inside_item",
+                    read=False,
+                    language=None,
+                    same_as=_duplicate_key("tidewater-1"),
+                    size_bytes=2_400_000,
+                ),
+                _duplicate_copy(
+                    "tidewater-4",
+                    "/books/Shelf/The Tidewater Letters.epub",
+                    placement="not_added",
+                    read=False,
+                    language=None,
+                    link_to=_duplicate_key("tidewater-1"),
+                    same_as=_duplicate_key("tidewater-1"),
+                    size_bytes=2_400_000,
                 ),
             ],
         ),
@@ -2752,9 +2850,11 @@ def _duplicates(query: dict[str, list[str]]) -> dict[str, object]:
         ),
     ]
     return {
+        "comparison": "in_progress",
         "groups": groups,
         "left_out": 1_287,
         "match": match,
+        "no_main_file": 2,
         "pairs": [
             {
                 "authors": ["June Asare"],
@@ -2764,6 +2864,7 @@ def _duplicates(query: dict[str, list[str]]) -> dict[str, object]:
         ],
         "resolved": [{"authors": ["Iris Vale"], "title": "Paper Moons"}],
         "schema_version": REVIEW_DUPLICATES_SCHEMA,
+        "unread_files": 1,
     }
 
 
@@ -2998,7 +3099,7 @@ def _names(path: str, query: dict[str, list[str]]) -> dict[str, object]:
 def _file_health_work(
     item: str, title: str, authors: tuple[str, ...] = ("Mara Venn",), **found: object
 ) -> FileHealthWork:
-    ebooks = {"locked", "kindle", "pdf", "shape"}
+    ebooks = {"locked", "kindle", "pdf", "shape", "folder"}
     library = "ebooks" if item in ebooks else "audiobooks"
     return FileHealthWork(
         "primary",
@@ -3084,6 +3185,9 @@ def _file_health_works() -> tuple[FileHealthWork, ...]:
             "shape", "Two Editions", excluded=("ebook_shape_not_prepared", None, False)
         ),
         _file_health_work(
+            "folder", "Low Tide", excluded=("several_ebook_files", "epub", False)
+        ),
+        _file_health_work(
             "untitled", "Untitled", excluded=("title_unreadable", None, True)
         ),
     ]
@@ -3097,10 +3201,12 @@ def _file_health_works() -> tuple[FileHealthWork, ...]:
 class _CohortFileHealthStore:
     def read_file_health(
         self,
-        libraries: tuple[tuple[str, str], ...] | None,
+        libraries: tuple[tuple[str, str, str], ...] | None,
         kind: str | None,
         limit: int,
         offset: int,
+        search: str | None = None,
+        library: str | None = None,
     ) -> FileHealthPage:
         listed = _file_health_works()
         kinds = [
@@ -3114,7 +3220,20 @@ class _CohortFileHealthStore:
         kept = [
             work
             for work, of in zip(listed, kinds, strict=True)
-            if kind is None or kind in of
+            if (kind is None or kind in of)
+            and (library is None or work.library == library)
+            and (
+                not search
+                or any(
+                    search in search_fold(field)
+                    for field in (
+                        work.title,
+                        *work.authors,
+                        work.library,
+                        _NAME_LIBRARIES[work.connection, work.library],
+                    )
+                )
+            )
         ]
         return FileHealthPage(
             counts, len(listed), len(kept), tuple(kept[offset : offset + limit])
@@ -3122,13 +3241,120 @@ class _CohortFileHealthStore:
 
 
 def _file_health(query: dict[str, list[str]]) -> dict[str, object]:
-    assert set(query) <= {"kind", "page"}, query
+    assert set(query) <= {"kind", "page", "q", "library"}, query
+    # The cohort preparation read names its libraries by display name.
+    selected = query["library"][0] if "library" in query else None
+    slugs = {label: name for (_, name), label in _NAME_LIBRARIES.items()}
     return read_file_health(
         _CohortFileHealthStore(),
         _NAME_LIBRARIES,
         query["kind"][0] if "kind" in query else None,
         int(query.get("page", ["1"])[0]),
+        query["q"][0] if "q" in query else None,
+        slugs.get(selected, selected) if selected else None,
     )
+
+
+# The files in the library folder (#1344), answered by the real read model over
+# two folders' stored results: every reason, one count of each kind, a name that
+# is markup, one no line can hold, one with a character that cannot be shown,
+# and enough files for a second page.
+_CENSUS_GAPS = (
+    Gap(b"Loose Pages.epub", 1_310_720, "not_added"),
+    *(
+        Gap(
+            f"Mara Venn/Low Tide/Low Tide {part}.epub".encode(),
+            size,
+            "several_in_item",
+            "Low Tide",
+        )
+        for part, size in (("2", 2_411_724), ("3", 1_887_437), ("4", 3_355_443))
+    ),
+    Gap(b"Mara Venn/Low Tide/Notes.kfx", 943_718, "format_not_read"),
+    Gap(b"N\xffrd/Salt \xff.epub", 734_003, "name_unreadable"),
+    Gap(
+        f"Unsorted/{UNBROKEN_TITLE_SEGMENT[:186]}/{HOSTILE_TEXT}.epub".encode(),
+        52_429,
+        "not_added",
+    ),
+    Gap(b"Unsorted/Winter Signals.epub", 1_992_294, "not_added"),
+    *(
+        Gap(
+            f"Volumes/Volume {number:03}.epub".encode(),
+            number * 104_858,
+            "not_added",
+        )
+        for number in range(1, 98)
+    ),
+)
+
+
+class _CohortCensusStore:
+    """Two folders in the configuration's order: audiobooks, then ebooks."""
+
+    def __init__(self, mounts: tuple[CensusMount, ...]) -> None:
+        self._audio, _ = (mount.key for mount in mounts)
+
+    def result(self, mount: str) -> CensusResult:
+        if mount == self._audio:
+            return CensusResult(
+                "", int(time.time()) - 86_000, "ready", 1_388, gaps=1, files=1_389
+            )
+        gaps = len(_CENSUS_GAPS)
+        return CensusResult(
+            "",
+            int(time.time()) - 7_800,
+            "ready",
+            4_212,
+            2,
+            1,
+            gaps,
+            4_212 + 3 + gaps - 3,
+            1,
+            1,
+            1,
+        )
+
+    def gaps(self, mount: str, after: int, limit: int) -> tuple[Gap, ...]:
+        if mount == self._audio:
+            return (Gap(b"Iris Vale/Bonus.epub", 419_430, "audiobooks_only"),)
+        return _CENSUS_GAPS[after : after + limit]
+
+    def close(self) -> None:
+        pass
+
+
+def _file_census(query: dict[str, list[str]]) -> dict[str, object]:
+    assert set(query) <= {"page"}, query
+    configuration = ApplicationConfiguration(
+        (
+            TargetConnectionConfiguration(
+                "primary", "https://abs.invalid", "/synthetic/primary.secret"
+            ),
+        ),
+        tuple(
+            LibraryConfiguration(name, "primary", f"id-{name}", "book", name, ())
+            for name in ("audiobooks", "ebooks")
+        ),
+        tuple(
+            MediaMountConfiguration(name, f"/media/{name}", f"/{name}", True)
+            for name in ("audiobooks", "ebooks")
+        ),
+        (),
+    )
+    store = _CohortCensusStore(census_mounts(configuration))
+
+    def unused(*_: object, **__: object) -> Any:
+        raise AssertionError("the page only reads the stored result")
+
+    return FileCensus(
+        configuration,
+        open_store=lambda create: cast("MountCensusStore", store),
+        open_catalogue=unused,
+        walk=unused,
+        still_there=unused,
+        works=lambda: {("primary", "ebooks"): 4_020, ("primary", "audiobooks"): 311},
+    ).read(_NAME_LIBRARIES, int(query.get("page", ["1"])[0]))
 
 
 def with_formatted_copies(payload: object) -> object:
@@ -3346,9 +3572,10 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                 ],
             }
         )
-        return _settings_view(document, {}).model_dump(
+        view = _settings_view(document, {}).model_dump(
             mode="json", exclude={"document": {"schema_version"}}
         )
+        return {**view, "running": _running_build().model_dump()}
     if path == "/api/v1/review-preparation":
         return {
             "schema_version": REVIEW_PREPARATION_SCHEMA,
@@ -3425,6 +3652,8 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
         return _duplicates(query)
     if path == "/api/v1/library/file-health":
         return _file_health(query)
+    if path == "/api/v1/library/file-census":
+        return _file_census(query)
     if path.startswith("/api/v1/library/names"):
         return _names(path, query)
     if path == "/api/v1/covers":
@@ -3869,6 +4098,24 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
     # library has had no regeneration, so there is none (#2039).
     if path == "/api/v1/upgrade-notice":
         return {"schema_version": UPGRADE_NOTICE_SCHEMA, "notice": None}
+    # Activity, Attention, covers and Settings read the reviewer's month; the
+    # cohort's owner has set no monthly limit (#2278).
+    if path == "/api/v1/reviewer-spending":
+        return {
+            "estimates": [],
+            "left": None,
+            "limit": None,
+            "month": "2026-12",
+            "reached": None,
+            "read": None,
+            "revision": 0,
+            "taste": {"build": None, "suggestions_held": False},
+            "unconfirmed": {"amount": 0, "questions": 0},
+            "unpriced_questions": 0,
+            "unpriced_tasks": [],
+            "used": 0,
+            "waiting": None,
+        }
     if path.startswith("/api/v1/activity/") and path.endswith("/transitions"):
         after_sequence = int(query.get("after_sequence", ["0"])[0])
         transitions = [

@@ -12,7 +12,7 @@ import sys
 import threading
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
@@ -34,7 +34,6 @@ from mechanical_librarian.application.operations import StageTimer
 from mechanical_librarian.application.review_pipeline import (
     preparation_failure_reference,
 )
-from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.audio_health import (
     AWAITING_OWNER_QUALIFICATION,
     derive_audio_health,
@@ -47,7 +46,6 @@ from mechanical_librarian.domain.audio_inspection import (
     AudioSidecarRefusal,
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
-    owner_band_recordings,
     recording_runtime_refused,
 )
 from mechanical_librarian.domain.automatic_refusal import AUTOMATIC_REFUSAL_TEXT
@@ -73,6 +71,12 @@ from mechanical_librarian.domain.field_effect import (
     decision_value_kind,
 )
 from mechanical_librarian.domain.field_outcomes import language_is_unknown
+from mechanical_librarian.domain.genre_list import (
+    AppliedGenreAnswer,
+    EffectiveGenreList,
+    GenreAnswerSkipped,
+    apply_genre_answer,
+)
 from mechanical_librarian.domain.human_decision import (
     HUMAN_DECISION_EVENT_KINDS,
     OWNER_NAMES_DESTINATIONS,
@@ -101,13 +105,17 @@ from mechanical_librarian.domain.human_decision import (
     owner_text,
     owner_value_suggestions,
     pinned_field_fingerprint,
+    policy_ignored_proposal,
     preserved_description,
     series_enterable,
     series_writable,
     target_value,
 )
 from mechanical_librarian.domain.library_visit import ListingPositions
-from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
+from mechanical_librarian.domain.metadata_policy import (
+    ResolvedMetadataPolicy,
+    destinations_for,
+)
 from mechanical_librarian.domain.metadata_report import (
     PREPARED_EBOOK_FORMATS,
     ClaimKind,
@@ -142,6 +150,7 @@ from mechanical_librarian.domain.proposal_set import (
     audiobook_review_scope,
     canonical_target_fields,
     case_series_names,
+    level_fill_evidence,
     malformed_identifier,
     subtitle_restates_series,
 )
@@ -194,9 +203,10 @@ from mechanical_librarian.domain.value_flags import value_flags
 # v21: a recording a stated runtime admitted says why in
 # `recording_match_basis` (#1300).
 # v22: `cover_choice_written` is gone; a closed cover's reason says why (#2611).
-ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v22"]
+# v23: a cover from a linked record names no match reason of its own (ADR-0104).
+ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v23"]
 REVIEW_CASE_DETAIL_SCHEMA: Final[ReviewCaseDetailSchemaVersion] = (
-    "review-case-detail-v22"
+    "review-case-detail-v23"
 )
 
 ReviewCaseEvidenceSchemaVersion = Literal["review-case-evidence-v6"]
@@ -248,32 +258,10 @@ _CURRENT_VALUE_REFUSAL_TEXT = {
     "candidate_credit_prefixed": 'The current value starts with a credit label such as "Narrated by", so it is never confirmed for you.',
     "candidate_promotional_title": 'The current title carries an announcement such as "Now a Major Motion Picture", so it is never confirmed for you.',
 }
-# An audiobook's regional language tag is never respelled for you (#1496), so
-# the field says why instead of "no more specific reason is known" (#1593).
-_AUDIOBOOK_LANGUAGE_REGION_TEXT = (
-    "The current value names the same language with a region. Dropping the "
-    "region is never done for you on audiobooks; choose the plain language "
-    "yourself if you want it."
-)
-
 # The same reason leaves out a cover and an unconfirmed narrator credit. The
 # cover keeps its own words, so only the credit is named (#2326).
 _NARRATORS_UNCONFIRMED_TEXT = "No source confirms narrators for this recording."
 
-# Only the owner's link keeps the recording, so nothing it reaches is decided
-# for them (#2220).
-_OWNER_BAND_TEXT = (
-    "The recording you linked has a different running time from your files, "
-    "so this is left to you."
-)
-# What an optional field says beside a reason that leaves it to the owner for
-# their link, where "No review is needed" would contradict it (#2220).
-_LEFT_BY_LINK_TEXTS = (
-    _OWNER_BAND_TEXT,
-    AUTOMATIC_REFUSAL_TEXT["owner_link_unqualified"],
-)
-_LEFT_BY_LINK_CHOICE_TEXT = "You can keep the current value or choose a proposed one."
-_LEFT_BY_LINK_COVER_TEXT = "You can keep the current cover or choose another one."
 
 CoverReadObservation = tuple[tuple[str, str], frozenset[tuple[str, str, str, str]]]
 
@@ -281,6 +269,16 @@ CoverReadObservation = tuple[tuple[str, str], frozenset[tuple[str, str, str, str
 if TYPE_CHECKING:
     from mechanical_librarian.application.duplicate_works import DuplicateCandidates
     from mechanical_librarian.application.file_health import FileHealthPage
+    from mechanical_librarian.application.genre_answers import (
+        GenreAnswerApplicationRow,
+        GenreAnswerWorkState,
+    )
+    from mechanical_librarian.application.genre_lists import (
+        GenreListChangeOutcome,
+        GenreListChangeRequest,
+        GenreNameUse,
+        GenreWork,
+    )
     from mechanical_librarian.application.name_variants import (
         NameGroupsPage,
         NameRole,
@@ -447,6 +445,9 @@ class CurrentReviewCaseSnapshot:
     # again, and the earlier answer's source, outcome, value, the target
     # field its case showed and the day it was given (contract #2039 3.2).
     asked_again_answers: tuple[str, ...] = ()
+    # Those whose answer still had a value to write, lost on a field that
+    # offers no choice: asked all the same (#3013).
+    lost_answer_destinations: tuple[str, ...] = ()
     # The cover asked again here names an earlier choice whose preview the
     # earlier-choice route serves (#2154, Q2 B).
     earlier_cover_picture: bool = False
@@ -890,13 +891,17 @@ class ReviewLibraryStore(Protocol):
         self, review_case_id: str, consideration_id: str, decision_id: str
     ) -> tuple[str, str, str] | None: ...
     def read_cover_calibration(self) -> tuple[CalibrationRow, ...]: ...
-    def read_duplicate_candidates(self) -> DuplicateCandidates: ...
+    def read_duplicate_candidates(
+        self, also: frozenset[tuple[str, str, str]] = ...
+    ) -> DuplicateCandidates: ...
     def read_file_health(
         self,
-        libraries: tuple[tuple[str, str], ...] | None,
+        libraries: tuple[tuple[str, str, str], ...] | None,
         kind: str | None,
         limit: int,
         offset: int,
+        search: str | None = None,
+        library: str | None = None,
     ) -> FileHealthPage: ...
     def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]: ...
     def read_name_groups(
@@ -911,6 +916,64 @@ class ReviewLibraryStore(Protocol):
         limit: int,
         offset: int,
     ) -> NameWorksPage: ...
+    def read_genre_list(self, library: str) -> tuple[int, EffectiveGenreList]: ...
+    def read_genre_name_uses(self, library: str) -> tuple[GenreNameUse, ...]: ...
+    def read_genre_works(
+        self, library: str, name_token: str, limit: int, offset: int = 0
+    ) -> tuple[int, tuple[GenreWork, ...]]: ...
+    def record_genre_list_change(
+        self,
+        request: GenreListChangeRequest,
+        idempotency_digest: str,
+        created_at: int,
+    ) -> GenreListChangeOutcome: ...
+    def read_genre_answer_listing(
+        self,
+        library: str,
+        token: str,
+        name_key: str,
+        genres: tuple[str, ...] | None,
+        limit: int,
+    ) -> tuple[int, tuple[tuple[str, str, str | None], ...]]: ...
+    def read_genre_held_forms(self, library: str, token: str) -> tuple[str, ...]: ...
+    def genre_answer_application(
+        self,
+        *,
+        idempotency_digest: str | None = None,
+        application_id: str | None = None,
+    ) -> GenreAnswerApplicationRow | None: ...
+    def latest_genre_answer_application(
+        self, library: str, name_key: str, genres: tuple[str, ...] | None
+    ) -> GenreAnswerApplicationRow | None: ...
+    def begin_genre_answer_application(
+        self, application: GenreAnswerApplicationRow
+    ) -> None: ...
+    def record_genre_answer_skip(
+        self,
+        application_id: str,
+        work: tuple[str, str],
+        position: int,
+        review_case_id: str | None,
+        outcome: str,
+        recorded_at: int,
+    ) -> None: ...
+    def genre_answer_work_states(
+        self, application_id: str
+    ) -> tuple[GenreAnswerWorkState, ...]: ...
+    def genre_answer_work_outcome(
+        self, application_id: str, work: tuple[str, str]
+    ) -> tuple[str, str | None] | None: ...
+    def genre_answer_hold(
+        self, connection: str, library: str, item: str
+    ) -> str | None: ...
+    def current_work_review_case(
+        self, connection: str, library: str, item: str
+    ) -> str | None: ...
+    def get_review_case(self, review_case_id: str) -> str: ...
+    def review_case_level_offer(self, review_case_id: str) -> str | None: ...
+    def review_case_genre_list_current(self, review_case_id: str) -> bool: ...
+    def genres_ignored(self, library: str) -> bool: ...
+    def field_effect_paused(self) -> bool: ...
 
 
 class HumanDecisionStore(CurrentReviewCaseStore, Protocol):
@@ -945,6 +1008,8 @@ class HumanDecisionStore(CurrentReviewCaseStore, Protocol):
         *,
         cover_consideration_id: str | None = None,
         cover_confirmation: dict[str, object] | None = None,
+        applied: AppliedGenreAnswer | None = None,
+        pinned_over: tuple[str | None] | None = None,
     ) -> str: ...
 
 
@@ -1412,16 +1477,19 @@ _POLICY_CATEGORY_BY_DESTINATION: Mapping[str, str] = MappingProxyType(
 
 
 def _ask_destinations(
-    snapshot: CurrentReviewCaseSnapshot, proposals: tuple[dict[str, object], ...]
+    snapshot: CurrentReviewCaseSnapshot,
+    proposals: tuple[dict[str, object], ...],
+    media_kind: str,
 ) -> frozenset[str]:
-    """The proposed destinations the live policy sets to Ask me (#1707)."""
+    """The proposed destinations the live policy asks about for this medium (#1707)."""
     if snapshot.resolved_policy_document is None:
         return frozenset()
     try:
-        postures = dict(
+        postures = destinations_for(
             ResolvedMetadataPolicy.from_data(
                 json.loads(snapshot.resolved_policy_document)
-            ).destinations
+            ),
+            media_kind,
         )
     except Exception as error:
         raise ReviewWebError("unavailable") from error
@@ -1600,6 +1668,8 @@ def _classify_field(
     # A choice no offered value answers is optional too: neither the choice
     # nor an abstention asks about it, while a pause still does (#2252).
     offer = dict(snapshot.offer_rules).get(destination)
+    # An answer whose write was lost asks with nothing to choose (#3013).
+    lost_answer = _lost_answer_asks(snapshot, proposal)
     # The measured stage's decision over a current comparison: a suggested
     # switch is optional work, never attention, and a hold (a title naming
     # another book, or a current cover whose sources do) asks (#1363 S9,
@@ -1657,6 +1727,7 @@ def _classify_field(
             )
             and bool(actions)
         )
+        or lost_answer
         or not repeated
         and (
             (
@@ -1753,7 +1824,7 @@ def _classify_field(
         # asks it again here, ahead of Automatic's abstention or decision
         # (ADR-0108, Attention; contract #2039 3.2).
         asked_again=destination in snapshot.asked_again_destinations
-        and bool(actions)
+        and (bool(actions) or lost_answer)
         and not _automatic_settles(snapshot, destination),
     )
     decided = classify(has_human_decision=other_human or own_answer)
@@ -1893,10 +1964,12 @@ def _other_human(
     return (
         decision is not None
         # With nothing to choose, an answer from elsewhere settles its field
-        # unless Automatic's decision does, under an open Resume (C2b-18).
+        # unless Automatic's decision does, under an open Resume (C2b-18), or
+        # its write was lost (#3013).
         or (
             _record_answered_elsewhere(snapshot, destination)
             and not actions
+            and destination not in snapshot.lost_answer_destinations
             and automatic_decision is None
         )
         # A field the question check left waiting reads as the owner's
@@ -1958,6 +2031,17 @@ def _record_answered_elsewhere(
         and destination not in snapshot.own_answer_destinations
         and all(row[0] != destination for row in snapshot.pins)
     )
+
+
+def _lost_answer_asks(
+    snapshot: CurrentReviewCaseSnapshot, proposal: dict[str, object]
+) -> bool:
+    """Whether the field asks again over the owner's answer that was still to
+    be written and could not be carried here, though the case offers no choice
+    (#3013). A field on Ignore is never asked."""
+    return proposal[
+        "destination"
+    ] in snapshot.lost_answer_destinations and not policy_ignored_proposal(proposal)
 
 
 def _owner_authored(selection: object) -> bool:
@@ -2274,7 +2358,7 @@ class InspectCurrentReviewCase:
             cover_is_current=cover_is_current,
             cover_refresh_required=cover_refresh_required,
             cover_undecided=cover_undecided,
-            ask_destinations=_ask_destinations(snapshot, proposals),
+            ask_destinations=_ask_destinations(snapshot, proposals, case.media_kind),
         )
         for proposal in proposals:
             projected = self._field(context, proposal)
@@ -2445,7 +2529,7 @@ class InspectCurrentReviewCase:
             target_fields[destination],
             automatic_decision,
             evidence,
-            cast("dict[str, object]", proposal.get("lineage", {})),
+            _level_admitted(context, destination, proposal, alternatives),
         )
         authored_selection = _authored_description_selection(snapshot, destination)
         if authored_selection is not None:
@@ -2513,7 +2597,10 @@ class InspectCurrentReviewCase:
         # availability is a separate exact-proposal contract; an empty
         # action list is context-only, never an implied choice envelope.
         has_owner_action = (
-            bool(actions) or cover_preparation_available or pin_state == "changed"
+            bool(actions)
+            or cover_preparation_available
+            or pin_state == "changed"
+            or _lost_answer_asks(snapshot, proposal)
         )
         needs_attention = classification.needs_attention and has_owner_action
         # A pinned field sits where it would sit without the pin (#1346).
@@ -2528,7 +2615,16 @@ class InspectCurrentReviewCase:
         )
         if inventory_role == "omitted":
             return None
-        if inventory_role == "contextual":
+        if inventory_role == "contextual" and not (
+            destination in {"subtitle", "publisher"}
+            and classification.cause == "nothing_to_decide"
+            and pin_state is None
+            and owner_control is not None
+            and owner_control["entry"] is not None
+            and type(owner_control["current"]) is str
+            and bool(owner_control["current"])
+            and not policy_ignored_proposal(proposal)
+        ):
             owner_control = None
         return self._field_document(
             context,
@@ -2566,7 +2662,10 @@ class InspectCurrentReviewCase:
                 context.case,
                 destination,
                 pin_state,
-                change_waiting=destination in snapshot.change_waiting_destinations,
+                # So does an earlier case's answer shown while its write is in
+                # flight (#2264): the store refuses a pin over it.
+                change_waiting=destination in snapshot.change_waiting_destinations
+                or (decision is None and shown is not None),
             ),
         )
 
@@ -2774,6 +2873,7 @@ class InspectCurrentReviewCase:
             case = ReviewCase.create_from_data(
                 json.loads(snapshot.case_document)["case"]
             )
+            destinations = destinations_for(policy, case.media_kind)
             outcome_set = (
                 None
                 if snapshot.final_outcome_document is None
@@ -2793,7 +2893,6 @@ class InspectCurrentReviewCase:
                 if outcome_set is None
                 else {value.destination: value for value in outcome_set.outcomes}
             )
-            owner_band = bool(owner_band_recordings(report))
             fields = detail["fields"]
             assert type(fields) is list
             for field in fields:
@@ -2809,7 +2908,7 @@ class InspectCurrentReviewCase:
                     )
                 advice = field.get("description_advice")
                 if (
-                    dict(policy.destinations).get(category) != "automatic"
+                    destinations.get(category) != "automatic"
                     or field["human_decision"] is not None
                     or field["automatic_decision"] is not None
                     # An admitted automatic description is its evaluation.
@@ -2856,19 +2955,8 @@ class InspectCurrentReviewCase:
                     destination,
                     destination in snapshot.automatic_safety_suspended_destinations
                     or destination in snapshot.suspended_destinations,
-                    owner_band and _withheld_by_owner_band(field, outcome, destination),
                 )
                 field["automatic_withheld_reason"] = withheld
-                if (
-                    field["classification"] == "owner_choosable"
-                    and withheld is not None
-                    and withheld.endswith(_LEFT_BY_LINK_TEXTS)
-                ):
-                    field["classification_reason"] = (
-                        _LEFT_BY_LINK_COVER_TEXT
-                        if destination == "cover"
-                        else _LEFT_BY_LINK_CHOICE_TEXT
-                    )
         except Exception as error:
             raise ReviewWebError("unavailable") from error
         return detail
@@ -3283,8 +3371,27 @@ class RecordHumanDecision:
         consideration_id: str | None = None,
         cover_confirmation: dict[str, object] | None = None,
         offered_alternatives_digest: str | None = None,
+        applied: AppliedGenreAnswer | None = None,
+        pinned_over: tuple[str | None] | None = None,
     ) -> dict[str, object]:
+        """Record one owner decision through every guard of the case page.
+
+        ``pinned_over`` holds the owner's decision the page showed for a field
+        it pins, or None for none (#3017); a retry of a recorded pin replays.
+
+        With ``applied`` (#1347), ``selected_value`` must be None: the value
+        is the work's current genres with the answer applied, formed here from
+        the current value the validation reads, and a work the answer cannot
+        change is refused with its skip (`changed`, `no_other_genre` or
+        `full`). No owner wait is timed: one press decides many works.
+        """
         try:
+            if applied is not None and (
+                selected_value is not None
+                or outcome != "owner_entered"
+                or destination != "genres"
+            ):
+                raise ReviewWebError("invalid")
             idempotency_digest = HumanDecision.idempotency_digest_for(idempotency_key)
             try:
                 replay_document = self._repository.find_human_decision(
@@ -3374,10 +3481,14 @@ class RecordHumanDecision:
             previous = None
             written: tuple[object] | None = None
             if outcome == "owner_entered":
-                # A contextual row offers no owner entry, so it takes none.
-                if any(
+                # Only the narrow contextual editor presented by the current
+                # read model accepts entry. An applied genre answer is not
+                # one typed there: a work holds
+                # the name whether or not a source offers it genres (#1347).
+                if applied is None and any(
                     field["destination"] == destination
                     and field["inventory_role"] == "contextual"
+                    and field["owner_control"] is None
                     for field in cast(
                         "list[dict[str, object]]",
                         InspectCurrentReviewCase(self._repository).run(review_case_id)[
@@ -3409,6 +3520,32 @@ class RecordHumanDecision:
                     ).get(destination)
                 except Exception as error:
                     raise ReviewWebError("persistence") from error
+            elif destination == "authors" and outcome in {"accept", "keep_current"}:
+                # On the case that wrote its authors, a keep or accept must read
+                # back beside what that write left (#2884).
+                try:
+                    written_values = dict(
+                        self._repository.written_field_values(review_case_id)
+                    )
+                except Exception as error:
+                    raise ReviewWebError("persistence") from error
+                if destination in written_values:
+                    written = (written_values[destination],)
+            if applied is not None:
+                try:
+                    selected_value = {
+                        "kind": decision_value_kind(destination),
+                        "value": list(
+                            apply_genre_answer(
+                                target_value(case, destination)
+                                if written is None
+                                else written[0],
+                                applied.answer,
+                            )
+                        ),
+                    }
+                except GenreAnswerSkipped as skipped:
+                    raise ReviewWebError(skipped.outcome) from None
             try:
                 # The field's offer as it stands now; the store reads it again
                 # inside the write (#1355, S10).
@@ -3431,6 +3568,7 @@ class RecordHumanDecision:
                 occurred_at=self._clock(),
                 previous=previous,
                 written=written,
+                answer=None if applied is None else applied.answer,
             )
             if outcome == "keep_current" and self._keep_refused(
                 review_case_id, offer, proposal_id
@@ -3442,6 +3580,8 @@ class RecordHumanDecision:
                         decision,
                         cover_consideration_id=consideration_id,
                         cover_confirmation=cover_confirmation,
+                        applied=applied,
+                        pinned_over=pinned_over,
                     )
                 )
             except HumanDecisionError:
@@ -3451,7 +3591,8 @@ class RecordHumanDecision:
             if stored.request_digest != decision.request_digest:
                 raise ReviewWebError("persistence")
             if (
-                type(ready_at) is int
+                applied is None
+                and type(ready_at) is int
                 and ready_at >= 0
                 and stored.occurred_at >= ready_at
             ):
@@ -4210,33 +4351,6 @@ _REASON_CONDITIONS: Final[Mapping[str, AutomaticWithheldCondition]] = MappingPro
 )
 
 
-def _withheld_by_owner_band(
-    field: Mapping[str, Any], outcome: ShadowFieldOutcome | None, destination: str
-) -> bool:
-    """Whether Automatic would decide the field but for the owner's band (#2220).
-
-    Its value is settled and the change is one Automatic is offered for; a
-    cover's is the one its comparison would set. A field with nothing to
-    choose leaves nothing to the owner, so it keeps its usual words. Asked only
-    of a report whose recording the owner's link alone keeps.
-    """
-    if not field["decision_actions"]:
-        return False
-    if destination == "cover":
-        return _cover_stage_outcome(destination, field.get("cover_consideration")) in {
-            "fill",
-            "replace",
-        }
-    return (
-        outcome is not None
-        and outcome.disposition == "manual"
-        and outcome.reason_code
-        in {"unique_supported_candidate", "unique_supported_preservation"}
-        and f"{outcome.policy_category}:{outcome.policy_option}"
-        in audiobook_decision_qualification.F46_PASSING_AUTOMATIC_OPTIONS
-    )
-
-
 # Why Automatic leaves a field whose value changed in Audiobookshelf since
 # the product last set it (ADR-0085, Amendment 7).
 LIBRARY_EDIT_HELD_TEXT = (
@@ -4249,7 +4363,6 @@ def _automatic_withheld(
     outcome: ShadowFieldOutcome | None,
     destination: str,
     paused: bool,
-    owner_band: bool = False,
 ) -> tuple[str | None, AutomaticWithheldCondition | None]:
     """Say why a field was not changed for you, and which condition that states.
 
@@ -4259,16 +4372,8 @@ def _automatic_withheld(
     """
     condition: AutomaticWithheldCondition | None = None
     message: str | None
-    if owner_band:
-        message = _OWNER_BAND_TEXT
-    elif outcome is None:
+    if outcome is None:
         message = "Automatic has no record for this field."
-    elif (
-        destination == "language"
-        and "language_display_name" in field.get("notices", ())
-        and (outcome.policy_option or "").endswith("audiobook_language_replace")
-    ):
-        message = _AUDIOBOOK_LANGUAGE_REGION_TEXT
     elif (
         not field["proposed_values"]
         and outcome.reason_code in _CURRENT_VALUE_REFUSAL_TEXT
@@ -4493,7 +4598,11 @@ def _owner_control(
         "names": names,
         "series": series,
         "clear": entered and destination in CLEARABLE_DESTINATIONS,
-        "current": current if entered else None,
+        # The page compares written authors with what it may offer back, entry
+        # paused or not (#2884).
+        "current": current
+        if entered or (destination == "authors" and destination in written)
+        else None,
         "withdraw": withdraw,
     }
 
@@ -4509,6 +4618,52 @@ def _corroboration_source_labels(
     return provider_source_labels(report, references)
 
 
+def _level_admitted(
+    context: _ReviewCaseReadContext,
+    destination: str,
+    proposal: Mapping[str, object],
+    alternatives: list[dict[str, object]],
+) -> Collection[str]:
+    """The alternatives only the Book matching level admits.
+
+    A substituted offer names its own (#1355). A field the level filled is
+    live, so its records are read from the report (#2899).
+    """
+    if "lineage" in proposal:
+        return cast("dict[str, object]", proposal["lineage"])
+    evidence = level_fill_evidence(
+        context.report, context.case.proposal_set, TargetDestination(destination)
+    )
+    if evidence is None:
+        return ()
+    references = evidence.references()
+    return {
+        cast("str", alternative["alternative_id"])
+        for alternative in alternatives
+        if references.intersection(
+            cast("list[str]", alternative["evidence_references"])
+        )
+    }
+
+
+def _recommendation_reason(
+    alternative: dict[str, object],
+    result: dict[str, object],
+    automatic_decision: dict[str, object] | None,
+) -> str:
+    """Why Automatic's choice is recommended. An audiobook's date may be
+    written as its year, so the card holds more than is written (#2992)."""
+    offered = cast("dict[str, object]", alternative["value"]).get("value")
+    selected = (automatic_decision or {}).get("selected_value")
+    if (
+        result.get("destination") == "publishedDate"
+        and type(selected) is dict
+        and selected.get("value") != offered
+    ):
+        return "Your settings write this date as its year."
+    return "Your settings choose this value."
+
+
 def _choice_contexts(
     alternatives: list[dict[str, object]],
     result: dict[str, object],
@@ -4516,14 +4671,14 @@ def _choice_contexts(
     target: dict[str, object],
     automatic_decision: dict[str, object] | None = None,
     evidence: dict[str, dict[str, str | None]] | None = None,
-    lineage: Mapping[str, object] | None = None,
+    level_admitted: Collection[str] = (),
 ) -> list[dict[str, object]]:
     """Project retained proposal lineage into owner-readable choice context.
 
-    ``lineage`` names the alternatives Book matching offers (#1355): their
-    ``match_basis`` is ``title_and_author``, and every other choice's is null.
+    ``level_admitted`` names the alternatives only Book matching admits (#1355):
+    their ``match_basis`` is ``title_and_author``, and every other choice's is
+    null.
     """
-    lineage = {} if lineage is None else lineage
     local_value_present = target.get("state") == "value" and _current_value_present(
         target.get("value")
     )
@@ -4639,12 +4794,14 @@ def _choice_contexts(
                 "limitations": _choice_limitations(alternative, result),
                 "rationale": _choice_rationale(rows),
                 "recommendation": "recommended" if recommended else "no_recommendation",
-                "recommendation_reason": (
-                    "Your settings choose this value." if recommended else ""
-                ),
+                "recommendation_reason": _recommendation_reason(
+                    alternative, result, automatic_decision
+                )
+                if recommended
+                else "",
                 "selection": "proposed",
                 "match_basis": "title_and_author"
-                if alternative_id in lineage
+                if alternative_id in level_admitted
                 else None,
             }
         )

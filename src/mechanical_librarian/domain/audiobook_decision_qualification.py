@@ -33,7 +33,7 @@ from mechanical_librarian.domain.work_identity import closed_creator_display_pos
 
 # Retained wire name: SHA-256 of the canonical current authority object only.
 F46_QUALIFICATION_MANIFEST_SHA256: Final[str | None] = (
-    "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+    "a729c015bcb4a8bc119443d6bd13aed5f47aa170d1a2c3f504b741b80a01c157"
 )
 
 _FIELD_OPTIONS: Final = {
@@ -84,7 +84,11 @@ def _operations(destination: str, option: str) -> tuple[str, ...]:
     ):
         return ("fill", "preserve")
     if option in {"add", "add_qualified"}:
-        return ("fill", "preserve", "normalize", "add")
+        # Tidy and add renames genres through the genre list and removes the
+        # names it leaves out, so its genres can also replace (#1347).
+        return ("fill", "preserve", "normalize", "add") + (
+            ("replace",) if destination == "genres" else ()
+        )
     if destination == "asin":
         return ("fill", "preserve", "normalize", "replace_invalid", "replace_recording")
     if destination == "isbn":
@@ -218,6 +222,18 @@ def identity_for_effect(
     return identity if identity in F46_AUDIOBOOK_IDENTITIES else None
 
 
+def written_audiobook_date(policy_option: object, value: object) -> object:
+    """The date an audiobook decision writes: under Year, its year alone.
+
+    Year fills an empty audiobook date with the year of the work's first
+    publication, however finely the sources date it (#2992). Every other
+    option, and an ebook, writes the elected date as it stands.
+    """
+    if policy_option == "year:audiobook_publisheddate_fill" and type(value) is str:
+        return value[:4]
+    return value
+
+
 def narrator_cast_disjoint(local: tuple[str, ...], product: tuple[str, ...]) -> bool:
     """Whether a recording's own narrator credits share no member with a product's.
 
@@ -286,7 +302,9 @@ F46_PASSING_AUTOMATIC_OPTIONS: Final[frozenset[str]] = frozenset(
         "contributor_names:preserve:audiobook_authors_normalize",
         "contributor_names:preserve:audiobook_authors_preserve",
         "contributor_names:preserve:audiobook_authors_replace",
+        "cover_order:fixed_source_order:audiobook_cover_fill",
         "date_precision:full_date:audiobook_publisheddate_fill",
+        "date_precision:year:audiobook_publisheddate_fill",
         "description_fill:replace_safe_plain_text:audiobook_description_replace",
         "description_fill:replace_safe_plain_text:audiobook_description_fill",
         "description_fill:replace_safe_plain_text:audiobook_description_preserve",
@@ -297,7 +315,9 @@ F46_PASSING_AUTOMATIC_OPTIONS: Final[frozenset[str]] = frozenset(
         "explicit:adult_product:audiobook_explicit_replace",
         "genres:add:audiobook_genres_add",
         "genres:add:audiobook_genres_fill",
+        "genres:add:audiobook_genres_normalize",
         "genres:add:audiobook_genres_preserve",
+        "genres:add:audiobook_genres_replace",
         "genres:fill_empty:audiobook_genres_fill",
         "genres:fill_empty:audiobook_genres_preserve",
         "genres:replace:audiobook_genres_add",
@@ -313,6 +333,7 @@ F46_PASSING_AUTOMATIC_OPTIONS: Final[frozenset[str]] = frozenset(
         "language_rendering:display_name:audiobook_language_fill",
         "language_rendering:display_name:audiobook_language_normalize",
         "language_rendering:display_name:audiobook_language_preserve",
+        "language_rendering:display_name:audiobook_language_replace",
         "publisher_preference:publisher:audiobook_publisher_fill",
         "publisher_preference:publisher:audiobook_publisher_preserve",
         "series:add_qualified:audiobook_series_add",
@@ -424,6 +445,7 @@ __all__ = [
     "public_summary",
     "qualification_manifest_sha256",
     "qualified_policy_bases",
+    "written_audiobook_date",
 ]
 
 

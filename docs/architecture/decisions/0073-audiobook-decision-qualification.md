@@ -79,7 +79,8 @@ narrators of audio editions Audible cannot confirm
 ([ADR-0090](0090-hardcover-audio-edition-witness.md)), which stay unsettled.
 Every value comes from an exact work source, so a target without authors has
 no work route. Automatic is routed to Ask, Ignore remains authoritative, and
-persisted automatic reconstruction refuses this scope. It prepares a cover
+persisted automatic reconstruction refuses this scope, except for the genre
+fill in the #2898 amendment below. It prepares a cover
 consideration, with no image observer, only when it offers a cover, and never
 invokes authored-description preparation. Existing recording-admitted and
 ebook qualification and guarded manual effect contracts remain unchanged.
@@ -189,3 +190,74 @@ Status: accepted (accepted by the owner on 2026-12-25, #2429)
 - Becomes: "Valid-ASIN supersession is distinct from replacing an invalid
   incumbent, and so is replacing an ISBN that is not valid; neither invalid
   replacement is in the passing set (#2429)."
+
+## Amendment: genres on an audiobook with no accepted recording (#2898)
+
+Status: accepted (accepted by the owner on 2026-12-27) (#2898)
+
+An audiobook with no accepted recording may have its genres filled
+automatically when its current list holds only format words such as "Audiobook"
+and exactly one source list, in the book's language, is offered. The book's
+files, its library's one declared language or its current value must name that
+language, and the source must not state or imply another. When none of them
+names a language, the one the source states is enough. A file or source
+language that cannot be read still asks, and so does a list that holds a format
+word. Every other field on such an audiobook still asks.
+
+A genre list describes the work and not the recording, so a list from another
+recording of the same work still fits. On one full library every such list was
+checked against public sources, not by the owner, and each list this rule fills
+fits its book. The one that did not held a character's name and the word
+"Audiobook", which is why a list with a format word asks. The owner's decision
+stands in place of the fresh measurement
+[ADR-0087](0087-operation-bound-qualification-authority.md) asks for. The known
+risk is that a record refused for its running time describes another book,
+whose genres would then be written.
+
+## Amendment: rules shared with ebooks (#2992)
+
+Status: accepted (accepted by the owner on 2026-12-29) (#2992)
+
+The two media earned Automatic separately, so a rule added to one often never
+reached the other. Where the format gives no reason for a difference, the same
+proof now leads to the same action. The audiobook record also names:
+
+- `language_rendering:display_name:audiobook_language_replace`, under the
+  conditions of [ADR-0065](0065-language-equivalence-classes.md);
+- `date_precision:year:audiobook_publisheddate_fill`: an empty date is filled
+  with the year of the work's first publication, on the evidence the full date
+  already needs. A date the audiobook already has stays (#2252);
+- `cover_order:fixed_source_order:audiobook_cover_fill`, under
+  [ADR-0059](0059-deterministic-cover-election.md).
+
+Two rules now act under operations the record already named. The written-form
+title rules of
+[ADR-0067](0067-decoration-equivalence-and-compound-admission.md) write under
+the audiobook title operation their effect names. And one description source
+that is unsafe or cut off is left out, where it used to stop the field.
+
+Two audiobook checks now guard ebooks too. A title replacement that would drop
+a series label asks while the series is kept nowhere else, and marketing copy
+is never written as a subtitle.
+
+An audiobook's publisher is still only filled. Replacing one would need the
+file to name the publisher too, and no publisher is read from an audiobook's
+files.
+
+Narrators, which publication date is meant, the ASIN, the explicit flag, what
+proves an ISBN, cover shape and the accepted recording that recording facts
+need stay different, because the media differ there.
+
+The owner decided this on 2026-12-29. A replay over a full library copy, with
+every changed value checked by AI against the source records the copy holds,
+stands in place of the fresh measurement
+[ADR-0087](0087-operation-bound-qualification-authority.md) asks for.
+
+## Amendment: the ASIN is Automatic by default (#3059)
+
+Status: accepted by the owner on 2026-12-31.
+
+ASIN is Automatic by default for audiobooks and only fills an empty one. It is
+not filled when the file's narrators share no name with the record's, or when
+the record's title or subtitle names Booktrack. Those stay optional on the
+book's page.

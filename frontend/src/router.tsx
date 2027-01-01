@@ -23,12 +23,14 @@ import {
   useState,
 } from 'react'
 
+import type { SettingsView } from './api/http'
 import type { ComponentPropsWithRef } from 'react'
 import type { createMemoryHistory } from '@tanstack/react-router'
 import {
   ApiError,
   BuildMismatchError,
   SessionExpiredError,
+  TARGET_DESTINATIONS,
   refusalCopy,
   uncertainWriteOutcome,
 } from './api/http'
@@ -46,7 +48,9 @@ import type {
   PreviewPostureView,
 } from './api/http'
 import { recoverableLazy } from './chunkRecovery'
+import { DraftContext, DraftKeysContext, useDraftStore } from './sessionDraft'
 import { coverFaultCodes, isFileHealthKind } from './labels'
+import { SourceDetailsContext } from './sourceDetailsContext'
 import { BackgroundActivity } from './components/BackgroundActivity'
 import { DoorIcon, IconButton } from './components/MastheadIcons'
 import { ThemeControl } from './components/ThemeControl'
@@ -64,22 +68,21 @@ import { handoffNeedsLibraryNames } from './writeConsent'
 import { type ShowLibraryListing, useLibraryVisit } from './libraryVisit'
 import { DirectEntryFallback, RouteFailure, RoutePending } from './components/RouteStates'
 import {
-  entryKey,
   fileManagedRetry,
   needsYou,
   nextNoticeAt,
-  providerLabels,
-  remedyLabel,
+  sourceCandidates,
+  sourceRecordId,
   retryRecovered,
-  throttleLine,
   timerDelay,
   useProviderRetry,
 } from './providerThrottling'
 
-const LibraryPage = recoverableLazy(() => import('./routes/LibraryPage'))
+const LibraryPage = recoverableLazy(() => import('./routes/LibraryWorkspace'))
 const CoversView = recoverableLazy(() => import('./routes/CoversView'))
 const DuplicatesView = recoverableLazy(() => import('./routes/DuplicatesView'))
 const NamesView = recoverableLazy(() => import('./routes/NamesView'))
+const GenresView = recoverableLazy(() => import('./routes/GenresView'))
 const FileHealthView = recoverableLazy(() => import('./routes/FileHealthView'))
 const DetailPage = recoverableLazy(() => import('./routes/DetailPage'))
 const PolicyPage = recoverableLazy(() => import('./routes/PolicyPage'))
@@ -102,6 +105,9 @@ export interface RouterContext {
 }
 const bounded = (value: unknown) =>
   typeof value === 'string' && value.length > 0 && value.length <= 128 ? value : undefined
+// Reasons are exact API prose, whose schema has no string-length bound.
+const attentionReasonSearch = (value: unknown) =>
+  typeof value === 'string' && value.length > 0 ? value : undefined
 const libraryLens = (value: unknown): LibraryLens =>
   value === 'flagged' ||
   value === 'new' ||
@@ -159,13 +165,37 @@ export const normalizeLibrarySearch = (search: Record<string, unknown>): Library
       ...(cursor && Number.isSafeInteger(page) && page > 1 && page <= 1_000_000 ? { page } : {}),
     }
   }
-  // File health keeps the chosen kind of finding and its page after the first.
+  // Genres keeps the library's name and the open row: a name by its token, a
+  // genre by its id, a left-out reason, or a new genre; never a name's text.
+  if (search.view === 'genres') {
+    const library = bounded(search.library)
+    const open =
+      typeof search.open === 'string' &&
+      (/^(name|genre):[0-9a-f]{64}$/.test(search.open) ||
+        /^left:(yours|format|too_broad|says_nothing|different_things|subject|place_language)$/.test(
+          search.open,
+        ) ||
+        search.open === 'new')
+        ? search.open
+        : undefined
+    return {
+      lens,
+      view: 'genres',
+      ...(library ? { library } : {}),
+      ...(open ? { open } : {}),
+    }
+  }
+  // File health keeps the filters and its page after the first.
   if (search.view === 'file_health') {
     const page = Number(search.page)
+    const q = bounded(search.q)
+    const library = bounded(search.library)
     return {
       lens,
       view: 'file_health',
       ...(isFileHealthKind(search.kind) ? { kind: search.kind } : {}),
+      ...(q ? { q } : {}),
+      ...(library ? { library } : {}),
       ...(Number.isSafeInteger(page) && page > 1 && page <= 1_000_000 ? { page } : {}),
     }
   }
@@ -203,6 +233,9 @@ export const normalizeLibrarySearch = (search: Record<string, unknown>): Library
   const q = bounded(search.q)
   const cursor = bounded(search.cursor)
   const attentionCursor = bounded(search.attentionCursor)
+  const attentionLibrary = bounded(search.attentionLibrary)
+  const attentionField = TARGET_DESTINATIONS.find((name) => name === search.attentionField)
+  const attentionReason = attentionReasonSearch(search.attentionReason)
   const preview = bounded(search.preview)
   // A work with no current review case has no case identity to preview, so its
   // selection is owned by its own key rather than by borrowing ``preview``.
@@ -219,6 +252,10 @@ export const normalizeLibrarySearch = (search: Record<string, unknown>): Library
     ...(field ? { field } : {}),
     ...(preparation ? { preparation } : {}),
     ...(search.attention === 'open' ? { attention: 'open' } : {}),
+    ...(attentionLibrary ? { attentionLibrary } : {}),
+    ...(attentionField ? { attentionField } : {}),
+    ...(attentionReason ? { attentionReason } : {}),
+    ...(search.attentionDetail === 'open' ? { attentionDetail: 'open' } : {}),
   }
 }
 export const normalizeDetailSearch = (search: Record<string, unknown>): DetailSearch => {
@@ -228,6 +265,9 @@ export const normalizeDetailSearch = (search: Record<string, unknown>): DetailSe
   const q = bounded(search.q)
   const cursor = bounded(search.cursor)
   const attentionCursor = bounded(search.attentionCursor)
+  const attentionLibrary = bounded(search.attentionLibrary)
+  const attentionField = TARGET_DESTINATIONS.find((name) => name === search.attentionField)
+  const attentionReason = attentionReasonSearch(search.attentionReason)
   const preparation = bounded(search.preparation)
   return {
     ...(field ? { field } : {}),
@@ -238,6 +278,10 @@ export const normalizeDetailSearch = (search: Record<string, unknown>): DetailSe
     ...(attentionCursor ? { attentionCursor } : {}),
     ...(preparation ? { preparation } : {}),
     ...(search.attention === 'open' ? { attention: 'open' } : {}),
+    ...(attentionLibrary ? { attentionLibrary } : {}),
+    ...(attentionField ? { attentionField } : {}),
+    ...(attentionReason ? { attentionReason } : {}),
+    ...(search.attentionDetail === 'open' ? { attentionDetail: 'open' } : {}),
   }
 }
 export const normalizePolicySearch = (search: Record<string, unknown>): PolicySearch => ({
@@ -271,9 +315,12 @@ export const normalizeActivitySearch = (search: Record<string, unknown>): Activi
   // second pass agrees with the first.
   const unrecognised =
     search.filter === 'unrecognised' ||
+    (search.result !== undefined && search.result !== 'stopped') ||
     (search.eventType !== undefined && eventType === 'all' && search.eventType !== 'all')
+  const stopped = search.result === 'stopped' && !unrecognised
   return {
-    eventType,
+    eventType: stopped || unrecognised ? 'all' : eventType,
+    ...(stopped ? { result: 'stopped' as const } : {}),
     rangeDays,
     pageSize,
     page,
@@ -358,7 +405,7 @@ const safetyQuery = (http: ReviewHttp) =>
     staleTime: 15_000,
     retry: false,
   })
-const activityQuery = (http: ReviewHttp, search: ActivitySearch) =>
+export const activityQuery = (http: ReviewHttp, search: ActivitySearch) =>
   queryOptions({
     queryKey: [
       'activity',
@@ -367,6 +414,7 @@ const activityQuery = (http: ReviewHttp, search: ActivitySearch) =>
       search.rangeDays,
       search.page,
       search.pageSize,
+      search.result ?? null,
     ] as const,
     queryFn: (queryContext) =>
       http.getActivity(search, queryContext.signal, queryWorkClass(queryContext)),
@@ -738,17 +786,19 @@ export const PreparationNotice = ({ routeIdentity }: { routeIdentity: string }) 
  * the server composes the projection, so an outcome is announced into a region
  * that already exists. Empty, none of them takes any space.
  */
-export const ProviderThrottleNotice = () => {
+export const ProviderThrottleNotice = ({ settings }: { settings: SettingsView['document'] }) => {
   const { data, queryClient, http } = usePreparation()
   const container = useRef<HTMLElement>(null)
   const controlFocused = useRef(false)
   const throttling = data?.provider_throttling ?? null
   const [clock, setClock] = useState(0)
   const now = new Date()
-  // Only the entries that need the owner; routine waits live in the masthead.
+  // Separate owner waits from routine retries; details live beside the source.
   const entries = (throttling?.entries ?? []).filter((entry) => needsYou(entry, now.getTime()))
+  const targetEntry = entries.length === 1 ? entries[0] : undefined
+  const candidates = targetEntry ? sourceCandidates(targetEntry, settings) : []
+  const targetSource = candidates.length === 1 ? candidates[0] : undefined
   const retryable = (throttling?.entries ?? []).some((entry) => entry.deferred > 0)
-  const names = useLibraryName(http, entries.length > 0)
   const retry = useProviderRetry(http, queryClient, throttling, 'notice')
   const pressedHere = retry.press?.origin === 'notice'
   const status = pressedHere ? retry.status : ''
@@ -791,8 +841,8 @@ export const ProviderThrottleNotice = () => {
   return (
     <section
       ref={container}
-      className={`provider-throttle-notice${entries.length || status || refusal ? '' : ' is-empty'}`}
-      aria-label={entries.length ? 'Source lookups waiting to retry' : undefined}
+      className={`provider-throttle-notice settings-source-status-bar${throttling?.entries.length || status || refusal ? '' : ' is-empty'}`}
+      aria-label={throttling?.entries.length ? 'Source lookups waiting to retry' : undefined}
       onFocus={() => {
         controlFocused.current = true
       }}
@@ -801,28 +851,19 @@ export const ProviderThrottleNotice = () => {
         if (event.relatedTarget !== null || document.hasFocus()) controlFocused.current = false
       }}
     >
-      {entries.length ? (
-        <ul>
-          {entries.map((entry) => (
-            <li key={entryKey(entry)}>
-              <span>
-                <strong>
-                  {providerLabels[entry.adapter]} · {names.name(entry.library)}:
-                </strong>{' '}
-                {throttleLine(entry, now)}
-              </span>
-              {entry.remedy ? (
-                <>
-                  {' '}
-                  <Link to="/settings" search={{ group: 'providers' }}>
-                    {/* The ring hugs this text, not the padded target. */}
-                    <span>{remedyLabel(entry.remedy)}</span>
-                  </Link>
-                </>
-              ) : null}
-            </li>
-          ))}
-        </ul>
+      {throttling && throttling.entries.length > 0 ? (
+        <Link
+          className="settings-source-status"
+          to="/settings"
+          search={{ group: 'providers' }}
+          hash={targetSource ? sourceRecordId(targetSource.name) : ''}
+        >
+          <strong>Metadata sources</strong>{' '}
+          <span>
+            {entries.length} {entries.length === 1 ? 'needs' : 'need'} you ·{' '}
+            {throttling.entries.length - entries.length} retrying
+          </span>
+        </Link>
       ) : null}
       {/* Mounted whenever the projection exists, so before any outcome. */}
       {throttling ? (
@@ -874,6 +915,9 @@ const BrandLink = createLink((props: ComponentPropsWithRef<'a'>) => (
   <a {...props} aria-current={undefined} />
 ))
 const Shell = () => {
+  const [sourceRequest, setSourceRequest] = useState<{ opener: HTMLElement } | null>(null)
+  const { store, keys } = useDraftStore()
+  const draftHint = (dirty: boolean) => (dirty ? 'unsaved-draft' : undefined)
   const masthead = useRef<HTMLElement>(null)
   const main = useRef<HTMLElement>(null)
   const previousPath = useRef('')
@@ -1003,6 +1047,7 @@ const Shell = () => {
         <nav aria-label="Primary workspace">
           <Link
             to="/library"
+            aria-describedby={draftHint([...keys].some((key) => key.startsWith('field:')))}
             search={{ lens: 'all' }}
             activeOptions={{ includeSearch: false }}
             aria-current={libraryCurrent ? 'page' : undefined}
@@ -1011,6 +1056,7 @@ const Shell = () => {
           </Link>
           <Link
             to="/policy"
+            aria-describedby={draftHint(keys.has('policy'))}
             search={{ section: 'identity' }}
             activeProps={{ 'aria-current': 'page' }}
           >
@@ -1025,6 +1071,7 @@ const Shell = () => {
           </Link>
           <Link
             to="/settings"
+            aria-describedby={draftHint(keys.has('settings'))}
             search={{ group: 'connection' }}
             activeOptions={{ includeSearch: false }}
             activeProps={{ 'aria-current': 'page' }}
@@ -1032,10 +1079,18 @@ const Shell = () => {
             Settings
           </Link>
         </nav>
+        <span id="unsaved-draft" hidden>
+          Unsaved draft in this tab
+        </span>
         {/* Status has a slot of its own, so a notice arriving moves nothing else. */}
         <div className="shell-status">
           <LiveStreamNotice state={streamState} />
-          <BackgroundActivity data={preparation.data} http={http} queryClient={queryClient} />
+          <BackgroundActivity
+            data={preparation.data}
+            http={http}
+            queryClient={queryClient}
+            sourceRequest={sourceRequest}
+          />
         </div>
         <div className="shell-actions">
           <ThemeControl />
@@ -1062,7 +1117,13 @@ const Shell = () => {
       <main id="main-content" ref={main} tabIndex={-1} aria-busy={navigation.status !== 'idle'}>
         <Suspense fallback={<RoutePending title={title} />}>
           <RetainingContext.Provider value={setRetaining}>
-            <Outlet />
+            <DraftContext.Provider value={store}>
+              <DraftKeysContext.Provider value={keys}>
+                <SourceDetailsContext.Provider value={(opener) => setSourceRequest({ opener })}>
+                  <Outlet />
+                </SourceDetailsContext.Provider>
+              </DraftKeysContext.Provider>
+            </DraftContext.Provider>
           </RetainingContext.Provider>
         </Suspense>
       </main>
@@ -1081,8 +1142,8 @@ const indexRoute = createRoute({
   path: '/',
   component: () => <Navigate to="/library" search={{ lens: 'all' }} replace />,
 })
-// Library shows Works, Covers, Duplicates, Names or File health; each view owns
-// its own reads (#1633, #1342, #1522, #1343). The visit spans them all, so time spent on
+// Library shows Works, Covers, Duplicates, Names, Genres or File health; each
+// view owns its own reads (#1633, #1342, #1522, #1347, #1343). The visit spans them all, so time spent on
 // covers keeps it going (#1351).
 const LibraryRouteComponent = () => {
   const { http } = rootRoute.useRouteContext()
@@ -1096,6 +1157,8 @@ const LibraryRouteComponent = () => {
         <DuplicatesView />
       ) : view === 'names' ? (
         <NamesView />
+      ) : view === 'genres' ? (
+        <GenresView />
       ) : (
         <FileHealthView />
       )}
@@ -1134,6 +1197,7 @@ const LibraryWorksRoute = ({ showListing }: { showListing: ShowLibraryListing })
       retained={query.isPlaceholderData}
       onRailRetaining={setRailRetaining}
       pending={query.isPending}
+      fetching={query.isFetching}
       failed={query.isError}
       error={query.error}
       retry={() => query.refetch()}
@@ -1193,6 +1257,7 @@ export const libraryRoute = createRoute({
       CoversView.preload?.(),
       DuplicatesView.preload?.(),
       NamesView.preload?.(),
+      GenresView.preload?.(),
       FileHealthView.preload?.()
     ),
   }),

@@ -1,5 +1,6 @@
 // The Library's preparation run: its row above the works and its detail in the
 // workspace. Moved out of the Library route under the route-size rule (#1571).
+import { useReducedMotion } from '../motion'
 import { Link } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 
@@ -69,14 +70,15 @@ const preparationTriggerCopy: Record<
   matching_changed: 'Started when Book matching was saved',
   book_linked: 'Started when a book link changed',
   reviewer_changed: 'Started when the reviewer changed',
+  source_added: 'Started when a metadata source was added to a library',
 }
 // A request accepted once is just how the run began; a number there would be
 // noise on every ordinary run. Repeats are the case worth counting, so only
 // they carry one.
-// Initial setup records one acceptance per library, which is not a repeated
-// owner request, so it never carries a count.
+// Initial setup and a save that adds a source record one acceptance per
+// library, which is not a repeated owner request, so neither carries a count.
 const preparationRepeatedTriggerCopy: Record<
-  Exclude<PreparationPresentation['triggers'][number]['trigger'], 'initial_setup'>,
+  Exclude<PreparationPresentation['triggers'][number]['trigger'], 'initial_setup' | 'source_added'>,
   string
 > = {
   manual_scan: 'Scan now used',
@@ -88,7 +90,9 @@ const preparationRepeatedTriggerCopy: Record<
   reviewer_changed: 'Reviewer changed',
 }
 const preparationTriggerLine = (trigger: PreparationPresentation['triggers'][number]) =>
-  trigger.accepted_count > 1 && trigger.trigger !== 'initial_setup'
+  trigger.accepted_count > 1 &&
+  trigger.trigger !== 'initial_setup' &&
+  trigger.trigger !== 'source_added'
     ? `${preparationRepeatedTriggerCopy[trigger.trigger]} ${String(trigger.accepted_count)} times`
     : preparationTriggerCopy[trigger.trigger]
 // The scope every count on this page reconciles to: one run, whose books are
@@ -114,18 +118,14 @@ const preparationPassage = [
 // width, so the bar stays a native <progress> with no style attribute, which
 // the page's `style-src 'self'` policy would refuse in markup.
 const GLIDE_MS = 300
-const reducedMotion = () =>
-  document.documentElement.dataset.reducedMotion === 'always-reduced' ||
-  (typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-
 const GlidingProgress = ({ label, value, max }: { label: string; value: number; max: number }) => {
+  const reduced = useReducedMotion()
   const [shown, setShown] = useState(value)
   const shownValue = useRef(value)
   useEffect(() => {
     const from = shownValue.current
     if (from === value) return
-    if (reducedMotion()) {
+    if (reduced) {
       shownValue.current = value
       setShown(value)
       return
@@ -142,9 +142,9 @@ const GlidingProgress = ({ label, value, max }: { label: string; value: number; 
     })
     // A count arriving mid-glide starts from where the bar is.
     return () => cancelAnimationFrame(frame)
-  }, [value])
+  }, [value, reduced])
   // The label always states the real count, wherever the bar is.
-  return <progress aria-label={label} max={max} value={shown} />
+  return <progress aria-label={label} max={max} value={reduced ? value : shown} />
 }
 
 export const PreparationSummary = ({

@@ -51,8 +51,21 @@ describe('policy impact projections', () => {
       }),
       'automatic',
     ).value
-    expect(genres).toBe('Fantasy, Adventure')
+    expect(genres).toBe('Fantasy · Adventure')
     expect(`${series} ${genres}`).not.toMatch(/[[\]{}"]/u)
+  })
+
+  it('joins every list of names with a middle dot, as the case page does (#1347)', () => {
+    // A name may hold a comma, so a comma join could not tell two names from one.
+    const tidy = field({
+      current_value: ['Zorblax', 'Fantasy Fiction'],
+      desired_value: ['Zorblax', 'Fantasy', 'Horror, Gothic'],
+      field: 'genres',
+    })
+    expect(policyCell(tidy, 'automatic').value).toBe('Zorblax · Fantasy · Horror, Gothic')
+    expect(policyCell(tidy, 'ask').value).toBe('Zorblax · Fantasy · Horror, Gothic')
+    const tags = field({ desired_value: ['Book club', 'Signed'], field: 'tags' })
+    expect(policyCell(tags, 'automatic').value).toBe('Book club · Signed')
   })
 
   it('reads an Ask me change as a value left to the owner (#1286)', () => {
@@ -102,19 +115,6 @@ describe('policy impact projections', () => {
         'automatic',
       ),
     ).toEqual({ effect: 'ask', value: 'Ilsa Brandt', note: sentence })
-    const linked = 'Only the book you linked supports this value, so it is left to you.'
-    expect(
-      policyCell(
-        field({
-          field: 'genres',
-          outcome: 'suggested',
-          desired_value: ['Mystery'],
-          reason: 'owner_link_unqualified',
-          refusal: linked,
-        }),
-        'automatic',
-      ),
-    ).toEqual({ effect: 'ask', value: 'Mystery', note: linked })
     // With no value proposed, the sentence stands alone.
     expect(
       policyCell(
@@ -124,33 +124,21 @@ describe('policy impact projections', () => {
     ).toEqual({ effect: 'ask', value: sentence })
   })
 
-  it('sets a held file-stated ISBN sentence under the value it leaves to you (#2253)', () => {
-    for (const [reason, sentence] of [
-      [
-        'file_isbn_unqualified',
-        'The file and a source agree on this ISBN, but this way of choosing is not checked yet, so it is left to you.',
-      ],
-      [
-        'file_page_isbn_unqualified',
-        'The file gives this ISBN in its details and on its copyright page, but this way of choosing is not checked yet, so it is left to you.',
-      ],
-      [
-        'malformed_isbn_unqualified',
-        'The current ISBN is not a valid one, but replacing it for you is not checked yet, so it is left to you.',
-      ],
-    ] as const)
-      expect(
-        policyCell(
-          field({
-            field: 'isbn_form',
-            outcome: 'suggested',
-            desired_value: '9780306406157',
-            reason,
-            refusal: sentence,
-          }),
-          'automatic',
-        ),
-      ).toEqual({ effect: 'ask', value: '9780306406157', note: sentence })
+  it('sets a held invalid ISBN sentence under the value it leaves to you (#2429)', () => {
+    const sentence =
+      'The current ISBN is not a valid one, but replacing it for you is not checked yet, so it is left to you.'
+    expect(
+      policyCell(
+        field({
+          field: 'isbn_form',
+          outcome: 'suggested',
+          desired_value: '9780306406157',
+          reason: 'malformed_isbn_unqualified',
+          refusal: sentence,
+        }),
+        'automatic',
+      ),
+    ).toEqual({ effect: 'ask', value: '9780306406157', note: sentence })
   })
 
   it('leaves a conflict to the owner in its own sentence, with no value (#1524)', () => {
@@ -458,14 +446,14 @@ describe('policy impact projections', () => {
       'writes the display name of the language the evidence names, such as English; keeps a current value already spelled that way',
     )
     expect(language.effect).toBe(
-      "Automatic writes the language's name into an empty or unknown field, and respells the same language written another way",
+      "Automatic writes the language's name into an empty or unknown field, respells the same language written another way, and replaces a language that two sources contradict",
     )
     expect(language.fallback).toBe(
-      'keeps the current form when a language has no name, and never writes a different or unknown language',
+      'keeps the current form when a language has no name, and never writes an unknown language',
     )
     expect(policyRepresentationGuidance['language_rendering:preserve']).toBeUndefined()
     expect(policyRepresentationGuidance['date_precision:year']?.effect).toBe(
-      'Automatic writes only the selected publication date or year',
+      'Automatic writes only the selected publication date or year. Audiobooks get the year alone',
     )
     expect(policyRepresentationGuidance['date_precision:full_date']?.effect).toBe(
       'Automatic writes only the selected publication date or year',

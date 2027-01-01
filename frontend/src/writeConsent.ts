@@ -95,6 +95,7 @@ export const writesOffSentence = (
   data: Pick<ActivityPermissionReadinessView, 'capabilities' | 'configured_libraries'>,
   holding: readonly string[],
   libraryName: (name: string) => string,
+  paused = false,
 ) => {
   const destinations = (library: string) =>
     data.capabilities.find((item) => item.library === library)?.destinations ?? []
@@ -109,10 +110,11 @@ export const writesOffSentence = (
       : 'Writes are off.'
   // Every library writes; a field still waiting on permission is said by the
   // line under this sentence, not by calling writes off (#1765).
-  if (!others.length) return `Writes are on for ${listPhrase(on.map(libraryName))}.`
+  if (!others.length)
+    return `Writes are ${paused ? 'paused' : 'on'} for ${listPhrase(on.map(libraryName))}.`
   const waiting = others.filter((library) => !held.includes(library))
   return [
-    `Writes are on for ${listPhrase(on.map(libraryName))}`,
+    `Writes are ${paused ? 'paused' : 'on'} for ${listPhrase(on.map(libraryName))}`,
     ...(waiting.length
       ? [
           `${listPhrase(waiting.map(libraryName))} ${waiting.length === 1 ? 'needs' : 'need'} permission`,
@@ -275,4 +277,27 @@ export const consentBasis = (
     ),
     policyId,
   ])
+}
+
+// What permission would write in a library: a change an earlier version
+// decided is never written, so it offers nothing (#1261).
+export const preparedChanges = (
+  library: Pick<ActivityPermissionReadinessView['configured_libraries'][number], 'prepared'>,
+) => (library.prepared?.total ?? 0) - (library.prepared?.stale_manifest ?? 0)
+
+// A save that lands while the backup is read leaves it neither confirmed nor
+// refused, so the check asks again before it says so (#2990).
+const BACKUP_ASK_AGAIN_MS = [500, 1000, 2000]
+export const confirmedReadiness = async (
+  read: () => Promise<ActivityPermissionReadinessView>,
+  signal: AbortSignal,
+) => {
+  let readiness = await read()
+  for (const wait of BACKUP_ASK_AGAIN_MS) {
+    if (readiness.backup_ready !== null) break
+    await new Promise((resolve) => setTimeout(resolve, wait))
+    signal.throwIfAborted()
+    readiness = await read()
+  }
+  return readiness
 }

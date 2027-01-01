@@ -130,7 +130,7 @@ AI.
   - `asin_confirmed`: a populated audiobook ASIN, `unresolved_choice` with
     `competing_evidence`, where a source's claim preserves the target and
     another alternative is offered. It holds under an explicit Ask too,
-    because ASIN is Ask me by default.
+    because a confirmed ASIN leaves nothing to answer.
   - `date_year_kept`: a populated audiobook `publishedDate` with any
     `unresolved_choice`.
   - `subtitle_repeats_title` and `subtitle_single_source`: an empty subtitle
@@ -148,11 +148,12 @@ AI.
   combination's manual review still queues it. Only `subtitle_repeats_title`
   lifts the combination's manual review, and only from the subtitle row. A
   safety pause still queues, and so does Automatic abstaining for a reason the
-  rule does not answer, such as a link it cannot qualify. A new case whose
+  rule does not answer, such as a value in another language. A new case whose
   evidence no longer fits the rule queues as any other.
 - **Linked fields** stay whole: ordered author and narrator lists, series name
   and sequence, and date and year are never edited piecemeal. Untyped
   contributor evidence never becomes a partial narrator list.
+- **Genres** are read through the library's genre list ([ADR-0118](../architecture/decisions/0118-a-genre-list-for-each-library.md)): the shipped list with the owner's changes, which are ledger rows. A set read under an owner's changes has a derived row naming the list revision it was read under; every recomputation of a stored set reads that revision, and a set the current revision reads differently is out of date. Each source's names become the genres they mean, in the list's order, and a left-out or unknown name is dropped. Audnexus `genre` and `tag` claims are read together, Hardcover's `Genre` names alone, and only a genre with at least three votes and more than half those of the book's most voted genre. Sources whose lists share a genre form one alternative. Automatic reads the same alternatives.
 - **Description, genres and tags** are never merged, replaced or cleaned when
   populated; candidates may only fill an empty field. Grouped description
   evidence uses an eligible provider's exact text when one exists. A populated
@@ -173,8 +174,14 @@ AI.
   states the class's display name, such as `English`. `bh` resolves to `bih`,
   and `und` gives no authority. A current value of that class spelled another
   way gets a `language_display_name` proposal, which Automatic decides like a
-  fill, except an audiobook's regional tag, which stays the owner's. Beside another language, an alternative of the current value's class
-  is dropped, so only the other language is offered
+  fill. Beside
+  another language, an alternative of the current value's class is dropped, so
+  only the other language is offered. When the sources all name one
+  unrelated language, two independent ones do so on a record that names the
+  book's title and author and that its ISBN reached, or for an audiobook that is
+  confirmed for its recording (Audible and Audnexus counting once), and the file names no third or unreadable
+  language, the proposal is `language_sources_contradict_current`, which Automatic
+  decides too; any other conflict is `field_policy_conflict`
   ([ADR-0065](../architecture/decisions/0065-language-equivalence-classes.md)).
 - **Publisher** and imprint observations bound to the edition are separate
   acceptable alternatives. A provider observation also needs a compatible
@@ -202,15 +209,14 @@ AI.
   (a repeated digit or the counting sequence), or when
   a source record carrying the family
   is `unrelated`, names another book, or cannot be compared because the work
-  lacks a title or a complete author list. A record reached only through the
-  owner's link can stop the election but is never a witness. A valid
+  lacks a title or a complete author list. A valid
   populated ISBN, an audiobook and an ASIN are left alone. A current ISBN or
   ASIN whose stored text is not a valid one is decided as an empty field is,
   so a valid alternative is proposed in its place. Automatic holds that ISBN
   replacement until its qualification record exists, and is never offered the
-  ASIN replacement. Automatic holds both reasons
-  until each has its
-  [qualification record](../product/rich-metadata-qualification.md#separate-records)
+  ASIN replacement. Automatic fills an empty ISBN elected for either reason,
+  as it does any other. While an owner's link stands, only a record of the
+  linked book can confirm the file's ISBN, never the file alone
   ([ADR-0080 amendment](../architecture/decisions/0080-isbn-evidence-without-image.md#amendment-an-isbn-the-file-states-2026-12-24-2253)).
   On an audiobook, exactly one ISBN family with its own `recording_associated`
   relationship can be proposed, for an empty or a populated ISBN.
@@ -242,7 +248,10 @@ A title may be elected by any of these, each with its own reason:
   a successful ISBN lane plus positive creator identity. One provider is
   enough, and same-work print and ebook ISBNs may coexist. Competing work,
   author, title or variant evidence withholds it. So does a title that takes a
-  volume number off the current one and leaves only the series' name
+  volume number off the current one and leaves only the series' name. A current
+  title that is the only one offered is kept all the same when every record from
+  the book's own ISBN states it and no record that does is of another edition
+  (#2999)
   ([ADR-0075](../architecture/decisions/0075-independent-evidence-led-titles.md)).
 - **Provider consensus**: every provider title claim states the same clean
   form. Its colon and series abstentions run after the agreement gate. A
@@ -254,7 +263,7 @@ A title may be elected by any of these, each with its own reason:
   value equals one of them. It keeps (`decoration_equivalent_<family>`) or
   tidies (`decoration_tidy_<family>`), subject to closing guards
   ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md)).
-- **Written form**: runs last, on an ebook title the elections above leave
+- **Written form**: runs last, on a title the elections above leave
   unresolved with `competing_evidence` or `isbn_title_material_conflict`.
   Titles compare by one key that folds case, accents, quote marks, whitespace
   and `&` against `and`. It keeps the current title
@@ -270,21 +279,52 @@ A title may be elected by any of these, each with its own reason:
   series or position not kept (`decoration_tidy_series_unpreserved`) or another
   source-backed title (`decoration_equivalence_provider_dissent`). It writes
   only a spelling a source states, or the current title's letters where every
-  source writes capitals. It leaves alone an audiobook title, a title an
+  source writes capitals. On an audiobook, Audible and Audnexus count as
+  one source. It leaves alone a title an
   earlier election asks about with `provider_consensus_title_colon_unused`,
   `provider_consensus_title_series_unpreserved` or
   `decoration_tidy_series_unpreserved`, a title only the book states, a title
   the opening pages state that the new one is not written alike with, an
-  opening-page author no record carries, and sources that differ in more than
-  how the title is written. A title it decides that no safe bibliographic
-  combination carries goes back to the earlier result
+  opening-page author no record carries, sources that differ in more than how
+  the title is written, and a title the book the owner linked does not go by.
+  A title it decides that no safe bibliographic combination carries goes back
+  to the earlier result
   ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250)).
 
+- **Added text**: runs on what the written-form rules leave asking, and only
+  where every title the sources and the book give has the same main title
+  (`domain/main_title.py`). A page heading such as "Chapter One", or an
+  author's name, that only the book's own pages show is no title. The current
+  title is kept (`current_title_most_stated`) when every other only adds text
+  to it and a source states it, or adds nothing but a series, sales text, a
+  kind of book or an ISBN. The title at least two sources state is written
+  (`decoration_tidy_added_text`) when the current one only adds such text to
+  it, no other title has more sources, and the library or the book itself
+  states the series and number the text names. An edition, a volume, a set, a
+  subtitle that would be lost, or a title that is the series' name asks
+  ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#text-that-is-only-added-to-a-title-3076)).
+
+A record counts as a source only when it names the book's authors. Authors
+are compared person by person, in any order, and a name the record credits
+in another role, such as translator, is set aside. A source that returns one
+book twice under two work records names one work when the second title is
+written alike or is longer by a subtitle, sales line or generic tail, never
+by series text or a volume number. A longer form of the current title
+that only the book states does not keep the title asking when two sources
+state the current title and none states another (#2901). When the file and two
+sources state the current title, one of them found by the book's own ISBN, and
+only one source states any other, that source's records count for nothing here
+and the title is kept (`current_title_most_stated`, #2999).
+
 Authors left unresolved after the contributor-display election are decided by
-the same comparison on both media: the current names are kept
-(`contributor_names_written_alike`), or a `Last, First` name is turned round,
-on two independent sources, into the list one states letter for letter,
-accents included (`contributor_name_turned_round`).
+the same comparison on both media. The current names are kept, including
+when a source names the same people in another order
+(`contributor_names_written_alike`). A `Last, First` name is turned round
+into the list a source states letter for letter, accents included
+(`contributor_name_turned_round`). That needs two independent sources, or
+the book's own ISBN record alone. A narrator list is kept the same way when
+every other value offered is that list joined into one string by commas or
+semicolons. None decides against the authors of the book the owner linked.
 
 A collapsed title keeps one alternative; the removed decorated form adds no
 evidence for subtitle or series.
@@ -313,10 +353,13 @@ decorated one, counting the local title
 Authors need complete creator sets. A neutral package set counts only when an
 explicit opening author set or an independent provider set confirms every
 member. Local-only fill or preservation is supported; local-only replacement
-of populated authors stays manual. On a recording, a source that names the
-current authors in another order states the current order, and is one
-alternative with any source that names them in that order, so the field is
-kept (#2074).
+of populated authors stays manual. An authors alternative states the order
+Audiobookshelf keeps: the current authors in their order, then new names
+(#2880). So a source that names the current authors in another order states
+the current order, and is one alternative with any source that names them in
+that order, so the field is kept (#2074). A name the book has is stated in
+the spelling Audiobookshelf holds, so a source that corrects only its capitals
+states the current value too (#2884).
 
 The canonical contributor display elects a provider form only when two
 independent authorities state the same complete list and the local list is the
@@ -351,7 +394,11 @@ A named incomplete or unpositioned membership, a real competing alternative, or
 a failed ISBN, WORK or ASIN lookup that could have contributed keeps the field
 abstained, and the reason names the failed kind. A series may share its name
 with a preserved title (kept, held or set to Ignore) when it fills an empty
-series.
+series. The name may also be part of that title, as in "Tide Cycle and the Glass
+Harbour", when the record that gives the series writes it so too. A label does
+not count: a name in brackets, after a colon, comma or dash, with a volume
+number, or before a word such as "Novel" (#3000,
+[ADR-0097](../architecture/decisions/0097-keep-the-bibliographic-combination-gate.md)).
 
 ### Covers
 

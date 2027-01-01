@@ -11,6 +11,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Callable, Final, Literal, Protocol, cast
 
+from mechanical_librarian.application.failure_diagnostics import sqlite_error_code
 from mechanical_librarian.application.field_effects import (
     AuthorityCurrentness,
     AuthoritySnapshot,
@@ -131,11 +132,11 @@ def _walk_event(cause: _WalkCause, pages: int, decisions: int) -> None:
         pass
 
 
-def _pass_failed_event(error: str) -> None:
+def _pass_failed_event(error: str, cause: Exception) -> None:
     """Write one value-free line for a write pass that failed unexpectedly.
 
-    It carries only the exception's type name, never its message, so it needs
-    no redaction; a failing sink is ignored (#2623).
+    It carries only the exception's type name and SQLite's error code, never
+    its message, so it needs no redaction; a failing sink is ignored (#2623).
     """
     try:
         sys.stderr.write(
@@ -147,6 +148,7 @@ def _pass_failed_event(error: str) -> None:
                     else None,
                     "event": "field_application_pass_failed",
                     "level": "warning",
+                    "sqlite_error_code": sqlite_error_code(cause),
                 },
                 sort_keys=True,
                 separators=(",", ":"),
@@ -344,6 +346,7 @@ class ContinuousFieldEffectRepository(Protocol):
         self,
         *,
         search: str | None,
+        stopped_in: tuple[tuple[str, str], ...] | None = None,
         event_type: str,
         occurred_after: int,
         page: int,
@@ -1135,9 +1138,16 @@ class ContinuousGuardedApplication:
         actually true of a recorded decision instead of assuming one branch.
         While writes are paused nothing starts applying, so none would (#2609).
         """
+        return not self._repository.field_effect_paused() and (
+            self.destinations_permitted(connection, library, destinations)
+        )
+
+    def destinations_permitted(
+        self, connection: str, library: str, destinations: tuple[str, ...]
+    ) -> bool:
+        """Answer whether any of these destinations has consent, paused or not:
+        a decision recorded now is written at the latest once writes resume."""
         if (connection, library) not in self._applications:
-            return False
-        if self._repository.field_effect_paused():
             return False
         for destination in destinations:
             try:
@@ -1992,6 +2002,7 @@ class ContinuousGuardedApplication:
         self,
         *,
         search: str | None = None,
+        result: Literal["stopped"] | None = None,
         event_type: str = "all",
         range_days: int = 30,
         page: int = 1,
@@ -2005,6 +2016,7 @@ class ContinuousGuardedApplication:
             )
             or event_type
             not in {"all", "review", "policy", "metadata", "safety", "unknown"}
+            or result not in (None, "stopped")
             or range_days not in {7, 30, 90}
             or type(page) is not int
             or not 1 <= page <= 1_000_000
@@ -2015,6 +2027,7 @@ class ContinuousGuardedApplication:
             return self._activity_snapshot(
                 lambda: self._activity_projection(
                     normalized_search=normalized_search,
+                    result=result,
                     event_type=event_type,
                     range_days=range_days,
                     page=page,
@@ -2403,6 +2416,7 @@ class ContinuousGuardedApplication:
         self,
         *,
         normalized_search: str | None,
+        result: Literal["stopped"] | None,
         event_type: str,
         range_days: int,
         page: int,
@@ -2413,6 +2427,7 @@ class ContinuousGuardedApplication:
         data = self._repository.field_effect_activity_summary(self._libraries)
         page_projection = self._repository.field_effect_activity_page(
             search=normalized_search,
+            stopped_in=self._libraries if result == "stopped" else None,
             event_type=event_type,
             occurred_after=max(0, self._clock() - range_days * 86_400),
             page=page,
@@ -2992,7 +3007,7 @@ class ContinuousGuardedApplication:
                     unexpected = _unexpected(error)
                     if unexpected is not None and unexpected != reported:
                         reported = unexpected
-                        _pass_failed_event(reported)
+                        _pass_failed_event(reported, error)
                     self._count_pass(unexpected is not None)
                 except Exception as error:
                     # Anything else, a busy or failing database included, is
@@ -3003,7 +3018,7 @@ class ContinuousGuardedApplication:
                     recovery_owed = True
                     if type(error).__name__ != reported:
                         reported = type(error).__name__
-                        _pass_failed_event(reported)
+                        _pass_failed_event(reported, error)
                     self._count_pass(_unexpected(error) is not None)
                 else:
                     reported = None

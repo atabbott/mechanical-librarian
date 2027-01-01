@@ -22,7 +22,8 @@ there too.
 
 `PINS` covers every document whose current version is v2 or later. A v1
 document joins when it first changes version, or earlier where its label is
-hashed into stored ids (`owner-field-event-v1`, #2038).
+hashed into stored ids (`owner-field-event-v1`, #2038), or where its label
+names reviewed data the derived digest reads (`starter-genre-list-v1`, #1347).
 """
 
 from __future__ import annotations
@@ -42,7 +43,12 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.proposal_set",
         "POLICY_VERSION",
-        "fixed-conservative-v64",
+        "fixed-conservative-v73",
+    ),
+    (
+        "mechanical_librarian.domain.starter_genres",
+        "STARTER_GENRE_LIST_VERSION",
+        "starter-genre-list-v1",
     ),
     (
         "mechanical_librarian.domain.metadata_policy",
@@ -74,7 +80,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.cover_consideration",
         "SCHEMA_VERSION",
-        "cover-consideration-v12",
+        "cover-consideration-v13",
     ),
     (
         "mechanical_librarian.domain.cover_taste",
@@ -129,7 +135,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.review_web",
         "REVIEW_CASE_DETAIL_SCHEMA",
-        "review-case-detail-v22",
+        "review-case-detail-v23",
     ),
     (
         "mechanical_librarian.application.review_web",
@@ -187,6 +193,36 @@ PINS: tuple[tuple[str, str, str], ...] = (
         "review-library-v14",
     ),
     (
+        "mechanical_librarian.application.genre_lists",
+        "REVIEW_GENRE_LIST_SCHEMA",
+        "review-genre-list-v1",
+    ),
+    (
+        "mechanical_librarian.application.genre_lists",
+        "REVIEW_GENRE_UNKNOWN_SCHEMA",
+        "review-genre-unknown-v1",
+    ),
+    (
+        "mechanical_librarian.application.genre_lists",
+        "REVIEW_GENRE_SEARCH_SCHEMA",
+        "review-genre-search-v1",
+    ),
+    (
+        "mechanical_librarian.application.genre_lists",
+        "REVIEW_GENRE_WORKS_SCHEMA",
+        "review-genre-works-v2",
+    ),
+    (
+        "mechanical_librarian.application.genre_answers",
+        "GENRE_ANSWER_APPLICATION_SCHEMA",
+        "genre-answer-application-v1",
+    ),
+    (
+        "mechanical_librarian.application.genre_lists",
+        "GENRE_LIST_CHANGE_SCHEMA",
+        "genre-list-change-v1",
+    ),
+    (
         "mechanical_librarian.application.review_web",
         "REVIEW_REPORT_DETAIL_SCHEMA",
         "review-report-detail-v10",
@@ -229,12 +265,12 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.cover_policy",
         "SCHEMA_VERSION",
-        "cover-policy-report-v6",
+        "cover-policy-report-v7",
     ),
     (
         "mechanical_librarian.domain.shadow_outcome",
         "SHADOW_OUTCOME_SCHEMA",
-        "shadow-outcome-set-v12",
+        "shadow-outcome-set-v13",
     ),
     ("mechanical_librarian.domain.setup_state", "SETUP_STATE_SCHEMA", "setup-state-v5"),
     (
@@ -270,7 +306,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.cover_identity",
         "SCHEMA_VERSION",
-        "cover-identity-report-v4",
+        "cover-identity-report-v5",
     ),
     (
         "mechanical_librarian.domain.audio_inspection",
@@ -290,7 +326,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.metadata_report",
         "REPORT_SCHEMA",
-        "metadata-report-v95",
+        "metadata-report-v96",
     ),
     (
         "mechanical_librarian.domain.metadata_report",
@@ -310,7 +346,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.shadow_decision",
         "DECISION_POLICY_VERSION",
-        "deterministic-shadow-decision-policy-v39",
+        "deterministic-shadow-decision-policy-v51",
     ),
     (
         "mechanical_librarian.application.cover_observation",
@@ -325,7 +361,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.shadow_review",
         "PACKET_SCHEMA",
-        "shadow-review-packet-v10",
+        "shadow-review-packet-v11",
     ),
     (
         "mechanical_librarian.domain.epub_inspection",
@@ -345,7 +381,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.adapters.persistence.catalogue",
         "CATALOGUE_SCHEMA",
-        "catalogue-v7",
+        "catalogue-v8",
     ),
     (
         "mechanical_librarian.application.operations",
@@ -393,7 +429,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.upgrade_notice",
         "UPGRADE_NOTICE_SCHEMA",
-        "upgrade-notice-v5",
+        "upgrade-notice-v6",
     ),
 )
 

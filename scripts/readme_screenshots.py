@@ -13,6 +13,7 @@ again.
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 import tempfile
@@ -20,6 +21,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -66,9 +68,11 @@ SHEET_BACKGROUND = {"light": (236, 233, 226), "dark": (24, 26, 27)}
 ACTIVITY = "/activity?eventType=review&rangeDays=30&page=1&pageSize=25"
 COVERS = "/library?lens=all&view=covers&tab=decide"
 # Each wait is bounded, so one stall stops the capture with a named reason.
-# A whole run in the browser tier takes about 80 s of the 180 s it may take.
+# A whole run in the browser tier takes about 85 s of the 180 s it may take.
 PREPARATION_SECONDS = 120
+PERMISSION_SECONDS = 60
 WRITES_SECONDS = 60
+SCAN_SECONDS = 60
 ATTENTION_SECONDS = 30
 ACTION_MILLISECONDS = 30_000
 LOG_LINES = 20
@@ -208,13 +212,91 @@ def _wait_for_writes(page: Page, origin: str) -> None:
 
     deadline = time.monotonic() + WRITES_SECONDS
     while time.monotonic() < deadline:
-        state = page.request.get(origin + "/api/v1/activity/consent-state").json()
-        waiting = state["waiting"]
-        busy = ("awaiting_permission", "scheduled", "applying", "retrying")
-        if not any(waiting[key] for key in busy):
-            return
+        response = page.request.get(origin + "/api/v1/activity/consent-state")
+        if response.ok:
+            waiting = response.json()["waiting"]
+            busy = ("awaiting_permission", "scheduled", "applying", "retrying")
+            if not any(waiting[key] for key in busy):
+                return
         time.sleep(1)
     raise CaptureError("The demo library's writes did not finish")
+
+
+def _tickable(answer: dict[str, Any], library: str) -> bool:
+    """Whether Activity's permission answer lets the library be ticked."""
+
+    prepared = next(
+        (
+            item["prepared"] or {}
+            for item in answer["configured_libraries"]
+            if item["library"] == library
+        ),
+        {},
+    )
+    return (
+        answer["backup_ready"] is True
+        and prepared.get("total", 0) > prepared.get("stale_manifest", 0)
+        and any(
+            item["library"] == library
+            and item["state"] in ("allowed", "partially_allowed")
+            for item in answer["capabilities"]
+        )
+    )
+
+
+def _wait_for_permission(page: Page, origin: str, library: str) -> None:
+    """Wait until the library can be given write permission.
+
+    The first preparation ends before the backup is read, the connection's
+    permissions are known and the first change is prepared, and the page reads
+    all three when it opens. The answer names the demo's libraries and counts,
+    and nothing private, so a failure prints it.
+    """
+
+    deadline = time.monotonic() + PERMISSION_SECONDS
+    said = "no answer"
+    while time.monotonic() < deadline:
+        response = page.request.get(origin + "/api/v1/activity/permission-readiness")
+        said = f"status {response.status}"
+        if response.ok:
+            answer = response.json()
+            if _tickable(answer, library):
+                return
+            said = json.dumps(
+                {
+                    key: answer[key]
+                    for key in ("backup_ready", "capabilities", "configured_libraries")
+                }
+            )
+        time.sleep(1)
+    raise CaptureError(f"{library} could not be given write permission: {said}")
+
+
+def _scan_library(page: Page, origin: str) -> None:
+    """Press Scan now on the open page and wait until the library is read.
+
+    The answer to the press says the scan is owed, so the first reading that
+    owes none comes after it, also where another scan was already running.
+    """
+
+    page.locator("button.status-trigger").click()
+    activity = page.get_by_role("region", name="Background activity")
+    with page.expect_response(re.compile(r"/scan$")) as pressed:
+        activity.get_by_role("button", name="Scan now", exact=True).click()
+    if not pressed.value.ok:
+        raise CaptureError(f"Scan now was refused ({pressed.value.status})")
+    page.keyboard.press("Escape")
+    deadline = time.monotonic() + SCAN_SECONDS
+    while time.monotonic() < deadline:
+        response = page.request.get(origin + "/api/v1/review-preparation")
+        if response.ok:
+            (library,) = response.json()["libraries"]
+            if library["state"] == "completed" and not library["rescan_requested"]:
+                return
+            if library["state"] == "completed_with_failures":
+                raise CaptureError("The scan finished with failures")
+        time.sleep(1)
+    raise CaptureError("The scan did not finish")
 
 
 def _settled_step(page: Page, title: str) -> None:
@@ -263,6 +345,7 @@ def prepare(shots: Shots, demo: RunningDemo) -> Page:
     page.reload()
     page.get_by_text("Preparation complete").first.wait_for()
     page.get_by_role("button", name="Close").click()
+    _wait_for_permission(page, shots.origin, "books")
     shots.open(page, "/activity#activity-consent")
     page.get_by_role("checkbox", name="Books").check()
     page.get_by_role("button", name="Confirm write permissions").click()
@@ -298,7 +381,7 @@ def shoot_before(shots: Shots, themes: Sequence[str], pride: str) -> None:
         context.close()
 
 
-def owner_choices(shots: Shots, page: Page, demo: RunningDemo, pride: str) -> None:
+def owner_choices(shots: Shots, page: Page, demo: RunningDemo) -> None:
     """A source's title, a kept file title and a cover switch; Pride stops."""
 
     origin = shots.origin
@@ -313,20 +396,66 @@ def owner_choices(shots: Shots, page: Page, demo: RunningDemo, pride: str) -> No
     shots.open(page, COVERS)
     page.get_by_text("Suggested", exact=True).first.click()
     shots.settle(page)
+    _wait_for_writes(page, origin)
+    # A written cover asks for a scan by itself. It has to be over before the
+    # outside edit: it could read the book before the edit or after it (#3010).
+    _scan_library(page, origin)
     # Someone edits the book in Audiobookshelf before the owner's choice is
-    # written, so that write stops and the question is asked again.
+    # written, so that write stops. The question is asked again when the book
+    # is next read, which on its own is at the next check of the library.
+    pride = _case_id(page, origin, "li_pride")
     shots.open(page, f"/library?lens=all&preview={pride}")
     demo.audiobookshelf.edit_on_next_read("li_pride", OUTSIDE_TITLE)
     page.get_by_text("Pride and Prejudice", exact=True).first.click()
     shots.settle(page)
     _wait_for_writes(page, origin)
+    _scan_library(page, origin)
     deadline = time.monotonic() + ATTENTION_SECONDS
     while time.monotonic() < deadline:
         items = page.request.get(origin + "/api/v1/attention").json()["items"]
         if any(value["item"] == "li_pride" and value["asked_again"] for value in items):
             return
         time.sleep(1)
-    raise CaptureError("Pride and Prejudice was not asked again")
+    raise CaptureError(
+        "Pride and Prejudice was not asked again: "
+        + _title_state(page, origin, "li_pride")
+    )
+
+
+def _title_state(page: Page, origin: str, item: str) -> str:
+    """What the service holds for a book's title, for a capture that gives up.
+
+    The book's question, the newest events of its title, which carry the
+    state of its write, and the library's scan.
+    """
+
+    def read(path: str) -> dict[str, Any]:
+        response = page.request.get(origin + path)
+        return response.json() if response.ok else {}
+
+    asked = [
+        "asked again" if value["asked_again"] else "asked"
+        for value in read("/api/v1/attention").get("items", ())
+        if value["item"] == item and value["destination"] == "title"
+    ]
+    events = [
+        f"{event['event_id'].rpartition('_')[0]} {event['state']}"
+        + (f" ({event['failure']})" if event["failure"] else "")
+        for event in read("/api/v1/activity?page_size=100").get("events", ())
+        if event["work_id"] == item and event["destination"] == "title"
+    ]
+    scans = [
+        f"{library['state']}, {library['ready']} of {library['total']} ready"
+        for library in read("/api/v1/review-preparation").get("libraries", ())
+    ]
+    return "; ".join(
+        f"{name} {', '.join(found[:4]) or 'none'}"
+        for name, found in (
+            ("title question:", asked),
+            ("newest title events:", events),
+            ("scan:", scans),
+        )
+    )
 
 
 def shoot_after(shots: Shots, themes: Sequence[str]) -> None:
@@ -394,7 +523,6 @@ def capture(output: Path, assets: Path, themes: Sequence[str] = THEMES) -> list[
                     shots,
                     page,
                     demo,
-                    pride,
                 )
                 _step(
                     "The capture stopped at the last screens",

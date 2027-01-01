@@ -99,6 +99,13 @@ bounded `GET /api/libraries` under the [egress rules](#credentials-and-egress)
 succeeds, and failures echo no key or userinfo. Mount mapping checks never read
 media.
 
+### Walking a mount
+
+The file count ([ADR-0121](decisions/0121-count-the-files-on-a-mount.md)) opens
+folders without following links and `lstat`s files. It hashes size-tied files,
+read-only, within a daily budget. Names, depth and time are bounded. The
+route needs a session.
+
 ### Sign-in and sessions
 
 - The password is checked against an owner-only, no-follow Argon2id hash file
@@ -173,13 +180,14 @@ limits. The reset runs only while the ledger still matches the digest.
 - `x-ml-work-class: background` on a `GET` changes only local scheduling,
   never authentication, CSRF or what a read returns.
 - Names routes refuse unlisted parameters.
-- File health answers with no path or file name.
+- `GET /api/v1/library/file-health` answers with no path or file name.
 
 The React workspace uses no browser storage, inline script, external origin,
 worker or source map. The loader verifies every asset's path, size, digest
 and build identity before serving an authenticated shell. These cookies hold
 only display state, no credential: `ml_theme`, `ml_review_keys`,
-`ml_first_review`, `ml_covers_intro` and `ml_covers_picks`.
+`ml_first_review`, `ml_covers_intro`, `ml_covers_picks`,
+`ml_taste_switching_hint` and `ml_description_advice_hint`.
 
 Description formatting never reaches the page as markup: a strict reader
 rebuilds bold, italic, underline, strikethrough, paragraphs, breaks and lists
@@ -230,27 +238,26 @@ rather than run mismatched authority.
 
 ### Find this book
 
-The [Find this book](../product/find-this-book.md) routes are addressed by connection,
-library and item. The link view, search and preview need the session; search, choose
-and withdraw are unsafe requests under every check above, with the CSRF token
-checked before the body is read. Bodies are bounded at 16 KiB for a search
-and 4 KiB for a withdrawal. A work that could not finish, or whose library
-has no searchable source, is refused before any request.
+The [Find this book](../product/find-this-book.md) routes are addressed by
+connection, library and item. The link view, search and preview need the
+session; search, choose and withdraw are unsafe requests under every check
+above, with the CSRF token checked before the body is read. Bodies are bounded
+at 16 KiB for a search and 4 KiB for a withdrawal. A work that could not
+finish, or whose library has no searchable source, is refused first.
 
-A search is refused, before any request, unless its title and authors pass
-the owner-entered text rule, its ISBN is an ISBN-10 with a valid checksum or
-an ISBN-13 with a valid checksum under the 978 or 979 prefix, and its ASIN
-matches the ASIN grammar. One runs at a time per session and 30 per source per
-sliding hour. The search sends one request in the source's existing shape,
-and is refused while the source defers or its pacer is busy
-([provider egress](provider-egress.md#owner-search)).
+A search is refused, before any request, unless its title and authors pass the
+owner-entered text rule, its ISBN is a checksum-valid ISBN-10 or ISBN-13, the
+latter under the 978 or 979 prefix, and its ASIN matches the ASIN grammar. One
+runs at a time per session and 30 per source per sliding hour. The search
+sends one request in the source's existing shape, and is refused while the
+source defers or its pacer is busy ([provider
+egress](provider-egress.md#owner-search)).
 
-Search state is held only in process memory, keyed by a digest of the session
-token, under a 256-bit random search ID, for 15 minutes. A new search, logout, a
-settings change or a restart discards it. Foreign and expired
-searches get the same `search_not_found`. Results are text only.
-The per-session and per-source limits survive a settings change, not a
-restart.
+Search state lives in process memory only, keyed by the session token's
+digest, under a 256-bit random search ID, for 15 minutes. A new search,
+logout, a settings change or a restart discards it. Foreign and expired
+searches get the same `search_not_found`. Results are text only. The
+per-session and per-source limits survive a settings change, not a restart.
 
 A preview is served only to the session that owns the search, only for a
 position on that search's cards, and refused, as the write-plan export is,
@@ -328,21 +335,20 @@ and URIs never become ISBNs. A declared cover that `encryption.xml` lists is
 refused `unsupported_format` before any byte is read, and no member
 name reaches a report.
 
-**AZW3 and MOBI.** The same child, under the same limits and confinement,
-reads only the file's header through the passed descriptor
-([ADR-0011](decisions/0011-isolated-epub-inspector.md), Amendment 1). It
-reads the 78-byte database header, the record table and record 0, never a
-text record, an image or the KF8 boundary record, and it decompresses and
-decrypts nothing. The type must be `BOOKMOBI`, the MOBI and EXTH markers must
-match, and every offset and length is checked against the bytes read. The
-bounds are at most 65,535 records, a record 0 of at most 256 KiB, 512 EXTH
-records, 16,384 characters a value, 16 values a kind and 262,144 decoded
-characters a header. Text is decoded strictly, as code page 1252 or UTF-8
-only. A value that cannot be decoded, is over-long or holds a control
-character is dropped whole. Decoded text past the header's bound, or a report
-past the child's 1 MiB, is a resource limit. Any malformed file is one closed
-refusal carrying no value. The parent digests the file before and after the
-read, so a replaced file is refused.
+**AZW3 and MOBI.** The same child, limits and confinement read only the header
+through the passed descriptor
+([ADR-0011](decisions/0011-isolated-epub-inspector.md), Amendment 1). It reads
+the 78-byte database header, the record table and record 0, never a text
+record, an image or the KF8 boundary record, and it decompresses and decrypts
+nothing. The type must be `BOOKMOBI`, the MOBI and EXTH markers must match,
+and every offset and length is checked against the bytes read. At most: 65,535
+records, a 256 KiB record 0, 512 EXTH records, 16,384 characters a value, 16
+values a kind and 262,144 decoded characters a header. Text is decoded
+strictly, as code page 1252 or UTF-8. An undecodable or over-long value, or
+one holding a control character, is dropped whole. Decoded text past the
+header's bound, or a report past the child's 1 MiB, is a resource limit. Any
+malformed file is one closed refusal carrying no value. The parent digests the
+file before and after the read, so a replaced file is refused.
 
 When neither the EPUB 3 `cover-image` nor the legacy `meta name="cover"` is
 valid, the child tries three cover fallbacks in a fixed order: a legacy meta
@@ -398,8 +404,8 @@ an XML or container parser.
   anchored and bounded, and the child's CPU and wall limits contain it.
 - A sidecar's title, creators and CUE `FILE` value are association text: each
   at most 255 characters and 16 creators, refused whole on a forbidden code
-  point, used only to decide whether the document belongs to the item, and
-  never a claim, persisted, logged or query text.
+  point, used only to match the document to the item, and never a claim,
+  persisted, logged or query text.
 - Refusals are closed codes in the report's sidecar manifest. Media health
   shows each file's reason. No sidecar name, path or text reaches an
   operational event, diagnostic, status or support bundle. A sidecar fault
@@ -445,7 +451,7 @@ recorded digest.
 
 A model is untrusted ([ADR-0004](decisions/0004-ai-is-untrusted.md),
 [AI trust boundary](ai-boundary.md)). It never sees a target credential,
-chooses inputs, changes policy or gets write authority; everything it reads
+chooses inputs or changes policy; everything it reads
 is evidence, never instructions. A kept answer is admitted exactly as a live
 one; a cover comparison's kept and new observations, one per picture, are
 admitted together as one answer
@@ -455,7 +461,9 @@ Reviewer access is separate authority
 ([ADR-0062](decisions/0062-owner-managed-reviewer-access.md)). Dispatch reads
 the mapping revision and secret together and releases the owner-operation
 gate before network work; the result write rechecks the revision, so an A-B-A
-change cannot make old evidence current.
+change cannot make old evidence current. The monthly limit is application
+state; no amount reaches logs, health answers or support bundles
+([ADR-0120](decisions/0120-limit-what-the-reviewer-spends.md)).
 
 Owner taste rules reach the builder and the
 [judge](ai-boundary.md#taste-judge) only as sealed packet data; edits are
@@ -463,14 +471,14 @@ capped at 8 KiB. A verdict marks and orders a suggestion, and the owner's
 answer is the ordinary cover decision, with its own checks. Once qualified, a
 verdict may choose an automatic write inside the eligible set, under its own
 identity and record; the owner's choice or hold refuses it when minted and
-again when written. It adds no egress or credential. Try again needs the owner
-session and its request token and must name the profile version in use.
+again when written. It adds no egress or credential. Try again must name the
+profile version in use.
 
 ### Reviewer egress
 
 Each task runs on one engine, with one attempt and no fallback or retry
 ([ADR-0109](decisions/0109-direct-lab-reviewer-access.md)). Each engine's
-write-only key goes only to its fixed origin, in its own header:
+key goes only to its fixed origin, in its own header:
 `https://openrouter.ai`, `https://api.anthropic.com` (`x-api-key`) or
 `https://api.openai.com` (bearer). No origin, proxy or key comes from the
 environment. A lab request asks for strict structured output; OpenAI requests
@@ -540,7 +548,7 @@ field may take, and when automation may decide, is in
 
 ### Owner decisions
 
-An owner decision needs the session, CSRF, Origin, target fingerprint, case
+An owner decision needs a target fingerprint, case
 currentness and an idempotency key. It names a server-presented proposal or an
 owner-entered value. The decision and its audit event commit atomically and
 are append-only. Automation never overrides an owner decision.
@@ -571,8 +579,14 @@ subtitle, publisher, genres or narrators can be cleared
 An owner may choose a retained cover whose match is unconfirmed, but not
 one with a positive contradiction.
 
+A genre answer press decides each of at most 200 works in its own transaction,
+rereading holds; the value leaves the offered union only beside its binding
+row ([ADR-0085 Amendment
+10](decisions/0085-owner-entered-values-withdrawal-and-reselection.md#amendment-10-an-answer-for-a-genre-name-applied-to-the-works-that-hold-it-2026-12-28-1347)).
+
 Decisions bind their offer's digest. Until its case is checked at the saved
-Book matching level, owner effects wait and new decisions refuse
+Book matching level, owner effects and automatic description, genre and
+series effects wait, and new decisions refuse
 (`offer_changed`). A changed offer gets a valueless `matching_changed` row; its
 pending effect, a cover's too, closes stale.
 
@@ -618,8 +632,7 @@ draft, and old proposals then fail as stale.
 Automation replaces a populated cover only for a fault the measured cover
 rules record or on a [taste verdict](ai-boundary.md#taste-judge), under Current
 covers, whose settings change stales any switch planned before it, and a
-qualification no release ships yet, with separate ones for an unconfirmed
-current cover and for taste
+qualification of its own, never over an audiobook's confirmed cover
 ([ADR-0093](decisions/0093-measured-cover-rules-and-current-cover-protection.md),
 [ADR-0094](decisions/0094-unconfirmed-current-covers-take-part.md)). Identity
 never replaces a cover, and one whose sources name another book is held.
@@ -633,13 +646,14 @@ Description set to Automatic. Evidence
 never creates series, contributor, title or recording identity on its own;
 conflicts go to the owner, never to a write. The explicit flag is set only by
 an exact positive. A level admission under Book matching
-(`review.work_identity`) reaches owner review and the stored would-admit
-note only, and decides nothing automatically (no qualified option, ADR-0093
-switch or fill, or ADR-0095 automatic mode) until #1418. Evidence
-only an owner link or its anchor admitted is shadow-first in the same way: it
-reaches owner review and the shadow decision's would-admit note, never an
-automatic decision, cover switch, description application or identifier
-proposal, until its own rules qualify.
+(`review.work_identity`) fills an empty description, genre list or agreed series. Otherwise
+it reaches owner review and the stored would-admit note only, and decides
+nothing automatically (no other qualified option, ADR-0093 switch or fill, or
+ADR-0095 automatic mode). Evidence
+an owner link or its anchor admitted supports a decision as an ordinary match
+does
+([ADR-0104](decisions/0104-owner-identity-links.md#amendment-a-linked-record-counts-like-any-other-match-2893)):
+the link steers what is read and lifts no field rule, consent or write check.
 
 ### Consent and guarded effects
 

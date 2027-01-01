@@ -32,7 +32,7 @@ function MoreMenu({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     const shown = menu.current
     if (!open || !shown) return
-    const place = () => {
+    const place = (event?: Event) => {
       shown.style.translate = ''
       const box = shown.getBoundingClientRect()
       if (box.width === 0) return
@@ -45,12 +45,34 @@ function MoreMenu({ children }: { children: ReactNode }) {
         Math.max(gap, header?.left ?? 0),
         Math.min(root.clientWidth - gap, header?.right ?? Infinity),
       )
-      if (shift !== 0) shown.style.translate = `${String(shift)}px 0`
+      const trigger = button.current?.getBoundingClientRect()
+      const masthead = document.querySelector<HTMLElement>('.masthead')
+      const clearance =
+        masthead && getComputedStyle(masthead).position === 'sticky'
+          ? masthead.getBoundingClientRect().bottom
+          : 0
+      const above = trigger ? trigger.top - gap / 4 - box.height : -Infinity
+      const lift =
+        box.bottom > root.clientHeight && above >= Math.max(gap, header?.top ?? 0, clearance)
+          ? above - box.top
+          : 0
+      if (shift !== 0 || lift !== 0) shown.style.translate = `${String(shift)}px ${String(lift)}px`
+      if (box.top + lift < clearance || box.bottom + lift > root.clientHeight) {
+        if (event?.type === 'scroll') {
+          if (shown.contains(document.activeElement)) button.current?.focus({ preventScroll: true })
+          setOpen(false)
+        } else {
+          shown.scrollIntoView({ block: 'nearest' })
+        }
+      }
     }
     place()
     window.addEventListener('resize', place)
+    // A scroll can change which side fits or put the list behind the masthead.
+    window.addEventListener('scroll', place, true)
     return () => {
       window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
       shown.style.translate = ''
     }
   }, [open])
@@ -177,7 +199,9 @@ export function SelectedWorkHeader({
     <header
       className="selected-work-header"
       tabIndex={-1}
-      {...(search.preview && search.attention !== 'open' ? { 'data-route-focus': 'true' } : {})}
+      {...(search.preview && (search.attention !== 'open' || search.attentionDetail === 'open')
+        ? { 'data-route-focus': 'true' }
+        : {})}
     >
       <BookMark title={identity.title} cover={cover} />
       <div>

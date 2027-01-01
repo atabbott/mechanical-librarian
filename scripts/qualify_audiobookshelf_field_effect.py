@@ -1730,10 +1730,12 @@ def _qualification_hardcover_client(
         # Hardcover covers are admitted only from its asset host; the remote
         # read itself is patched, so no socket opens.
         cover = {"url": "https://assets.hardcover.app/qualification/cover.png"}
+        # A genre the shipped genre list holds, so Automatic reads it as one
+        # (#1347).
         tags = [
             {
                 "id": 1,
-                "tag": "Qualification Fiction",
+                "tag": "Fantasy",
                 "tag_category": {"id": 1, "category": "Genre"},
             },
             {"id": 2, "tag": "Guarded", "tag_category": {"id": 2, "category": "Mood"}},
@@ -1753,6 +1755,8 @@ def _qualification_hardcover_client(
                 }
             ],
             "taggings": [{"id": 1, "tag_id": 1}, {"id": 2, "tag_id": 2}],
+            "users_count": 100,
+            "genre_votes": [{"tag": "Fantasy", "category": "Genre", "count": 5}],
         }
         if body.get("operationName") == "BooksByTitleAuthor":
             # The books-first WORK search answers books and tags alone.
@@ -2183,15 +2187,23 @@ def _installed_continuous_qualification(
         )
 
     provider_patch = patch.object(composition, "hardcover_client", provider_client)
+    # The catalogue here answers in process. Paced like the live service, a book
+    # can spend its whole provider share waiting, and a re-read whose source
+    # timed out keeps its earlier case, so the pin would stay waiting (#1185).
+    pacer_patch = patch.object(
+        composition, "HardcoverPacer", partial(composition.HardcoverPacer, 0.001)
+    )
     cover_patch = patch.object(
         cover_evidence_observer, "fetch_remote_cover", _qualification_remote_cover
     )
     provider_patch.start()
+    pacer_patch.start()
     cover_patch.start()
     try:
         client, continuous = composed_client(repository)
     except Exception:
         cover_patch.stop()
+        pacer_patch.stop()
         provider_patch.stop()
         raise
     try:
@@ -2378,27 +2390,27 @@ def _installed_continuous_qualification(
                 if type(fields) is not list:
                     return 0
                 recorded = 0
-                for field in fields:
+                for case_field in fields:
                     if (
-                        type(field) is dict
-                        and field.get("destination") in available_human
-                        and type(field.get("proposed_values")) is list
+                        type(case_field) is dict
+                        and case_field.get("destination") in available_human
+                        and type(case_field.get("proposed_values")) is list
                     ):
-                        available_human[str(field["destination"])] += len(
-                            field["proposed_values"]
+                        available_human[str(case_field["destination"])] += len(
+                            case_field["proposed_values"]
                         )
                     if (
-                        type(field) is not dict
-                        or field.get("destination") not in missing_human
-                        or (only is not None and field.get("destination") != only)
-                        or type(field.get("proposed_values")) is not list
-                        or not field["proposed_values"]
+                        type(case_field) is not dict
+                        or case_field.get("destination") not in missing_human
+                        or (only is not None and case_field.get("destination") != only)
+                        or type(case_field.get("proposed_values")) is not list
+                        or not case_field["proposed_values"]
                     ):
                         continue
-                    selected_value = field["proposed_values"][0]
+                    selected_value = case_field["proposed_values"][0]
                     consideration_id = None
                     selected_cover = None
-                    if field["destination"] == "cover":
+                    if case_field["destination"] == "cover":
                         prepared = client.post(
                             f"/api/v1/review-cases/{case_id}/cover-considerations/retry",
                             headers=mutation_headers,
@@ -2451,7 +2463,7 @@ def _installed_continuous_qualification(
                                 "installed_cover_preparation_invalid"
                             )
                     payload = _installed_accept_payload(
-                        field,
+                        case_field,
                         selected_value,
                         None
                         if consideration_id is None
@@ -2480,9 +2492,9 @@ def _installed_continuous_qualification(
                         )
                         raise QualificationError(
                             "installed_decision_failed:"
-                            f"{field['destination']}:{decided.status_code}:{code}"
+                            f"{case_field['destination']}:{decided.status_code}:{code}"
                         )
-                    missing_human.remove(str(field["destination"]))
+                    missing_human.remove(str(case_field["destination"]))
                     accepted_libraries.add(library_name)
                     accepted += 1
                     recorded += 1
@@ -2883,13 +2895,14 @@ def _installed_continuous_qualification(
                         and target.get("item") not in operator_item_ids
                     ):
                         continue
-                    for field in detail_value.get("fields", []):
+                    for case_field in detail_value.get("fields", []):
                         if (
-                            type(field) is not dict
-                            or field.get("destination") not in automatic_destinations
+                            type(case_field) is not dict
+                            or case_field.get("destination")
+                            not in automatic_destinations
                         ):
                             continue
-                        automatic = field.get("automatic_decision")
+                        automatic = case_field.get("automatic_decision")
                         field_diagnostics.append(
                             {
                                 "automatic": (
@@ -2897,11 +2910,13 @@ def _installed_continuous_qualification(
                                     if type(automatic) is dict
                                     else None
                                 ),
-                                "destination": field.get("destination"),
-                                "disposition": field.get("deterministic_disposition"),
-                                "current": field.get("current"),
-                                "proposed": len(field.get("proposed_values", [])),
-                                "values": field.get("proposed_values"),
+                                "destination": case_field.get("destination"),
+                                "disposition": case_field.get(
+                                    "deterministic_disposition"
+                                ),
+                                "current": case_field.get("current"),
+                                "proposed": len(case_field.get("proposed_values", [])),
+                                "values": case_field.get("proposed_values"),
                             }
                         )
                 _require_installed_full_chain_coverage(
@@ -3141,6 +3156,7 @@ def _installed_continuous_qualification(
     finally:
         client.close()
         cover_patch.stop()
+        pacer_patch.stop()
         provider_patch.stop()
 
     restart_provider_patch = patch.object(
@@ -4233,18 +4249,13 @@ def _owner_link_case(
         ),
         # Every automatic row of the case, by destination and outcome: a
         # field the policy already holds as the owner's keeps its current
-        # value without asking, and no row may name a linked value.
+        # value without asking.
         "automatic_decisions": [list(row) for row in automatic_rows],
         "withheld": {
             name: field.get("automatic_withheld_reason")
             for name, field in sorted(fields.items())
         },
         "cover_selections": cover_selections,
-        "unqualified_reason": sorted(
-            name
-            for name, field in fields.items()
-            if "owner_link_unqualified" in json.dumps(field)
-        ),
     }
 
 
@@ -4258,7 +4269,8 @@ def _owner_link_write(
     case_id: str,
     field: dict[str, object],
 ) -> dict[str, object]:
-    """The owner chooses the description; consent and resume write it once."""
+    """The owner chooses the description Automatic also decided; consent and
+    resume write it once, as the owner's, and the automatic genres."""
     selected = cast("list[object]", field["proposed_values"])[0]
     decided = client.post(
         f"/api/v1/review-cases/{case_id}/decisions",
@@ -4293,12 +4305,13 @@ def _owner_link_write(
                 ).fetchall()
             )
         )
-        if any(
-            operation.plan.work_id == item
-            and operation.plan.destination == "description"
-            and operation.state in {"verified", "stale", "superseded", "abandoned"}
+        settled = {
+            operation.plan.destination
             for operation in operations
-        ):
+            if operation.plan.work_id == item
+            and operation.state in {"verified", "stale", "superseded", "abandoned"}
+        }
+        if {"description", "genres"} <= settled:
             break
         time.sleep(0.25)
     if client.post("/api/v1/field-effects/pause", headers=headers).status_code != 204:
@@ -4339,7 +4352,7 @@ def _owner_link_ebook(
     continuous,
     base: str,
 ) -> dict[str, object]:
-    """Link the junk-titled EPUB as This book; its offer stays the owner's."""
+    """Link the junk-titled EPUB as This book; its evidence decides as any."""
     item = libraries.ebook_item
     before = _owner_link_row(client, item)
     result, cards = _owner_link_search(
@@ -4647,18 +4660,25 @@ def _require_installed_owner_link_evidence(evidence: dict[str, object]) -> None:
         "anchor_steers_other_source": ebook.get("anchored_lanes") == ["Hardcover"],
         "offered_for_review": {"cover", "description", "genres"}
         <= set(ebook.get("offered") or ()),
-        "no_automatic_decision": ebook.get("automatic_fields") == []
-        and not any(
-            outcome != "keep_current"
-            for _, outcome in ebook.get("automatic_decisions") or ()
-        ),
+        # Description and genres pass their own rules on the linked evidence
+        # (ADR-0104); an ebook's title and authors need more than a link.
+        "linked_evidence_decided": ebook.get("automatic_fields")
+        == ["description", "genres"]
+        and [
+            destination
+            for destination, outcome in ebook.get("automatic_decisions") or ()
+            if outcome != "keep_current"
+        ]
+        == ["description", "genres"],
         "no_cover_selection": ebook.get("cover_selections") == 0,
-        "owner_link_unqualified": bool(ebook.get("unqualified_reason")),
         "owner_choice_written": ebook.get("chosen_destination") == "description"
         and ["description", "human", "verified"] in (ebook.get("effects") or ()),
-        "no_automatic_effect": all(
-            origin == "human" for _, origin, _ in ebook.get("effects") or ()
-        ),
+        "genres_written": [
+            [destination, state]
+            for destination, origin, state in ebook.get("effects") or ()
+            if origin != "human"
+        ]
+        == [["genres", "verified"]],
         "exact_readback": ebook.get("readback_matches") is True
         and ebook.get("readback_digest") == ebook.get("chosen_digest"),
         "audiobook_was_not_matched": recording.get("before") == "not_matched",

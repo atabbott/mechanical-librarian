@@ -23,13 +23,18 @@ from mechanical_librarian.adapters.field_effect_authority import (
 )
 from mechanical_librarian.adapters.field_effect_fakes import FakeCapabilityObserver
 from mechanical_librarian.adapters.operational_evidence import SupportBundle
-from mechanical_librarian.adapters.persistence import retained_covers
+from mechanical_librarian.adapters.persistence import (
+    cover_considerations,
+    field_effect_validation,
+    retained_covers,
+)
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
 from mechanical_librarian.adapters.persistence.cover_consideration_documents import (
     expand_cover_consideration,
 )
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     _cover_automatic_decision_value,
+    cover_pre_value,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.contained_reviewer_contract import canonical_json
@@ -60,6 +65,9 @@ from mechanical_librarian.application.review_web import (
 from mechanical_librarian.domain import cover_qualification_policy
 from mechanical_librarian.domain.automatic_decision import AutomaticDecisionError
 from mechanical_librarian.domain.cover_automatic_decision import CoverAutomaticDecision
+from mechanical_librarian.domain.cover_evidence import CoverSource
+from mechanical_librarian.domain.cover_rules import CoverMeasures
+from mechanical_librarian.domain.cover_taste import avoidable_tie_in
 from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_policy import (
@@ -114,6 +122,7 @@ class _Client:
         request: AdmittedTasteJudgeRequest,
         *,
         sent: Callable[[], object] | None = None,
+        owner: bool = False,
     ) -> TasteJudgeReply:
         if sent is not None:
             sent()
@@ -148,9 +157,6 @@ class _Client:
             True,
         )
 
-    def take_check(self) -> None:
-        pass
-
     def close(self) -> None:
         pass
 
@@ -162,7 +168,15 @@ class _Access:
     def current_taste_judge_model(self) -> str | None:
         return "example/vision"
 
-    def open_taste_judge(self) -> tuple[str, str, bytes, _Client]:
+    def suggestions_cleared(self, due: int) -> bool:
+        return True
+
+    def no_suggestions_due(self) -> None:
+        return None
+
+    def open_taste_judge(
+        self, *, cleared: bool = False
+    ) -> tuple[str, str, bytes, _Client]:
         return "openrouter", "example/vision", b"profile", self.client
 
     def counting(self, _task: str) -> Callable[[], None]:
@@ -327,6 +341,20 @@ def _taste_selections(library: _Library) -> list[CoverAutomaticDecision]:
     ]
 
 
+@pytest.fixture(autouse=True)
+def _no_rule_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave every fault to the judge: a rule's own switch comes first (#1418).
+
+    The taste record is each test's own to give, through `record`.
+    """
+    for name in (
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        "UNCONFIRMED_REPLACEMENT_QUALIFICATION_SHA256",
+        "TASTE_REPLACEMENT_QUALIFICATION_SHA256",
+    ):
+        monkeypatch.setattr(cover_qualification_policy, name, None)
+
+
 @pytest.fixture
 def record(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
@@ -371,6 +399,115 @@ def test_a_fault_free_cover_switches_only_without_protection(
         _automatic(library)
         assert not _wake(library)
         assert _selections(library.repository) == []
+
+
+def _colours(grey: int, layout: tuple[int, int, int]) -> CoverMeasures:
+    colour = [0] * 64
+    colour[0], colour[63], colour[48] = grey - 1, 1, 100 - grey
+    return CoverMeasures("0" * 16, "0" * 16, tuple(colour), layout * 16)
+
+
+@pytest.mark.parametrize(
+    ("grey", "layout", "colourless"),
+    (
+        (100, (90, 90, 90), True),
+        (99, (90, 91, 90), True),
+        # A small coloured mark, and a cream scan, are colour.
+        (98, (90, 90, 90), False),
+        (100, (240, 236, 220), False),
+    ),
+)
+def test_a_colourless_cover_is_grey_throughout(
+    grey: int, layout: tuple[int, int, int], colourless: bool
+) -> None:
+    assert _colours(grey, layout).colourless is colourless
+
+
+@pytest.mark.parametrize(
+    ("chosen", "current", "other", "held"),
+    (
+        ("tie_in", "good", "good", True),
+        ("tie_in", "good", "unobserved", True),
+        ("tie_in", "good", "tie_in", False),
+        # A cover without colour or a placeholder is worth neither waiting for
+        # nor keeping.
+        ("tie_in", "good", "grey", False),
+        ("tie_in", "good", "placeholder", False),
+        ("tie_in", "grey", "good", False),
+        ("tie_in", "placeholder", "good", False),
+        ("good", "good", "tie_in", False),
+        ("unobserved", "good", "good", False),
+    ),
+)
+def test_a_film_or_tv_cover_waits_only_between_good_covers(
+    chosen: str, current: str, other: str, held: bool
+) -> None:
+    """ADR-0093's #1418 amendment, on the check every path shares."""
+
+    def source(grey: bool) -> CoverSource:
+        measures = _colours(100, (90, 90, 90) if grey else (200, 40, 40))
+        artifact = SimpleNamespace(artifact_id=f"cover_{grey}", measures=measures)
+        return cast(CoverSource, SimpleNamespace(artifact=artifact))
+
+    def candidate(kind: str, **changes: object) -> dict[str, object]:
+        labels = {
+            "tie_in_branding": "present" if kind == "tie_in" else "absent",
+            "placeholder": "present" if kind == "placeholder" else "absent",
+        }
+        return {
+            "artifact_id": f"cover_{kind == 'grey'}",
+            "incumbent": False,
+            "selectable": True,
+            "observation": None if kind == "unobserved" else labels,
+            **changes,
+        }
+
+    pick = candidate(chosen)
+    beside = [
+        candidate(current, incumbent=True, selectable=False),
+        # An unselectable cover is no other choice.
+        candidate("good", selectable=False),
+    ]
+    sources = [source(True), source(False)]
+    assert avoidable_tie_in([pick, *beside, candidate(other)], pick, sources) is held
+    assert not avoidable_tie_in([pick, *beside], pick, sources)
+
+
+def test_a_held_film_or_tv_cover_mints_nothing(
+    tmp_path: Path, record: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = []
+
+    def held(candidates: list[object], chosen: object, sources: object) -> bool:
+        asked.append(chosen in candidates and bool(sources))
+        return True
+
+    monkeypatch.setattr(cover_considerations, "avoidable_tie_in", held)
+    with _switching(tmp_path, ("keep",)) as library:
+        _automatic(library)
+        assert not _wake(library)
+        assert _selections(library.repository) == []
+    assert asked and all(asked)
+
+
+def test_a_switch_the_qualification_did_not_check_mints_nothing(
+    tmp_path: Path, record: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The taste path asks the same check as the rules: with an answer of no,
+    as for an audiobook's confirmed cover, the verdict stays a suggestion."""
+    asked: list[dict[str, object]] = []
+
+    def unchecked(**facts: object) -> bool:
+        asked.append(facts)
+        return False
+
+    monkeypatch.setattr(cover_considerations, "replacement_checked", unchecked)
+    with _switching(tmp_path, ("keep",)) as library:
+        _automatic(library)
+        asked.clear()
+        assert not _wake(library)
+        assert _taste_selections(library) == []
+        assert [facts["audiobook"] for facts in asked] == [False]
 
 
 def test_a_fault_is_cured_with_the_judges_art(tmp_path: Path, record: None) -> None:
@@ -659,6 +796,31 @@ def test_a_written_switch_stays_and_is_not_judged_again(
         assert library.repository.cover_taste_judge_store().due(2, 64) == ()
 
 
+def test_a_cover_set_in_audiobookshelf_after_a_switch_is_only_suggested_another(
+    tmp_path: Path, record: None
+) -> None:
+    """Automatic wrote a cover for the book, so the old one, put back by hand
+    in Audiobookshelf, stays and a new verdict is only suggested (ADR-0085,
+    Amendment 7)."""
+    with _switching(tmp_path, ("keep",)) as library:
+        _automatic(library)
+        assert _wake(library)
+        application, operation, target = _plan(library, tmp_path)
+        target.seed(operation.plan)
+        assert application.apply(operation.plan.plan_id).state == "verified"
+        switched = _taste_selections(library)
+        # The later reading shows the cover the switch replaced.
+        _successor_case(library, "keep")
+        assert (
+            cover_pre_value(_current_report(library, "keep"))
+            == operation.plan.pre_value
+        )
+        _stored_choose(library, "keep", NOW + 20)
+        assert _wakes(library, NOW + 21) == 0
+        assert _taste_selections(library) == switched
+        assert _detail_suggestion(library, "keep") is not None
+
+
 def test_suggest_only_retires_unwritten_switches(tmp_path: Path, record: None) -> None:
     """Back to Suggest only, each unwritten switch is revoked (K6, L3)."""
     with _switching(tmp_path) as library:
@@ -762,13 +924,18 @@ def test_a_taste_switch_is_refused_at_write(
         assert target.read(operation.plan).value != operation.plan.desired_value
 
 
-@pytest.mark.parametrize("tamper", ("candidate", "verdict", "target_state", "reason"))
+@pytest.mark.parametrize(
+    "tamper",
+    ("candidate", "verdict", "target_state", "reason", "tie_in", "unchecked"),
+)
 def test_the_write_binding_reads_the_verdict_row(
-    tmp_path: Path, record: None, tamper: str
+    tmp_path: Path, record: None, monkeypatch: pytest.MonkeyPatch, tamper: str
 ) -> None:
     """The binding reads the stored verdict, never the decision's copy: a
     candidate or verdict the row does not name, a target state outside the
-    identity's two and a changed reason are each refused (K1, K6)."""
+    identity's two, a changed reason, a film or TV cover that should wait and a
+    kind of switch the qualification did not check are each refused (K1, K6,
+    #1418)."""
     with _switching(tmp_path, ("wrong_shape",), protection="protected") as library:
         _automatic(library)
         assert _wake(library)
@@ -801,6 +968,20 @@ def test_the_write_binding_reads_the_verdict_row(
                 1 : CoverAutomaticDecision.create.__code__.co_kwonlyargcount + 1
             ]
         }
+        if tamper == "tie_in":
+            # Nothing is changed but the answer of the shared check, which the
+            # write asks about the comparison's own covers.
+            def held(candidates: object, chosen: dict, sources: object) -> bool:
+                assert chosen["reference"] == decision.candidate_reference
+                assert candidates == library.considerations["wrong_shape"]["candidates"]
+                assert sources == report.cover_sources
+                return True
+
+            monkeypatch.setattr(field_effect_validation, "avoidable_tie_in", held)
+        if tamper == "unchecked":
+            monkeypatch.setattr(
+                field_effect_validation, "replacement_checked", lambda **_: False
+            )
         if tamper == "candidate":
             # Another selectable candidate, bound in every member but the
             # verdict, which names this decision's own.

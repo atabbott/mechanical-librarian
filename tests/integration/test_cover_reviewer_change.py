@@ -47,6 +47,7 @@ from mechanical_librarian.application.reviewer_access import (
     OpenRouterFactory,
     ReviewerAccessOperations,
 )
+from mechanical_librarian.application.reviewer_contracts import QuestionCharge
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain.metadata_policy import (
     DEFAULT_OPTIONS,
@@ -81,11 +82,18 @@ class _HookedReviewer(_Reviewer):
 
     answering: Callable[[], None] = staticmethod(lambda: None)
 
-    def run(self, *args: Any, sent: Callable[[], object] | None = None) -> str:
-        if sent is not None:
-            sent()
-        self.answering()
-        return super().run(*args)
+    def run(
+        self,
+        *args: Any,
+        charge: QuestionCharge,
+        sent: Callable[[], object] | None = None,
+    ) -> str:
+        def answering() -> None:
+            if sent is not None:
+                sent()
+            self.answering()
+
+        return super().run(*args, charge=charge, sent=answering)
 
 
 @dataclass
@@ -127,10 +135,10 @@ class _Library(_Volume):
         )
         dispatch = operations.dispatch_cover_observation
 
-        def dispatched() -> Any:
+        def dispatched(*, owner: bool = False) -> Any:
             if self.dispatch_fails:
                 raise RuntimeError("synthetic dispatch fault")
-            return dispatch()
+            return dispatch(owner=owner)
 
         cast(Any, operations).dispatch_cover_observation = dispatched
         return operations
@@ -196,12 +204,14 @@ class _Library(_Volume):
             pipeline.request(
                 "primary", "ebooks", trigger=PreparationTrigger.MANUAL_SCAN
             )
-        if self.library_gone:
+        discover = pipeline._discover
 
-            def gone(*_args: Any) -> Any:
+        def discovering(*args: Any) -> Any:
+            if self.library_gone:
                 raise TargetConnectionError("unavailable")
+            return discover(*args)
 
-            cast(Any, pipeline)._discover = gone
+        cast(Any, pipeline)._discover = discovering
         return pipeline
 
     def comparisons(self) -> list[tuple[str, str, str | None, str, int]]:
@@ -1601,6 +1611,15 @@ def _application(
         provider_recovery=recovery,
         private_root=library.root / "private",
     )
+    # The scan was asked for by the fixture's own producer. Asked for by the
+    # composed one, as the server's was, it goes on where it is.
+    ((library_id, producer),) = supervisor._pipeline._libraries.values()
+    for table in ("review_preparation_scans", "review_preparation_work"):
+        repository._connection.execute(
+            f"UPDATE {table} SET library_id=?,producer_fingerprint=?",
+            (library_id, producer),
+        )
+    repository._connection.commit()
     try:
         considerations = composition._compose_cover_considerations(
             repository,
@@ -1934,13 +1953,7 @@ def test_a_finished_work_restarted_while_a_run_prepares_keeps_the_store(
     library.covers_fail = True
     library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
     library.during = during
-    try:
-        library.read(saved=True)
-    except review_pipeline.ReviewPipelineError as error:
-        # Activation also restarts the work being prepared. This fixture's
-        # proposer ignores the active policy, so publishing that work's
-        # proposal is refused and preparation stops until the next read.
-        assert (site, error.code) == ("policy", "persistence")
+    library.read(saved=True)
     assert calls == 2
     assert failures == []
     assert copy.exists()
@@ -1979,16 +1992,20 @@ def test_a_policy_retry_while_a_run_prepares_keeps_the_store(
         library.now += 60
         assert library._live is not None
         _activate_asking_policy(library._live, library.now)
+        # A scan asked for now cannot list the library, so the run stays open
+        # once the activation's works have failed.
+        library._live.request_review_scan(
+            "primary", "ebooks", "lib-1", PRODUCER, library.now
+        )
+        library.library_gone = True
 
     library.covers_fail = True
     library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
     library.during = during
-    with pytest.raises(review_pipeline.ReviewPipelineError):
-        library.read(saved=True)
-    library.covers_fail = False
-    library.read()
+    library.read(saved=True)
     with sqlite3.connect(library.database) as connection:
-        # The run is still open, and the activation's works failed.
+        # This fixture's proposer ignores the active policy, so each of the
+        # works was refused a proposal.
         assert connection.execute(
             "SELECT state FROM review_preparation_presentation WHERE row_id='run'"
         ).fetchone() in {("starting",), ("running",), ("blocked",)}

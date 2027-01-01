@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
 import tempfile
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from mechanical_librarian.adapters.persistence import review_sql
+from mechanical_librarian.adapters.persistence.genre_answers import read_listing
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
 )
@@ -17,6 +19,7 @@ from mechanical_librarian.application.review_web import (
     BrowseReviewLibrary,
     _encode_cursor,
 )
+from mechanical_librarian.domain.genre_list import genre_name_digest, genre_name_key
 from mechanical_librarian.domain.name_variants import name_form_digest
 from tests.support import bounded_reads, representative_library
 from tests.support.owner_responsiveness import OwnerResponsivenessFixture
@@ -490,5 +493,151 @@ def test_name_variant_reads_stay_within_budget_at_scale(tmp_path: Path) -> None:
             assert result, name
             assert steps <= bounded_reads._READ_VM_STEP_BUDGET, name
             assert elapsed < bounded_reads._READ_WALL_BUDGET_SECONDS, name
+    finally:
+        repository.close()
+
+
+def test_genre_reads_stay_within_budget_at_scale(tmp_path: Path) -> None:
+    """The genre list reads (#1347) over 4,100 works: every value the list
+    counts, and one name's works found by its token, each within the read
+    budget."""
+    connection = representative_library._representative_database(
+        tmp_path / "application.sqlite3", works=4_100, genres=True
+    )
+    repository = SQLiteMetadataReportRepository(connection)
+    try:
+        token = genre_name_digest(genre_name_key("Shelf 07"))
+        for name, call in (
+            ("uses", lambda: repository.read_genre_name_uses("books")),
+            ("works", lambda: repository.read_genre_works("books", token, 5)),
+        ):
+            result, steps, elapsed = bounded_reads._call_with_step_limit(
+                connection, bounded_reads._READ_VM_STEP_BUDGET, call
+            )
+            assert result, name
+            assert steps <= bounded_reads._READ_VM_STEP_BUDGET, (name, steps)
+            assert elapsed < bounded_reads._READ_WALL_BUDGET_SECONDS, name
+        uses = repository.read_genre_name_uses("books")
+        assert len(uses) == 8_200
+        total, works = repository.read_genre_works("books", token, 5)
+        assert (total, len(works)) == (82, 5)
+    finally:
+        repository.close()
+
+
+def _write_every_held_name_away(connection: sqlite3.Connection) -> None:
+    """The heaviest ledger for the genre reads: every name every work holds
+    was applied by a press, and each of those writes is verified."""
+    digest = lambda text: hashlib.sha256(text.encode()).hexdigest()  # noqa: E731
+    copied = [
+        row[1]
+        for row in connection.execute("PRAGMA table_info(human_decisions)")
+        if row[1]
+        not in {
+            "ordinal",
+            "decision_id",
+            "review_case_id",
+            "connection_name",
+            "library_name",
+            "item_id",
+            "carried_from",
+            "idempotency_digest",
+        }
+    ]
+    (template,) = connection.execute(
+        "SELECT decision_id FROM human_decisions LIMIT 1"
+    ).fetchone()
+    held = connection.execute(
+        "SELECT ml.connection_name,ml.library_name,ml.item_id,ml.review_case_id,"
+        "gn.name_key FROM current_review_packages ml "
+        "JOIN metadata_report_genre_names gn ON gn.report_id=ml.report_id "
+        "AND gn.origin='held'"
+    ).fetchall()
+    presses: dict[str, int] = {}
+    connection.execute("PRAGMA foreign_keys=OFF")
+    with connection:
+        for index, (name, library, item, case, key) in enumerate(held):
+            decision = "human_decision_" + digest(f"decision{index}")
+            connection.execute(
+                "INSERT INTO human_decisions(idempotency_digest,decision_id,"
+                "review_case_id,connection_name,library_name,item_id,"
+                + ",".join(copied)
+                + ") SELECT ?,?,?,?,?,?,"
+                + ",".join(copied)
+                + " FROM human_decisions WHERE decision_id=?",
+                (digest(f"key{index}"), decision, case, name, library, item, template),
+            )
+            connection.execute(
+                "INSERT INTO field_effects(plan_id,decision_id,connection_name,"
+                "library_name,work_id,destination,state,attempt,updated_at,document) "
+                "VALUES(?,?,?,?,?,'genres','verified',1,1,'{}')",
+                (
+                    "effect_plan_" + digest(f"plan{index}"),
+                    decision,
+                    name,
+                    library,
+                    item,
+                ),
+            )
+            position = presses.get(key, 0)
+            press = digest(f"press{key}{position // 200}")
+            if position % 200 == 0:
+                connection.execute(
+                    "INSERT INTO genre_answer_applications VALUES"
+                    "(?,?,1,?,?,NULL,?,200,?,?,1)",
+                    (
+                        press,
+                        library,
+                        key,
+                        key,
+                        digest("group"),
+                        digest(press),
+                        digest("r"),
+                    ),
+                )
+            connection.execute(
+                "INSERT INTO genre_answer_application_works VALUES"
+                "(?,?,?,?,?,'chosen',?,1)",
+                (press, name, item, position % 200, case, decision),
+            )
+            presses[key] = position + 1
+    connection.execute("PRAGMA foreign_keys=ON")
+
+
+@pytest.mark.parametrize("written", (False, True))
+def test_genre_reads_leave_written_works_within_budget_at_scale(
+    tmp_path: Path, written: bool
+) -> None:
+    """S-5 (#1347): a work whose write from a press of the name is verified
+    leaves the name's uses, its works and the press's listing. Over 4,100
+    works, with no press and with every held name written away, each read
+    stays within the read budget."""
+    connection = representative_library._representative_database(
+        tmp_path / "application.sqlite3", works=4_100, genres=True
+    )
+    if written:
+        _write_every_held_name_away(connection)
+    repository = SQLiteMetadataReportRepository(connection)
+    try:
+        token = genre_name_digest(genre_name_key("Shelf 07"))
+        key = genre_name_key("Shelf 07")
+        results = {}
+        for name, call in (
+            ("uses", lambda: repository.read_genre_name_uses("books")),
+            ("works", lambda: repository.read_genre_works("books", token, 5)),
+            (
+                "listing",
+                lambda: read_listing(connection, "books", token, key, None, 200),
+            ),
+        ):
+            result, steps, elapsed = bounded_reads._call_with_step_limit(
+                connection, bounded_reads._READ_VM_STEP_BUDGET, call
+            )
+            assert steps <= bounded_reads._READ_VM_STEP_BUDGET, (name, steps)
+            assert elapsed < bounded_reads._READ_WALL_BUDGET_SECONDS, name
+            results[name] = result
+        assert len(results["uses"]) == (0 if written else 8_200)
+        assert results["works"][0] == (0 if written else 82)
+        assert results["listing"][0] == (0 if written else 82)
     finally:
         repository.close()

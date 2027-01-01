@@ -51,6 +51,7 @@ from tests.support.owner_field_writes import _read_back
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.prepared_library import accept, prepared
 from tests.support.question_outcomes import _outcomes, _publisher_changed, _record
+from tests.support.review_web_doubles import review_web_context
 
 
 def _carried(store: OwnerStore, decision_id: str) -> HumanDecision:
@@ -814,8 +815,8 @@ def test_recovery_and_scan_start_retry_the_question_check(
                 cast(
                     "Any",
                     SimpleNamespace(
-                        retry_question_checks=lambda _library, _at, *, settled: settled(
-                            case, True
+                        retry_question_checks=lambda _library, _at, *, settled, **_: (
+                            settled(case, True)
                         )
                     ),
                 ),
@@ -886,6 +887,78 @@ def test_a_put_off_choice_still_reads_as_the_owners_until_it_is_written(
     assert cast("dict[str, Any]", field["owner_control"])["withdraw"] == "written"
     assert_record_recomputes(store.repository._connection)
     store.close()
+
+
+def test_a_put_off_choice_is_not_pinned_until_it_is_carried(tmp_path: Path) -> None:
+    """The later case shows the owner's choice while its write is in flight. A
+    pin pressed there kept the library's value and ended that write, so the
+    choice was gone. It is not offered and is refused, and the carried choice
+    can be pinned (#3048)."""
+    store, report, _ = _store(tmp_path, posture="preview")
+    store.publish(report)
+    accepted = store.decide("accept", {"kind": "text", "value": SOURCES})
+    operation = store.plan(accepted)
+    later = store.publish(_publisher_changed(report)).review_case_id
+    context = review_web_context(lambda *_: cast("Any", store.repository))
+    web = next(context)
+    login = web.login()
+    keys = iter(f"put-off-pin-request-{index}" for index in range(9))
+
+    def pin() -> Any:
+        field = _field(store, "title")
+        human = cast("dict[str, Any]", field["human_decision"])
+        return web.client.post(
+            f"/api/v1/review-cases/{later}/decisions",
+            headers={
+                **web.origin,
+                "x-csrf-token": str(login["csrf_token"]),
+                "Idempotency-Key": next(keys),
+            },
+            json={
+                "proposal_id": field["proposal_id"],
+                "destination": "title",
+                "outcome": "pin",
+                "selected_value": None,
+                "target_fingerprint": field["target_fingerprint"],
+                "offered_alternatives_digest": field["offer_digest"],
+                "expected_decision_id": human["decision_id"],
+            },
+        )
+
+    try:
+        waiting = {"pin": "change_waiting", "unpin": False}
+        assert _field(store, "title")["pin_control"] == waiting
+        # Its write is still to come, which is what the page says it waits for.
+        assert _field(store, "title")["change_written"] is False
+        refused = pin()
+        assert (refused.status_code, refused.json()["error"]["code"]) == (
+            409,
+            "pin_change_waiting",
+        )
+        human = cast("dict[str, Any]", _field(store, "title")["human_decision"])
+        assert human["decision_id"] == accepted.decision_id
+        assert _field(store, "title")["pin"] is None
+
+        store.service.apply(operation.plan.plan_id)
+        store.repository.retry_question_checks(
+            None, store.clock(), provisional_only=True
+        )
+        assert _field(store, "title")["pin_control"] == {
+            "pin": "available",
+            "unpin": False,
+        }
+        recorded = pin()
+        assert recorded.status_code == 200, recorded.text
+        field = _field(store, "title")
+        assert cast("dict[str, Any]", field["human_decision"])["selected_value"] == {
+            "kind": "text",
+            "value": SOURCES,
+        }
+        assert cast("dict[str, Any]", field["pin"])["state"] == "waiting"
+        assert_record_recomputes(store.repository._connection)
+    finally:
+        next(context, None)
+        store.close()
 
 
 def test_a_put_off_choice_reads_as_the_owners_on_its_own_field_alone(

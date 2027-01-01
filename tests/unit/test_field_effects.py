@@ -98,6 +98,7 @@ from mechanical_librarian.domain.field_effect import (
     field_value_version,
     validate_effect_value,
 )
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_policy import (
     OPTION_CATALOGUE,
@@ -400,6 +401,37 @@ def test_activation_carries_each_current_consent_to_the_new_policy(
     assert _consent_rows(effects) == rows
 
 
+def test_activity_reads_the_consent_of_a_library_added_after_a_policy_save(
+    effects: _EffectEnvironment,
+) -> None:
+    """The active policy covers a library added since it was saved, before its
+    first book stores the resolution: an earlier policy's grant lapsed by the
+    policy, and one given now counts, in Activity as at a write (#2941)."""
+    effects.repository.grant_field_effect_consents("primary", ("books",), ("title",), 1)
+    _activate_replacement(effects, ("remaining",), 2)
+    _consent_library(effects, "library-1")
+
+    def read() -> tuple[object, object]:
+        activity = effects.repository.field_effect_activity_data(
+            1, include_events=False
+        )
+        return activity["consented_destinations"], activity["lapsed_consents"]
+
+    assert read() == (
+        [],
+        [{"connection": "primary", "library": "books", "reason": "policy_changed"}],
+    )
+    with pytest.raises(FieldEffectError, match="consent"):
+        effects.repository.current_field_effect_consent("primary", "books", "title")
+
+    effects.repository.grant_field_effect_consents("primary", ("books",), ("title",), 3)
+    effects.repository.current_field_effect_consent("primary", "books", "title")
+    assert read() == (
+        [{"connection": "primary", "library": "books", "destination": "title"}],
+        [],
+    )
+
+
 def test_a_library_resolved_again_reports_its_lapse_as_a_policy_change(
     effects: _EffectEnvironment,
 ) -> None:
@@ -519,16 +551,17 @@ def test_a_policy_row_carries_the_exact_settings_its_own_transition_moved(
     builtin = MetadataPolicyProfile.builtin()
     options = dict(builtin.options)
     destinations = dict(builtin.destinations)
-    # Both settings moved on fields the owner reviews by hand, so the exact
-    # From/To under test is not entangled with automatic qualification.
-    reviewed = sorted(field for field, value in destinations.items() if value == "ask")
-    moved_option, replacement_option = next(
-        (field, choice)
-        for field in reviewed
-        for choice in sorted(OPTION_CATALOGUE[field])
-        if choice != options[field]
+    # The option moves on the one field the owner reviews by hand, and the
+    # setting moves off Automatic, so the exact From/To under test is not
+    # entangled with automatic qualification.
+    moved_option = "tags"
+    assert destinations[moved_option] == "ask"
+    replacement_option = next(
+        choice
+        for choice in sorted(OPTION_CATALOGUE[moved_option])
+        if choice != options[moved_option]
     )
-    moved_destination = next(field for field in reviewed if field != moved_option)
+    moved_destination = "asin"
     options[moved_option] = replacement_option
     destinations[moved_destination] = "ignore"
     replacement = MetadataPolicyProfile.create("Replacement", options, destinations)
@@ -553,7 +586,7 @@ def test_a_policy_row_carries_the_exact_settings_its_own_transition_moved(
         "Option",
     }
     review_mode = next(change for change in changes if change["setting"] == "Setting")
-    assert (review_mode["previous"], review_mode["next"]) == ("Ask me", "Ignore")
+    assert (review_mode["previous"], review_mode["next"]) == ("Automatic", "Ignore")
     # Each field, setting and option is named as the Policy page names it.
     assert review_mode["field"] == policy_setting_label(moved_destination)
     representation = next(change for change in changes if change["setting"] == "Option")
@@ -3250,21 +3283,14 @@ def test_isbn_uses_persisted_guarded_effect_authority(
         )
         effects.repository.persist_shadow_outcome(case_id, 4)
     elif destination in {"file_stated_isbn", "file_page_isbn", "malformed_isbn"}:
-        # A file-stated ISBN is written once its own record exists, through
-        # the same guarded path and the unchanged write authority (#2253),
-        # and so is its replacement of a current ISBN that is not valid,
-        # over the stored text as the pre-value (#2429).
+        # A file-stated ISBN is written through the same guarded path and the
+        # unchanged write authority (#2253). Its replacement of a current ISBN
+        # that is not valid is too, once its own record exists, over the
+        # stored text as the pre-value (#2429).
         from mechanical_librarian.domain import rich_metadata_qualification
         from tests.support.proposal_evidence import file_stated_isbn_report
 
         case = "page" if destination == "file_page_isbn" else "source"
-        monkeypatch.setattr(
-            rich_metadata_qualification,
-            "FILE_STATED_ISBN_QUALIFICATION_SHA256"
-            if case == "source"
-            else "FILE_PAGE_ISBN_QUALIFICATION_SHA256",
-            "7" * 64,
-        )
         if destination == "malformed_isbn":
             monkeypatch.setattr(
                 rich_metadata_qualification,
@@ -8620,6 +8646,58 @@ def test_audiobook_pair_recomputed_plan_tamper_still_refuses_persist(
     assert not audiobook_pair.patches()
 
 
+@pytest.mark.parametrize(
+    ("genre", "written"),
+    (("Fantasy", "Fantasy"), ("Hard Sci-Fi", "Hard Science Fiction")),
+)
+def test_an_unaccepted_recording_writes_its_one_genre_list(
+    effects: _EffectEnvironment, genre: str, written: str
+) -> None:
+    """Every other field routed to Automatic beside it still asks (#2898).
+
+    A genre the list reads as another is written as the list reads it (#1347).
+    """
+    from tests.support.genre_reports import audiobook_genre_report
+
+    report = audiobook_genre_report(
+        ("Audiobook",),
+        (genre,),
+        recording_runtime="40000.000",
+        language="English",
+    )
+    case_id, _ = publish_audiobook_preview(
+        effects.repository, report, ("genres", "description_fill", "title_layout")
+    )
+    effects.repository.persist_shadow_outcome(case_id, 4)
+    (document,) = effects.repository.get_review_case_decisions(case_id)
+    decision = AutomaticDecision.from_json(document)
+    assert (decision.destination, decision.outcome) == ("genres", "candidate")
+    authority = PersistedFieldEffectAuthority(effects.repository)
+    snapshot = authority.resolve(decision)
+    assert snapshot.pre_value == ["Audiobook"]
+    assert snapshot.decision_value == {"kind": "list", "value": [written]}
+    effects.repository.grant_field_effect_consents(
+        "primary", ("audio",), ("genres",), 5
+    )
+    service = effects.persisted_service(effects.repository, effects.target, authority)
+    operation = service.plan(
+        decision,
+        connection=snapshot.connection,
+        library=snapshot.library,
+        work_id=snapshot.work_id,
+        destination="genres",
+        pre_value=snapshot.pre_value,
+        desired_value=snapshot.decision_value,
+        target_fingerprint=snapshot.target_fingerprint,
+        target_version=snapshot.target_version,
+        dependency_digests=snapshot.dependency_digests,
+        capability_digest=CAPABILITY,
+    )
+    assert operation is not None
+    effects.target.seed(operation.plan)
+    assert service.apply(operation.plan.plan_id).state == "verified"
+
+
 @pytest.mark.parametrize("supplied", (True, False, None))
 @pytest.mark.parametrize("current", (True, False, None))
 def test_audiobook_adult_product_only_sets_true_and_otherwise_finishes_without_write(
@@ -8788,7 +8866,7 @@ def test_actual_pair_reconstruction_refuses_changed_sources(audiobook_pair, chan
     outcome = ShadowOutcomeSet.from_json(raw)
     for source in audiobook_pair.decisions.values():
         assert _automatic_decision_value(
-            source, case, audiobook_pair.report, proposal, outcome
+            source, case, audiobook_pair.report, proposal, outcome, starter_genre_list()
         )
     report = audiobook_pair.report
     members = list(outcome.outcomes)
@@ -8888,7 +8966,9 @@ def test_actual_pair_reconstruction_refuses_changed_sources(audiobook_pair, chan
             bundle_id=bundle,
         )
     with pytest.raises(FieldEffectError, match="^authority_binding$"):
-        _automatic_decision_value(decision, case, report, proposal, altered)
+        _automatic_decision_value(
+            decision, case, report, proposal, altered, starter_genre_list()
+        )
     assert not audiobook_pair.patches()
 
 
@@ -9288,9 +9368,9 @@ def test_audiobook_selected_sources_survive_reopen_and_refuse_resealed_authority
             ).fetchone()[0]
         )
         assert (
-            _automatic_decision_value(decision, case, report, proposal, outcome)[
-                "value"
-            ]
+            _automatic_decision_value(
+                decision, case, report, proposal, outcome, starter_genre_list()
+            )["value"]
             == expected
         )
         from mechanical_librarian.application.review_web import (
@@ -9510,7 +9590,9 @@ def test_audiobook_selected_sources_survive_reopen_and_refuse_resealed_authority
         forged = AutomaticDecision.create(**arguments)
         forged = AutomaticDecision.from_json(forged.to_json())
         with pytest.raises(FieldEffectError, match="authority_binding"):
-            _automatic_decision_value(forged, case, report, proposal, forged_outcome)
+            _automatic_decision_value(
+                forged, case, report, proposal, forged_outcome, starter_genre_list()
+            )
         with monkeypatch.context() as forged_snapshot:
             forged_snapshot.setattr(
                 repository._review_projections,
@@ -9625,6 +9707,98 @@ def test_complete_source_authors_add_keeps_every_credit_through_guarded_effect(
         ).fetchone()[0]
         == 1
     )
+
+
+def test_prefer_isbn13_writes_an_ebooks_isbn10_as_its_isbn13(effects):
+    """The rewrite reaches a guarded write and reads back after reopen (#2992)."""
+    from tests.support.proposal_evidence import isbn10_report
+
+    report = isbn10_report()
+    decisions = _automatic_decisions(
+        effects, report, "isbn_form", "prefer_isbn13", qualified=True
+    )
+    decision = next(value for value in decisions if value.destination == "isbn")
+    authority = PersistedFieldEffectAuthority(effects.repository)
+    snapshot = authority.resolve(decision)
+    assert snapshot.decision_value == {"kind": "text", "value": "9780306406157"}
+    effects.repository.grant_field_effect_consents(
+        "primary", (report.target.library,), ("isbn",), 5
+    )
+    service = effects.persisted_service(effects.repository, effects.target, authority)
+    operation = service.plan(
+        decision,
+        connection=snapshot.connection,
+        library=snapshot.library,
+        work_id=snapshot.work_id,
+        destination="isbn",
+        pre_value=snapshot.pre_value,
+        desired_value=snapshot.decision_value,
+        target_fingerprint=snapshot.target_fingerprint,
+        target_version=snapshot.target_version,
+        dependency_digests=snapshot.dependency_digests,
+        capability_digest=CAPABILITY,
+    )
+    assert operation is not None
+    effects.target.seed(operation.plan)
+    result = service.apply(operation.plan.plan_id)
+    assert result.state == "verified"
+    assert result.plan.desired_value == "9780306406157"
+    effects.repository.close()
+    effects.repository = open_repository(effects.database_path, create=False)
+    assert PersistedFieldEffectAuthority(effects.repository).resolve(
+        decision
+    ).decision_value == {"kind": "text", "value": "9780306406157"}
+
+
+@pytest.mark.parametrize("source", ("2025", "2025-02", "2025-02-03"))
+def test_year_fills_an_empty_audiobook_date_with_the_works_year(effects, source):
+    """Year writes only the year of the work's first publication (#2992)."""
+    from tests.support.audiobook_reports import synthetic_audiobook_original_date_report
+
+    report = synthetic_audiobook_original_date_report(source=source)
+    decisions = _automatic_decisions(
+        effects, report, "date_precision", "year", qualified=True
+    )
+    decision = next(
+        value for value in decisions if value.destination == "publishedDate"
+    )
+    assert decision.policy_option == "year:audiobook_publisheddate_fill"
+    authority = PersistedFieldEffectAuthority(effects.repository)
+    snapshot = authority.resolve(decision)
+    assert snapshot.decision_value == {"kind": "text", "value": "2025"}
+    effects.repository.grant_field_effect_consents(
+        "primary", ("audio",), ("publishedDate",), 5
+    )
+    service = effects.persisted_service(effects.repository, effects.target, authority)
+    operation = service.plan(
+        decision,
+        connection=snapshot.connection,
+        library=snapshot.library,
+        work_id=snapshot.work_id,
+        destination="publishedDate",
+        pre_value=snapshot.pre_value,
+        desired_value=snapshot.decision_value,
+        target_fingerprint=snapshot.target_fingerprint,
+        target_version=snapshot.target_version,
+        dependency_digests=snapshot.dependency_digests,
+        capability_digest=CAPABILITY,
+    )
+    assert operation is not None
+    effects.target.seed(operation.plan)
+    result = service.apply(operation.plan.plan_id)
+    assert result.state == "verified"
+    assert result.plan.desired_value == "2025"
+
+
+def test_year_keeps_a_populated_audiobook_date(effects):
+    """A date the book already has is never replaced under Year (#2992)."""
+    from tests.support.audiobook_reports import synthetic_audiobook_original_date_report
+
+    report = synthetic_audiobook_original_date_report("2020", "2025-02-03")
+    decisions = _automatic_decisions(
+        effects, report, "date_precision", "year", qualified=True
+    )
+    assert not [value for value in decisions if value.destination == "publishedDate"]
 
 
 @pytest.mark.parametrize("source", ("2025", "2025-02", "2025-02-03"))
@@ -10559,10 +10733,16 @@ def test_activity_fresh_and_cached_public_projections_match_with_transient_repor
         repository.close()
 
 
-@pytest.mark.parametrize("intervening_commit", [False, True])
+@pytest.mark.parametrize(
+    ("intervening_commit", "expected"),
+    # This process's own commit leaves the check standing, by the rule a write
+    # claims by; another program's does not (#2654, #2990).
+    [(None, True), ("own", True), ("foreign", None)],
+)
 def test_permission_readiness_binds_fresh_check_to_its_snapshot(
     effects: _EffectEnvironment,
-    intervening_commit: bool,
+    intervening_commit: str | None,
+    expected: bool | None,
 ) -> None:
     reader = open_repository(
         effects.database_path,
@@ -10574,8 +10754,13 @@ def test_permission_readiness_binds_fresh_check_to_its_snapshot(
     observed = []
 
     def before_snapshot(statement):
-        if statement == "BEGIN" and intervening_commit:
+        if statement == "BEGIN" and intervening_commit == "own":
             effects.repository.set_field_effect_paused(True, effects.clock())
+        elif statement == "BEGIN" and intervening_commit == "foreign":
+            with closing(sqlite3.connect(effects.database_path)) as other:
+                other.execute("CREATE TABLE another_program(value)")
+                other.execute("DROP TABLE another_program")
+                other.commit()
 
     reader._connection.set_trace_callback(before_snapshot)
     try:
@@ -10586,9 +10771,9 @@ def test_permission_readiness_binds_fresh_check_to_its_snapshot(
             return {"backup_ready": ready}
 
         assert reader.field_effect_permission_readiness_snapshot(project) == {
-            "backup_ready": None if intervening_commit else True,
+            "backup_ready": expected,
         }
-        assert observed == [None if intervening_commit else True]
+        assert observed == [expected]
         assert not reader._connection.in_transaction
         reader._connection.set_trace_callback(None)
         assert reader.field_effect_permission_readiness_snapshot(project) == {

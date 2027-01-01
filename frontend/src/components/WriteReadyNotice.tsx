@@ -77,12 +77,25 @@ export const WriteReadyNotice = () => {
   // Writes are off only for the libraries still waiting on permission; beside
   // one that holds it, the heading says which is which, and a held one is
   // named as held (#1286).
-  const offFor = writesOffSentence(data, holding, names.name)
+  const offFor = writesOffSentence(data, holding, names.name, data.paused)
   const preparing = Boolean(preparation?.active)
+  // Only a routine handoff can be shortened. In particular, keep
+  // the reason and scope visible for paused, held and lapsed permissions.
+  const compactOff =
+    consent.state === 'off' &&
+    !holding.length &&
+    !consent.lapsed &&
+    !consent.blocked &&
+    !data.paused &&
+    !connectionUnavailable &&
+    works !== undefined
   // Prepared changes ready to write wait for Resume writes while paused, and
   // Activity offers Resume writes only beside a library holding permission,
   // as its write card says (#2260).
-  const pausedReady = consent.state === 'enabled' && data.paused && holding.length > 0
+  const pausedReady =
+    (consent.state === 'enabled' || consent.state === 'complete') &&
+    data.paused &&
+    holding.length > 0
   const inLibrary =
     works !== undefined
       ? `${String(works)} ${works === 1 ? 'work is' : 'works are'} in Library. `
@@ -97,7 +110,7 @@ export const WriteReadyNotice = () => {
         : consent.state === 'applying'
           ? 'Writing prepared changes.'
           : pausedReady
-            ? `${inLibrary}Writes are paused.`
+            ? `${inLibrary}Writes are paused${enabledFor}.`
             : `${inLibrary}Writes are on${enabledFor}.`
   const copy =
     consent.state === 'off'
@@ -113,23 +126,27 @@ export const WriteReadyNotice = () => {
               : `${lapse}${String(consent.reasons.scheduled)} prepared ${consent.reasons.scheduled === 1 ? 'change is' : 'changes are'} ready to write.`
   return (
     <section
-      className={`cm-library-handoff is-${consent.state}`}
+      className={`cm-library-handoff is-${consent.state}${compactOff ? ' is-compact' : ''}${compactOff && !preparing ? ' is-routine' : ''}`}
       aria-labelledby="library-handoff-title"
       aria-live="polite"
     >
       <div>
-        <h2 id="library-handoff-title">{heading}</h2>
+        <h2 id="library-handoff-title">{heading.replace(/\.$/u, '')}</h2>
         <p>{copy}</p>
       </div>
       <div className="cm-library-handoff-action">
         {consent.state === 'off' || consent.state === 'complete' ? (
           <Link
-            className="button-primary"
+            className={compactOff ? undefined : 'button-primary'}
+            aria-label="Review write permissions"
             to="/activity"
             search={{ eventType: 'all', rangeDays: 30, page: 1, pageSize: 25 }}
             hash="activity-consent"
           >
-            Review write permissions
+            <span className="handoff-long">Review write permissions</span>
+            <span className="handoff-short" aria-hidden="true">
+              Write permissions
+            </span>
           </Link>
         ) : (
           <Button variant="primary" type="button" disabled>
@@ -140,8 +157,15 @@ export const WriteReadyNotice = () => {
                 : 'Writes on'}
           </Button>
         )}
-        <Link to="/activity" search={{ eventType: 'all', rangeDays: 30, page: 1, pageSize: 25 }}>
-          Review write activity
+        <Link
+          aria-label="Review write activity"
+          to="/activity"
+          search={{ eventType: 'all', rangeDays: 30, page: 1, pageSize: 25 }}
+        >
+          <span className="handoff-long">Review write activity</span>
+          <span className="handoff-short" aria-hidden="true">
+            Write activity
+          </span>
         </Link>
       </div>
       {consent.blocked ? <p className="cm-library-handoff-reason">{consent.blocked}</p> : null}

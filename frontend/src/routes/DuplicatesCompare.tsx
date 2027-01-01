@@ -1,15 +1,19 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 
-import type { DuplicateGroup, DuplicateMember } from '../api/http'
+import type { DuplicateGroup, DuplicateMember, DuplicatesMatch } from '../api/http'
 import { formatRunningTime } from '../dates'
 import { ListPager } from '../components/ListControls'
 import {
   byAuthors,
+  copiesIn,
   count,
   DUPLICATES_PAGE_SIZE,
   foldersToMove,
   formatLabel,
+  linksIn,
+  members,
+  storedFiles,
   tierLabel,
 } from '../duplicates'
 
@@ -41,8 +45,26 @@ const reasonCopy = (group: DuplicateGroup) => {
     case 'tie':
       // N1, pending the owner's approval.
       return 'The details do not favour one copy, so none is recommended.'
+    case 'only_item':
+      // #1344. The server gives it only to a group with one work.
+      return 'The files are identical. Recommended because it is the only copy that is a work in Audiobookshelf.'
   }
 }
+// #1344, pending the owner's approval: a copy that is no work of its own,
+// which can't be kept or compared, and the work whose file it holds.
+const placementCopy: Record<Exclude<DuplicateMember['placement'], 'item'>, string> = {
+  not_added: 'Not added to Audiobookshelf',
+  inside_item: 'Extra file in a work',
+}
+// The copy it is the same file as, only when that copy is in the answer.
+const sameAs = (placement: string, n: number | undefined) =>
+  n === undefined ? `${placement}.` : `${placement}. Same file as Copy ${String(n)}.`
+// A link is reported as a link, never as a copy (the owner's decision).
+const linkCopy = (n: number) => `Link to the same file as Copy ${String(n)}.`
+const freesNothing = 'Removing it frees no space.'
+const isWork = (m: DuplicateMember) => m.placement === 'item'
+// The report rows say nothing of a copy that is no work; the others do.
+const fileRows = new Set(['Library', 'Format', 'Size'])
 const copy = {
   selectPage: 'Select this page',
   // Every work in the result with a copy to keep, on every page (#2194).
@@ -72,15 +94,29 @@ const copy = {
   meta: (group: DuplicateGroup) => (
     <>
       <bdi>{byAuthors(group.authors)}</bdi>
-      {`. ${tierLabel[group.tier]}, ${String(group.members.length)} copies`}
+      {`. ${tierLabel[group.tier]}, ${copiesAndLinks(group)}`}
     </>
   ),
+  // #1344: past the 50 files listed, which Copy paths leaves out too.
+  // `links` of the files not shown are links (#1344).
+  notShown: (n: number, links: number) => {
+    const [one, many] =
+      links === 0 ? ['copy', 'copies'] : links === n ? ['link', 'links'] : ['', 'copies and links']
+    return n === 1
+      ? `1 more ${one} is not shown, and its path is not copied.`
+      : `${n.toLocaleString('en-US')} more ${many} are not shown, and their paths are not copied.`
+  },
   back: 'All duplicates',
   differsKey: 'Rows that differ between copies are marked.',
   copyPath: 'Copy path',
   copiedPath: 'Copied',
   // N11, pending the owner's approval.
   notCopiedPath: 'Not copied',
+}
+
+const copiesAndLinks = (group: DuplicateGroup) => {
+  const links = linksIn(group)
+  return `${count(copiesIn(group), 'copy', 'copies')}${links ? `, ${count(links, 'link', 'links')}` : ''}`
 }
 
 const sizeLabel = (bytes: number) => {
@@ -92,7 +128,20 @@ const sizeLabel = (bytes: number) => {
 const notRead = 'Not read'
 // `report`: the row's value comes only from a copy's current report, so a
 // copy not read has none to show and never makes the row differ.
-const rows: { label: string; report?: true; value: (m: DuplicateMember) => string }[] = [
+// `differing`: the row is shown only when the works differ in it, as works
+// of one file can in title and authors (#1344).
+const rows: {
+  label: string
+  report?: true
+  differing?: true
+  value: (m: DuplicateMember) => string
+}[] = [
+  { label: 'Title', differing: true, value: (m) => m.title ?? '' },
+  {
+    label: 'Author',
+    differing: true,
+    value: (m) => (m.authors.length ? byAuthors(m.authors) : ''),
+  },
   { label: 'Library', value: (m) => m.library_display_name },
   {
     label: 'Format',
@@ -122,14 +171,18 @@ const writeClipboard = async (text: string) => {
   }
 }
 
-function CopyPath({ path, busy }: { path: string; busy: boolean }) {
+function CopyPath({ path, busy, of }: { path: string; busy: boolean; of: string }) {
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const code = useRef<HTMLElement>(null)
+  const id = useId()
   return (
     <div className="dup-path">
       <code ref={code}>{path}</code>
       <button
         type="button"
+        id={id}
+        // Named by its copy, so each column's button says whose path it is.
+        aria-labelledby={`${id} ${of}`}
         className="dup-copy-path"
         aria-disabled={busy || undefined}
         onClick={
@@ -164,7 +217,7 @@ function GroupHead({ group, headingId }: { group: DuplicateGroup; headingId: str
       <span className="dup-tier" data-tier={group.tier}>
         {tierLabel[group.tier]}
       </span>
-      <span className="dup-count">{group.members.length} copies</span>
+      <span className="dup-count">{copiesAndLinks(group)}</span>
     </div>
   )
 }
@@ -179,6 +232,15 @@ function Detail(props: {
 }) {
   const { group, keep, busy } = props
   const id = useId()
+  const number = new Map(group.members.map((m, i) => [m.key, i + 1]))
+  const files = storedFiles(group)
+  // In each stored file, the member to keep, or else the first, is the file;
+  // the others are its links.
+  const isLink = (m: DuplicateMember) => {
+    const keys = files.get(m.key)
+    if (keys === undefined) return false
+    return m.key !== (keys.find((key) => key === keep) ?? keys[0])
+  }
   return (
     <section className="dup-detail" aria-labelledby={props.headingId} aria-busy={busy || undefined}>
       <button type="button" className="dup-back" onClick={props.onBack}>
@@ -198,20 +260,41 @@ function Detail(props: {
                 <td />
                 {group.members.map((m, i) => (
                   <th key={m.key} scope="col" className={m.key === keep ? 'is-keep' : undefined}>
-                    <span id={`${id}-copy-${String(i)}`}>Copy {i + 1}</span>
-                    <label className="dup-keep-choice">
-                      <input
-                        type="radio"
-                        name={`keep-${group.key}`}
-                        aria-labelledby={`${id}-copy-${String(i)} ${id}-keep-${String(i)}`}
-                        checked={m.key === keep}
-                        aria-disabled={busy || undefined}
-                        onChange={() => (busy ? undefined : props.onKeep(m.key))}
-                      />
-                      <span id={`${id}-keep-${String(i)}`}>Keep</span>
-                    </label>
+                    <span id={`${id}-copy-${String(i)}`}>
+                      Copy {i + 1}
+                      {isLink(m) ? ', a link' : null}
+                    </span>
+                    {m.placement === 'item' ? (
+                      <label className="dup-keep-choice">
+                        <input
+                          type="radio"
+                          name={`keep-${group.key}`}
+                          aria-labelledby={`${id}-copy-${String(i)} ${id}-keep-${String(i)}`}
+                          checked={m.key === keep}
+                          aria-disabled={busy || undefined}
+                          onChange={() => (busy ? undefined : props.onKeep(m.key))}
+                        />
+                        <span id={`${id}-keep-${String(i)}`}>Keep</span>
+                      </label>
+                    ) : (
+                      <span className="dup-placement">
+                        {m.link_to !== null && m.link_to === m.same_as
+                          ? // A link says once that it is the same file.
+                            `${placementCopy[m.placement]}.`
+                          : sameAs(
+                              placementCopy[m.placement],
+                              m.same_as === null ? undefined : number.get(m.same_as),
+                            )}
+                      </span>
+                    )}
                     {m.key === group.recommended ? (
                       <span className="dup-recommended">Recommended</span>
+                    ) : null}
+                    {m.link_to !== null && number.has(m.link_to) ? (
+                      <span className="dup-link">
+                        {linkCopy(number.get(m.link_to) ?? 0)}
+                        {isLink(m) ? ` ${freesNothing}` : null}
+                      </span>
                     ) : null}
                   </th>
                 ))}
@@ -221,13 +304,27 @@ function Detail(props: {
               {rows
                 .map((row) => ({
                   row,
-                  // The copies whose value this row can state.
-                  known: group.members.filter((m) => m.read || !row.report),
+                  // The works whose value this row can state. A copy that is
+                  // no work is never compared.
+                  known: group.members.filter((m) => isWork(m) && (m.read || !row.report)),
                 }))
-                .filter(({ row, known }) => known.some((m) => row.value(m)))
+                .filter(({ row, known }) =>
+                  row.differing
+                    ? new Set(known.map(row.value)).size > 1
+                    : known.some((m) => row.value(m)) ||
+                      (fileRows.has(row.label) && group.members.some((m) => row.value(m))),
+                )
                 .map(({ row, known }) => {
+                  // A copy that is no work states its library, format and
+                  // size, and nothing a report says.
                   const values = group.members.map((m) =>
-                    m.read || !row.report ? row.value(m) || 'None' : notRead,
+                    !isWork(m)
+                      ? fileRows.has(row.label)
+                        ? row.value(m)
+                        : ''
+                      : m.read || !row.report
+                        ? row.value(m) || 'None'
+                        : notRead,
                   )
                   const differs = new Set(known.map(row.value)).size > 1
                   return (
@@ -247,9 +344,9 @@ function Detail(props: {
                 })}
               <tr>
                 <th scope="row">Path</th>
-                {group.members.map((m) => (
+                {group.members.map((m, i) => (
                   <td key={m.key}>
-                    <CopyPath path={m.path} busy={busy} />
+                    <CopyPath path={m.path} busy={busy} of={`${id}-copy-${String(i)}`} />
                   </td>
                 ))}
               </tr>
@@ -257,22 +354,30 @@ function Detail(props: {
           </table>
         </div>
       </fieldset>
+      {group.files_not_shown ? (
+        <p className="dup-not-shown">
+          {copy.notShown(group.files_not_shown, group.links_not_shown)}
+        </p>
+      ) : null}
       <p className="dup-differs-key">{copy.differsKey}</p>
     </section>
   )
 }
 
-// A choice or selection holds only while the group has the same copies: the
-// group's key names its members, so a changed set is a new key and starts over.
-const members = (group: DuplicateGroup) => group.members.map((m) => m.key).join('\n')
+// A group can be absent at another Match level without losing its copies.
+export interface Choice {
+  of: string
+  match: DuplicatesMatch
+}
 
 /** Each group's Keep choice, with the copies it was made among. */
-export type Keeps = Readonly<Record<string, { of: string; keep: string }>>
+export type Keeps = Readonly<Record<string, Choice & { keep: string }>>
 /** Each selected group, with the copies it was selected with. */
-export type Picked = Readonly<Record<string, string>>
+export type Picked = Readonly<Record<string, Choice>>
 type Update<T> = (next: T | ((now: T) => T)) => void
 
 export function DuplicatesCompare(props: {
+  match: DuplicatesMatch
   /** The groups that match the search, in list order. */
   groups: readonly DuplicateGroup[]
   /** Every group of the result, those the search hides too. */
@@ -318,7 +423,7 @@ export function DuplicatesCompare(props: {
     const chosen = keeps[g.key]
     return chosen?.of === members(g) ? chosen.keep : g.recommended
   }
-  const isPicked = (g: DuplicateGroup) => picked[g.key] === members(g) && keepOf(g) !== null
+  const isPicked = (g: DuplicateGroup) => picked[g.key]?.of === members(g) && keepOf(g) !== null
   // Select all and the count act on the whole result, every page included, so
   // a batch never leaves out a work the owner cannot see (#2194).
   const eligible = groups.filter((g) => keepOf(g) !== null)
@@ -340,7 +445,9 @@ export function DuplicatesCompare(props: {
     setPicked((now): Picked => {
       const keys = new Set(list.map((g) => g.key))
       const others = Object.entries(now).filter(([key]) => !keys.has(key))
-      const added = on ? list.map((g): [string, string] => [g.key, members(g)]) : []
+      const added = on
+        ? list.map((g) => [g.key, { of: members(g), match: props.match }] as const)
+        : []
       return Object.fromEntries([...others, ...added])
     })
 
@@ -533,7 +640,17 @@ export function DuplicatesCompare(props: {
             group={current}
             keep={keepOf(current)}
             onKeep={(member) =>
-              setKeeps((now) => ({ ...now, [current.key]: { of: members(current), keep: member } }))
+              setKeeps((now) => {
+                if (member === current.recommended) {
+                  return Object.fromEntries(
+                    Object.entries(now).filter(([key]) => key !== current.key),
+                  )
+                }
+                return {
+                  ...now,
+                  [current.key]: { of: members(current), match: props.match, keep: member },
+                }
+              })
             }
             onBack={props.onBack}
             headingId={`${id}-detail`}

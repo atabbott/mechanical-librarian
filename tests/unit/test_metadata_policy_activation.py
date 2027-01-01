@@ -12,9 +12,6 @@ from unittest.mock import patch
 
 import pytest
 
-from mechanical_librarian.adapters.persistence.decisions import (
-    _REPLACEMENT_BLOCKING_EFFECT_SQL,
-)
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     MetadataReportError,
     SQLiteMetadataReportRepository,
@@ -69,6 +66,7 @@ from tests.support.ledger_partition import (
     opens,
     regenerate,
 )
+from tests.support.pending_effect_store import _effect
 from tests.support.policy_activations import (
     _current_case_with_completed_work,
     _draft,
@@ -114,21 +112,22 @@ def _stored_counts_are_the_items(repository: Any) -> int:
     return len(rows)
 
 
-def test_unrelated_verified_cover_effect_does_not_block_another_decision() -> None:
-    """The replacement predicate binds every state branch to its decision."""
-    connection = sqlite3.connect(":memory:")
-    connection.execute("CREATE TABLE field_effects(decision_id TEXT,state TEXT)")
-    connection.execute(
-        "INSERT INTO field_effects VALUES('cover-decision-on-other-case','verified')"
+@pytest.mark.parametrize("state", ("applying", "verified"))
+def test_unrelated_verified_cover_effect_does_not_block_another_decision(
+    state_path: Path, state: str
+) -> None:
+    """The replacement check binds every state branch to its decision."""
+    repository = open_repository(state_path)
+    connection, decisions = repository._connection, repository._decisions
+    answer = cast(
+        HumanDecision, SimpleNamespace(review_case_id="case", destination="cover")
     )
-    query = (
-        "SELECT 1 FROM field_effects WHERE decision_id=? AND "
-        + _REPLACEMENT_BLOCKING_EFFECT_SQL
-        + " LIMIT 1"
-    )
-    assert connection.execute(query, ("scalar-decision", True)).fetchone() is None
-    connection.execute("INSERT INTO field_effects VALUES('cover-decision','verified')")
-    assert connection.execute(query, ("cover-decision", True)).fetchone() == (1,)
+    plan = json.dumps({"plan": {}})
+    _effect(connection, "other", "cover-decision-on-other-case", plan, state)
+    assert not decisions._write_blocks_replacement(answer, "cover-decision")
+    # No comparison was made since, so the book was not read again.
+    _effect(connection, "own", "cover-decision", plan, state)
+    assert decisions._write_blocks_replacement(answer, "cover-decision")
     connection.close()
 
 
@@ -321,7 +320,9 @@ def test_confirm_automatic_keeps_the_read_back_refusal_distinct() -> None:
     activations: list[int] = []
 
     class ReadBackFails:
-        def activate_qualified_automatic(self, updated_at: int) -> str:
+        def activate_qualified_automatic(
+            self, updated_at: int, libraries: tuple[str, ...]
+        ) -> str:
             activations.append(updated_at)
             return "automatic"
 
@@ -335,7 +336,9 @@ def test_confirm_automatic_keeps_the_read_back_refusal_distinct() -> None:
     assert activations == [2]
 
     class ActivationFails:
-        def activate_qualified_automatic(self, updated_at: int) -> str:
+        def activate_qualified_automatic(
+            self, updated_at: int, libraries: tuple[str, ...]
+        ) -> str:
             raise RuntimeError("activation did not commit")
 
         def shadow_posture(self) -> str:
@@ -355,7 +358,9 @@ class _PostureRepository:
         self.recorded: list[tuple[object, ...]] = []
         self.posture = "review"
 
-    def activate_qualified_automatic(self, updated_at: int) -> str:
+    def activate_qualified_automatic(
+        self, updated_at: int, libraries: tuple[str, ...]
+    ) -> str:
         self.recorded.append((updated_at,))
         self.posture = "automatic"
         return self.posture
@@ -725,7 +730,7 @@ def test_initial_resolution_binding_rejects_an_unqualified_automatic_override(
         {"options": {"publisher_preference": "imprint"}, "destinations": {}},
     )
     with pytest.raises(MetadataReportError, match="unqualified"):
-        repository.bind_initial_metadata_policy_resolution(resolved.canonical_json)
+        repository.bind_metadata_policy_resolution(resolved.canonical_json)
     assert (0,) == repository._connection.execute(
         "SELECT COUNT(*) FROM metadata_policy_resolutions"
     ).fetchone()
@@ -739,7 +744,7 @@ def test_initial_resolution_binding_joins_an_existing_transaction(
     resolved = resolve_policy(MetadataPolicyProfile.builtin(), "ebooks")
     repository._connection.execute("BEGIN IMMEDIATE")
 
-    assert resolved.resolved_id == repository.bind_initial_metadata_policy_resolution(
+    assert resolved.resolved_id == repository.bind_metadata_policy_resolution(
         resolved.canonical_json
     )
     assert repository._connection.in_transaction
@@ -2532,11 +2537,11 @@ def test_entering_preview_keeps_consent_for_a_configured_library_without_work(
     library, connection = report.target.library, report.target.connection
     libraries = tuple(sorted((library, "audio")))
 
-    # The notebook passes the configured libraries; the second store has
-    # none configured beyond the one holding work.
+    # The notebook passes the configured libraries; the second store has only
+    # the one holding work.
     notebook = PolicyNotebook(repository, libraries, {})
     assert notebook.enter_preview(5)["posture"] == "preview"
-    assert "preview" == alone.enter_shadow_preview(5, ())
+    assert "preview" == alone.enter_shadow_preview(5, (library,))
 
     assert _preview_cohort(repository) == _preview_cohort(alone)
     assert repository._connection.execute(
@@ -2612,8 +2617,28 @@ def test_new_library_preview_can_establish_next_generation_resolution(
     configuration = SimpleNamespace(
         libraries=(SimpleNamespace(name="second", policy_override=None),)
     )
+    # Added after the policy was saved, it is prepared under it, and its
+    # resolution is stored with that generation (#2941).
+    assert repository.current_resolved_metadata_policy("second") is None
+    added = composition._current_resolved_policy(configuration, repository, "second")
+    assert added == resolve_policy(first, "second")
+    assert repository._connection.execute(
+        "SELECT generation,library_name,resolved_policy_id "
+        "FROM metadata_policy_resolutions ORDER BY library_name"
+    ).fetchall() == [
+        (2, "first", first_resolution.resolved_id),
+        (2, "second", added.resolved_id),
+    ]
     with pytest.raises(MetadataReportError):
-        composition._current_resolved_policy(configuration, repository, "second")
+        repository.bind_metadata_policy_resolution(
+            resolve_policy(second, "second").canonical_json
+        )
+    with pytest.raises(MetadataReportError):
+        repository.bind_metadata_policy_resolution(
+            resolve_policy(
+                first, "second", {"options": {}, "destinations": {"series": "ignore"}}
+            ).canonical_json
+        )
     activation = notebook.activate(
         second.policy_id, first.policy_id, 11, expected_active_generation=2
     )
@@ -3151,7 +3176,7 @@ def test_audio_only_series_options_complete_mixed_media_transition_without_ebook
             MetadataPolicyProfile.builtin(), report.target.library
         )
         assert (
-            repository.bind_initial_metadata_policy_resolution(baseline.canonical_json)
+            repository.bind_metadata_policy_resolution(baseline.canonical_json)
             == baseline.resolved_id
         )
         assert (

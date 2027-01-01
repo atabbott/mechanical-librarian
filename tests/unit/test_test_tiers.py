@@ -370,7 +370,7 @@ def test_the_shipped_sqlite_cohort_is_every_plan_asserting_file() -> None:
 
     root = Path(__file__).resolve().parents[2]
     asserting = _plan_or_budget_files(root)
-    assert len(asserting) == 19
+    assert len(asserting) == 20
     targets = cohort_targets(root, "shipped-sqlite")
     assert sorted(Path(target) for target in targets) == asserting
     members = set(collect_cohort(root, "shipped-sqlite"))
@@ -1830,9 +1830,9 @@ def test_slow_partition_covers_the_actual_full_inventory() -> None:
     full = set(inventories["slow"])
     owner = set(inventories["slow-owner-browser"])
     remaining = set(inventories["slow-remaining"])
-    assert len(full) == 83
+    assert len(full) == 88
     assert len(owner) == 2
-    assert len(remaining) == 81
+    assert len(remaining) == 86
     assert owner.isdisjoint(remaining)
     assert owner | remaining == full
     assert all("test_owner_browser_responsiveness" in name for name in owner)

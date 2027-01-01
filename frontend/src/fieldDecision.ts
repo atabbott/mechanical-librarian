@@ -15,6 +15,7 @@ import {
 import { automaticChoiceSelected, humanChoiceSelected } from './reviewAutomaticSelection'
 import { isFormatted } from './descriptionFormatting'
 import { sameSeries, seriesList, storedSeries } from './seriesEntry'
+import { storedAuthors } from './ownerText'
 
 export type ReviewField = CaseDetailView['fields'][number]
 // A carried hold pauses an automatic authored choice as it pauses a title's
@@ -247,10 +248,11 @@ export const keepCard = (field: ReviewField): 'keep' | 'before' | null =>
           restoredElseHow(field)
         ? null
         : 'before'
-// Whether writing back the series the case read would leave them in another
-// order: Audiobookshelf keeps the ones the book has now first, so the write
-// would not read back as sent (#2110).
+// Whether writing back the series or authors the case read would leave them in
+// another order or spelling: Audiobookshelf keeps the ones the book has now
+// first, so the write would not read back as sent (#2110, #2884).
 const restoredElseHow = (field: ReviewField) => {
+  if (field.destination === 'authors') return authorsElseHow(field, field.currentRaw)
   const before = seriesList(field.currentRaw)
   return (
     field.destination === 'series' &&
@@ -258,6 +260,16 @@ const restoredElseHow = (field: ReviewField) => {
     !sameSeries(storedSeries(before, field.ownerControl.current), before)
   )
 }
+// Whether these authors, written on the case that already wrote the field,
+// would be stored in another order or spelling beside what that write left
+// (#2884).
+export const authorsElseHow = (field: ReviewField, value: unknown) =>
+  field.destination === 'authors' &&
+  field.writtenByCase === true &&
+  field.ownerControl != null &&
+  Array.isArray(value) &&
+  value.every((name) => typeof name === 'string') &&
+  !sameInOrder(storedAuthors(field.ownerControl.current, value), value)
 // Whether the description this case wrote over has a link or formatting a
 // restore from here would lose, so there is no way back to it here (#1424,
 // #1995).
@@ -375,3 +387,51 @@ export const completionOutcome = (field: ReviewField) =>
         : field.humanDecision?.outcome === 'accept'
           ? 'Proposed value chosen'
           : 'Decided'
+
+// Bind a press to the exact field shown, including its cover or pin guards.
+export function fieldCommand(
+  field: ReviewField,
+  outcome: DecisionCommand['outcome'],
+  selectedValue: DecisionCommand['selectedValue'],
+  idempotencyKey: string,
+  authoredDescription?: DecisionCommand['authoredDescription'],
+): DecisionCommand {
+  return {
+    destination: field.destination,
+    outcome,
+    proposalId: field.proposalId,
+    selectedValue: selectedValue ?? null,
+    targetFingerprint: field.targetFingerprint,
+    offerDigest: field.offerDigest,
+    idempotencyKey,
+    ...(field.coverConsideration
+      ? {
+          considerationId: field.coverConsideration.id,
+          coverConfirmation: {
+            expected_selection_id: field.currentCoverSelectionId ?? null,
+            confirm_unverified_match:
+              outcome === 'accept' &&
+              field.coverConsideration.candidates.some(
+                (candidate) =>
+                  candidate.artifactId === selectedValue?.value &&
+                  candidate.matchState === 'match_not_confirmed',
+              ),
+          },
+        }
+      : {}),
+    ...(authoredDescription ? { authoredDescription } : {}),
+    ...(outcome === 'pin' ? { expectedDecisionId: field.humanDecision?.decision_id ?? null } : {}),
+  }
+}
+
+export const contextualEditable = (field: ReviewField) =>
+  field.inventoryRole === 'contextual' &&
+  (field.destination === 'subtitle' || field.destination === 'publisher') &&
+  field.classificationCause === 'nothing_to_decide' &&
+  !field.manualHold &&
+  !field.pin &&
+  !field.notices.includes('policy_ignored') &&
+  field.proposedValues.length === 0 &&
+  !!field.ownerControl?.entry &&
+  typeof field.ownerControl.current === 'string' &&
+  field.ownerControl.current.length > 0

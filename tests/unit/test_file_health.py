@@ -37,6 +37,7 @@ from tests.support.file_health_library import (
     catalogued,
     ebook_file,
     over_512,
+    several_epubs,
 )
 from tests.support.kindle_fixtures import KindleBook, kindle_report
 from tests.support.preparation_pipeline import PRODUCER
@@ -64,9 +65,12 @@ def _listed(
     kind: str | None = None,
     page: int = 1,
     labels: dict[tuple[str, str], str] | None = None,
+    search: str | None = None,
+    selected: str | None = None,
 ) -> dict[str, Any]:
     return cast(
-        "dict[str, Any]", read_file_health(library.repository, labels, kind, page)
+        "dict[str, Any]",
+        read_file_health(library.repository, labels, kind, page, search, selected),
     )
 
 
@@ -400,6 +404,67 @@ def test_the_works_are_paged_in_title_order(library: FileHealthLibrary) -> None:
     for page, body in enumerate((first, second, third), start=1):
         assert (body["page"], body["total"], body["works"]) == (page, 54, 54)
         assert _counts(body) == {"format_not_prepared": 54}
+    # Even the last title on a later page can be found from the first.
+    assert _items(_listed(library, search="tHEN")) == ["last"]
+    assert _items(_listed(library, search="same", selected="audiobooks")) == ["z"]
+    assert _items(_listed(library, search="same", selected="ebooks", page=2)) == [
+        "b-50"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("%_", ["pdf"]),
+        ("raübér", ["pdf"]),
+        ("Rauber", ["pdf"]),
+        ("family", ["pdf"]),
+        ("EMBER TIDE PROTOCOL", ["numbered"]),
+        ("Corin Halloway", ["numbered"]),
+        ("missing", []),
+    ],
+    ids=("symbols", "accents", "plain", "library", "title", "author", "nothing"),
+)
+def test_search_matches_the_listed_values_and_leaves_the_counts_alone(
+    library: FileHealthLibrary, query: str, expected: list[str]
+) -> None:
+    library.publish(numbered_audiobook_report(library="audiobooks", item="numbered"))
+    library.scan(
+        catalogued("ebooks", "pdf", "100%_true Räuber", ebook_file("pdf")),
+        catalogued("audiobooks", "flac", "Elsewhere", audio_files(2, "flac")),
+    )
+    labels = {
+        ("primary", "ebooks"): "Family shelf",
+        ("primary", "audiobooks"): "Spoken words",
+    }
+    everything = _listed(library, labels=labels)
+    found = _listed(library, labels=labels, search=query)
+    assert _items(found) == expected
+    assert found["total"] == len(expected)
+    assert (found["works"], found["counts"]) == (3, everything["counts"])
+
+
+def test_search_reads_within_the_chosen_finding_and_library(
+    library: FileHealthLibrary,
+) -> None:
+    library.scan(
+        catalogued("ebooks", "pdf", "100%_true Räuber", ebook_file("pdf")),
+        catalogued("audiobooks", "flac", "Elsewhere", audio_files(2, "flac")),
+    )
+    assert _items(
+        _listed(library, "format_not_prepared", search="Ada Example", selected="ebooks")
+    ) == ["pdf"]
+    assert (
+        _items(
+            _listed(
+                library,
+                labels={("primary", "ebooks"): "Family"},
+                selected="audiobooks",
+                search="Elsewhere",
+            )
+        )
+        == []
+    )
 
 
 def test_only_the_configured_libraries_are_listed(library: FileHealthLibrary) -> None:
@@ -550,6 +615,34 @@ def test_a_report_that_does_not_read_makes_the_listing_unavailable(
     monkeypatch.setattr(store, "document_audio_health", refuse)
     with pytest.raises(MetadataReportError):
         _listed(library)
+
+
+def test_a_work_of_several_ebook_files_is_listed_with_their_format(
+    tmp_path: Path, library: FileHealthLibrary
+) -> None:
+    """What an earlier preparation stopped on no longer says anything (#1344)."""
+    library.scan(
+        catalogued("ebooks", "one", "One work", ebook_file("epub")),
+        catalogued("ebooks", "fine", "Fine work", ebook_file("epub")),
+    )
+    library.fail("ebooks", "one", "unsupported_media", "encrypted")
+    library.scan(
+        several_epubs("ebooks", "one", "One work"),
+        catalogued("ebooks", "fine", "Fine work", ebook_file("epub")),
+    )
+    body = _read(tmp_path, library, "?kind=several_ebook_files")
+    assert body["counts"] == [{"kind": "several_ebook_files", "works": 1}]
+    (item,) = body["items"]
+    assert (item["title"], item["link"], item["preparation"]) == (
+        "One work",
+        None,
+        None,
+    )
+    assert item["excluded"] == {
+        "reason": "several_ebook_files",
+        "format": "epub",
+        "audiobook": False,
+    }
 
 
 def test_the_response_states_the_listings_own_kinds() -> None:

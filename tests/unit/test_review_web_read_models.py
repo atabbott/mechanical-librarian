@@ -29,7 +29,10 @@ from mechanical_librarian.adapters.evidence_extractors.isolated_kindle import (
     kindle_claims,
 )
 from mechanical_librarian.application import write_plan
-from mechanical_librarian.application.configuration import ReviewWebConfiguration
+from mechanical_librarian.application.configuration import (
+    LibraryConfiguration,
+    ReviewWebConfiguration,
+)
 from mechanical_librarian.application.continuous_field_effects import (
     CONTINUOUS_FIELD_ACTIVITY_SCHEMA,
 )
@@ -498,6 +501,10 @@ def test_cover_transport_retry_and_owner_outcome_are_protected_end_to_end(
             "expected_selection_id": None,
             "confirm_unverified_match": False,
         },
+        # An owner's own answer applies no remembered genre answer (#1347).
+        "applied": None,
+        # The request named no decision of the owner's for the cover (#3017).
+        "pinned_over": (None,),
     }
     assert (
         json.loads(repository.decisions["cover"])["decision_id"]
@@ -4767,11 +4774,14 @@ def test_current_policy_exposes_exact_accepted_audiobook_operations(web):
     ]
     available = {entry["identity"] for entry in entries if entry["automatic_available"]}
     assert available == audiobook_decision_qualification.F46_PASSING_AUTOMATIC_OPTIONS
-    # #1363 retired the audiobook cover replacement, F46's only cover option.
-    assert len(available) == 70
+    # #1363 retired the audiobook cover replacement, F46's only cover option;
+    # #1347 added Tidy and add's genres renames and removals; #2992 the
+    # cover fill, the year date fill and the language replace.
+    assert len(available) == 75
     assert {
         entry["destination"] for entry in entries if entry["automatic_available"]
     } == {
+        "cover",
         "title",
         "authors",
         "narrators",
@@ -5392,11 +5402,6 @@ def test_unrecorded_synopsis_does_not_reconstruct_a_refusal(mode):
     )
 
 
-_REGION = (
-    "The current value names the same language with a region. Dropping the "
-    "region is never done for you on audiobooks; choose the plain language "
-    "yourself if you want it."
-)
 _EMPTY = {"state": "missing", "value": None}
 _ONE = [{"kind": "text", "value": "Proposed"}]
 _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
@@ -5465,7 +5470,13 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
                 "notices": ["language_display_name"],
             },
             False,
-            (_REGION, None),
+            # An audiobook's regional tag has no text of its own now that it
+            # is respelled for you (#2992): the reason's own text stands.
+            (
+                "The sources disagree about the work or title. Choose the title "
+                "yourself.",
+                "isbn_title_material_conflict",
+            ),
         ),
         (
             "narrators",
@@ -5476,18 +5487,6 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
             (
                 'The current value starts with a credit label such as "Narrated '
                 'by", so it is never confirmed for you.',
-                None,
-            ),
-        ),
-        # Only the owner's link or its anchor reached the value (#1477, S26).
-        (
-            "title",
-            "owner_link_unqualified",
-            None,
-            {"current": _EMPTY, "proposed_values": _TWO},
-            False,
-            (
-                "Only the book you linked supports this value, so it is left to you.",
                 None,
             ),
         ),
@@ -6279,6 +6278,46 @@ def test_provider_throttling_view_totals_each_library_and_source(
     )
 
 
+def test_a_removed_account_leaves_no_limit_on_the_account_that_remains() -> None:
+    """Its limit is left out once nothing waits on it; waiting lookups still show."""
+    from mechanical_librarian.application.review_application import (
+        provider_throttling_view,
+    )
+
+    def shown(connection: str, deferred: int) -> list[tuple[object, object]]:
+        view = provider_throttling_view(
+            (
+                _throttle_row(
+                    connection,
+                    "google_books",
+                    "books",
+                    "waiting",
+                    "quota_exhausted",
+                    deferred,
+                    90,
+                ),
+            ),
+            {"google-a": True, "google-b": True},
+            1,
+            "available",
+            libraries=cast(
+                "tuple[LibraryConfiguration, ...]",
+                (
+                    SimpleNamespace(name="books", provider_connections=("google-b",)),
+                    SimpleNamespace(name="audio", provider_connections=("google-a",)),
+                ),
+            ),
+        )
+        return [
+            (entry["library"], entry["deferred"])
+            for entry in cast("list[dict[str, object]]", view["entries"])
+        ]
+
+    assert [] == shown("google-a", 0)
+    assert [("books", 2)] == shown("google-a", 2)
+    assert [("books", 0)] == shown("google-b", 0)
+
+
 @pytest.mark.parametrize(
     ("waiting_since", "notice_at"),
     (
@@ -6734,6 +6773,42 @@ def test_a_work_route_date_reads_as_the_books_first_publication(
             "source": "Hardcover",
         }
     ]
+
+
+@pytest.mark.parametrize(
+    ("written", "reason"),
+    (
+        ("1999", "Your settings write this date as its year."),
+        ("1999-05-01", "Your settings choose this value."),
+    ),
+)
+def test_a_date_written_as_its_year_says_so_on_its_card(
+    written: str, reason: str
+) -> None:
+    """The card holds the whole date, so it never says it is what is written
+    (#2992)."""
+    from mechanical_librarian.domain.proposal_set import evaluate_report
+    from tests.support.hardcover_work_route import hardcover_work_report
+
+    report = hardcover_work_report(release_date="1999-05-01")
+    data = next(
+        value
+        for value in evaluate_report(report).results
+        if value.destination.value == "publishedDate"
+    ).to_data()
+    alternatives = cast("list[dict[str, object]]", data["alternatives"])
+    contexts = _choice_contexts(
+        alternatives,
+        data,
+        report,
+        {"state": "missing", "value": None},
+        {
+            "outcome": "candidate",
+            "candidate_id": alternatives[0]["alternative_id"],
+            "selected_value": {"kind": "text", "value": written},
+        },
+    )
+    assert contexts[1]["recommendation_reason"] == reason
 
 
 def _retained_cover_candidate(**changed: object) -> dict[str, object]:

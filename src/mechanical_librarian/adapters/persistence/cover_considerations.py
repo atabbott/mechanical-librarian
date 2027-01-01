@@ -25,6 +25,9 @@ from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     cover_pre_value,
 )
+from mechanical_librarian.adapters.persistence.library_edits import (
+    cover_changed_in_library,
+)
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     COVER_TAKEN_OVER_SQL,
 )
@@ -56,7 +59,7 @@ from mechanical_librarian.application.cover_policy import (
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.audiobook_corroboration import (
-    recording_identity_decides,
+    admitted_audiobook_identity,
 )
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     AudiobookQualificationError,
@@ -73,10 +76,11 @@ from mechanical_librarian.domain.cover_qualification_policy import (
     REPLACEMENT_TARGET_STATES,
     TASTE_REPLACEMENT_IDENTITY,
     TASTE_REPLACEMENT_TARGET_STATES,
+    replacement_checked,
     replacement_record,
     taste_replacement_record,
 )
-from mechanical_librarian.domain.cover_taste import TASTE_JUDGE_FAULTS
+from mechanical_librarian.domain.cover_taste import TASTE_JUDGE_FAULTS, avoidable_tie_in
 from mechanical_librarian.domain.deterministic_cover_election import (
     strictly_better_cover_rank,
 )
@@ -388,11 +392,19 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             try:
                 # A cover Audiobookshelf answered 404 for is written as
                 # known-empty, so nothing is kept and no room is needed.
-                keeps_original = cover_pre_value(report) is not None
+                current_cover = cover_pre_value(report)
             except FieldEffectError:
                 return
-            if replacement_record(qualification_identity) is None or (
-                keeps_original and not retained_cover_store_has_room(self._connection)
+            if (
+                replacement_record(qualification_identity) is None
+                or not replacement_checked(
+                    audiobook=report.audio is not None,
+                    target_state=policy_report.get("actual_target_state"),
+                )
+                or (
+                    current_cover is not None
+                    and not retained_cover_store_has_room(self._connection)
+                )
             ):
                 return
             if (
@@ -402,6 +414,10 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
                 is not None
             ):
                 self._held_for_owner(case.review_case_id, value, occurred_at)
+                return
+            if cover_changed_in_library(
+                self._connection, lineage, report.report_id, current_cover
+            ):
                 return
         else:
             return
@@ -535,7 +551,14 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             verdict[2],
             json.loads(value["policy_document"]).get("current_protection"),
         )
-        if candidate is None:
+        if (
+            candidate is None
+            or not replacement_checked(
+                audiobook=report.audio is not None,
+                target_state=policy_report.get("actual_target_state"),
+            )
+            or avoidable_tie_in(value["candidates"], candidate, report.cover_sources)
+        ):
             return False
         current = self._connection.execute(
             "SELECT json_extract(json_extract(selection.document,'$.decision_document'),"
@@ -550,14 +573,22 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             return True
         stage = cast("dict[str, object]", policy_report["stage"])
         try:
-            keeps_original = cover_pre_value(report) is not None
+            current_cover = cover_pre_value(report)
         except FieldEffectError:
             return False
         if (
-            keeps_original and not retained_cover_store_has_room(self._connection)
-        ) or self._connection.execute(
-            COVER_TAKEN_OVER_SQL, (case.review_case_id,)
-        ).fetchone() is not None:
+            (
+                current_cover is not None
+                and not retained_cover_store_has_room(self._connection)
+            )
+            or cover_changed_in_library(
+                self._connection, lineage, report.report_id, current_cover
+            )
+            or self._connection.execute(
+                COVER_TAKEN_OVER_SQL, (case.review_case_id,)
+            ).fetchone()
+            is not None
+        ):
             return False
         return self._mint_cover_authority(
             document,
@@ -692,9 +723,8 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         except (KeyError, TypeError, ValueError):
             return None
         # A work-route cover on an audiobook with no admitted recording is an
-        # owner choice only; it never mints automatic authority (#1642). So is
-        # every cover beside a recording only the owner's band keeps (#2220).
-        if report.audio is not None and not recording_identity_decides(report):
+        # owner choice only; it never mints automatic authority (#1642).
+        if report.audio is not None and not admitted_audiobook_identity(report):
             return None
         # Nor does a cover of an AZW3 or MOBI work until the owner has run its
         # qualification (#751, #1482).

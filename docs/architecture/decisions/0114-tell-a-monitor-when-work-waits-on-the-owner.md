@@ -7,7 +7,7 @@
 - Amends: none
 - Supersedes: none
 - Superseded by: none
-- Amended by: #2245 (writes that stopped; accepted 2026-12-16, the owner's own answer), #2688 (library scans that fail until the owner acts; accepted 2026-12-25, the owner's own answer), #2711 (writes that keep failing; accepted 2026-12-25, the owner's own answer), #2211 (cleanups tried again daily; accepted 2026-12-24, the owner's own answer), #2676 (a source that answers again ends its own wait; accepted 2026-12-27, the owner's own answer), #2852 (while a start checks the database; accepted 2026-12-27, the owner's own answer)
+- Amended by: #2245 (writes that stopped; accepted 2026-12-16, the owner's own answer), #2688 (library scans that fail until the owner acts; accepted 2026-12-25, the owner's own answer), #2711 (writes that keep failing; accepted 2026-12-25, the owner's own answer), #2211 (cleanups tried again daily; accepted 2026-12-24, the owner's own answer), #2676 (a source that answers again ends its own wait; accepted 2026-12-27, the owner's own answer), #2852 (while a start checks the database; accepted 2026-12-27, the owner's own answer), [ADR-0120](0120-limit-what-the-reviewer-spends.md) (one more condition that is not counted; accepted 2026-12-27, the owner's own answer)
 
 ## Context
 
@@ -73,7 +73,9 @@ the product sends nothing.
    owner, consent not given, fields held by the owner); and review work (books and fields waiting for
    the owner's decision, including a field asked again because its value
    changed). The signed-in status and the endpoint below use the same rule.
-   The write worker fault above is the one exception: it retries by itself,
+   Two conditions above are exceptions. A source that refused a key or
+   permission counts, although it also clears by itself once the source
+   answers another lookup (#2676). The write worker fault retries by itself,
    but once it has lasted 30 minutes with nothing written it counts until a
    pass completes or a write is applied or settled (#2711).
 

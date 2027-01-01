@@ -76,9 +76,13 @@ class CheckedAnswer:
     ``unchanged_target`` is the target an owner description's no-change row
     found already holding its text, where that is how its chain is written:
     the description comparison ignores spacing and case, so it is expected
-    too (#2153). ``read_during_write`` marks a check put off on this case
+    too (#2153). For a series it is the reading that holds the written list in
+    the library's own order and capitals (#3074). ``read_during_write`` marks a check put off on this case
     because a write of the chain was under way when the case was read: that
     reading may still show the value the write replaced (#2695).
+    ``chosen_target_digest`` is the target the library shows once it holds
+    the chosen value itself, and ``handed_back`` marks an answer the owner
+    withdrew or gave up with a Resume that did not finish (#3013).
     """
 
     destination: str
@@ -94,6 +98,20 @@ class CheckedAnswer:
     seen_target_digest: str | None
     unchanged_target: str | None = None
     read_during_write: bool = False
+    chosen_target_digest: str | None = None
+    handed_back: bool = False
+
+    @property
+    def write_owed(self) -> bool:
+        """Whether the owner's answer still has a value to write: a choice,
+        or a keep that goes back on an earlier write, not yet written and
+        not handed back."""
+        return (
+            self.written is None
+            and not self.handed_back
+            and self.resume != "failed"
+            and (self.outcome in VALUE_OUTCOMES or self.corrective)
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,23 +133,28 @@ def check_question(
     answer: CheckedAnswer,
     question: DecisionQuestion | None,
     actionable: bool,
-    *,
-    ignored: bool = False,
 ) -> QuestionStep:
     """Steps 0 to 5 for ``answer`` against the new case's ``question`` of the
-    field (None where the case offers no such field), whether the case
-    offers the owner a decision there, and whether the field is withheld
-    only because its setting is Ignore."""
+    field (None where the case offers no such field) and whether the case
+    offers the owner a decision there.
+
+    Where it offers none, `question_changed` says the owner's answer settles
+    the field, and any other outcome that does not carry it says its write
+    was lost, so the field asks again all the same (#3013)."""
     if answer.destination == "cover" or answer.pinned or answer.outcome == "pin":
         return QuestionStep(None)
+    unoffered = answer.source == "human" and (question is None or not actionable)
+    asks: CarryOutcome = (
+        "question_changed" if unoffered and not answer.write_owed else "asked_again"
+    )
     # 0. An open Resume holds the field; a failed one hands it back.
     if answer.resume == "open":
         return QuestionStep("resume_pending")
     if answer.resume == "failed":
-        return QuestionStep("asked_again", close_resume=True)
+        return QuestionStep(asks, close_resume=True)
     # 1. Withdrawn, retired, superseded by Book matching, or handed back.
     if not answer.carry_eligible:
-        return QuestionStep("asked_again")
+        return QuestionStep(asks)
     # 2. A write of the answer is still under way.
     if answer.plan == "in_flight":
         return QuestionStep("deferred")
@@ -139,22 +162,8 @@ def check_question(
     # no question to compare (ledger format 3, #2153).
     if answer.source == "authored_description" and answer.offer_digest is None:
         return QuestionStep("asked_again")
-    # 3. A choice not yet written on a field now on Ignore is written all
-    # the same (#2721). Ignore offers nothing to compare, so only the value
-    # in the library must still be the one the owner saw.
-    if (
-        ignored
-        and question is not None
-        and answer.source == "human"
-        and answer.outcome in VALUE_OUTCOMES
-        and answer.written is None
-        and answer.offer_digest is not None
-    ):
-        if answer.plan == "stopped":
-            return QuestionStep("asked_again")
-        if question.target_part != answer.seen_target_digest:
-            return QuestionStep("target_changed")
-        return QuestionStep("carried")
+    if unoffered:
+        return _check_unoffered(answer, question)
     # 3. Same question: the offer part, then the expected target.
     if (
         question is None
@@ -189,6 +198,32 @@ def check_question(
         return QuestionStep("asked_again")
     # 4. Carry.
     return QuestionStep("carried", written=answer.written is not None)
+
+
+def _check_unoffered(
+    answer: CheckedAnswer, question: DecisionQuestion | None
+) -> QuestionStep:
+    """Steps 3 to 5 where the new case offers nothing to choose, as with a
+    field on Ignore (#2721) or one every source agrees on (#3013).
+
+    A choice not yet written is written all the same: there is no offer to
+    compare, so only the value in the library must still be the one the
+    owner saw. An answer with nothing left to write settles the field: also
+    one whose value the library already holds, since a carried row would wait
+    for a write that never comes."""
+    if question is None or not answer.write_owed:
+        return QuestionStep("question_changed")
+    if (
+        answer.plan == "stopped"
+        or answer.outcome not in VALUE_OUTCOMES
+        or answer.offer_digest is None
+    ):
+        return QuestionStep("asked_again")
+    if question.target_part == answer.chosen_target_digest:
+        return QuestionStep("question_changed")
+    if question.target_part == answer.seen_target_digest:
+        return QuestionStep("carried")
+    return QuestionStep("target_changed")
 
 
 @dataclass(frozen=True, slots=True)

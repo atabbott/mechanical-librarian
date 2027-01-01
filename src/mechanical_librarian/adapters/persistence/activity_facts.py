@@ -17,8 +17,10 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import math
 import re
 import sqlite3
+import time
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -71,6 +73,8 @@ _TABLES = (
     "owner_links",
     "identifier_imports",
     "identifier_import_events",
+    "genre_answer_applications",
+    "genre_answer_application_works",
 )
 Key = tuple[str, bytes]
 Candidate = tuple[str, str]
@@ -79,7 +83,8 @@ Version = tuple[object, int]
 # A changed revision re-verifies this many previously admitted append-only rows
 # (ADR-0082, #1200); a new generation's start-up check reads every row.
 _REVERIFY_ROWS = 256
-# Each sweep advance also renders this many candidates again (ADR-0117).
+# Each sweep advance, or read that owes one, also stands for this many
+# candidates rendered again (ADR-0117).
 _RERENDER_FACTS = 16
 # The start-up check reads at most this many source rows in one read
 # transaction, and regroups as many pending candidates in one step.
@@ -587,13 +592,13 @@ def _bindings(
             candidate("cover_safeguard", row["selection_id"])
         else:
             document = json.loads(json.loads(row["document"])["decision_document"])
-            for name, field in (
+            for name, document_key in (
                 ("review_cases", "review_case_id"),
                 ("metadata_reports", "report_id"),
                 ("proposal_sets", "proposal_set_id"),
                 ("current_cover_considerations", "review_case_id"),
             ):
-                dependency(name, document[field])
+                dependency(name, document[document_key])
             dependency(
                 "resolution_identity",
                 document["resolved_policy_id"],
@@ -644,6 +649,13 @@ def _bindings(
     elif table == "identifier_import_events":
         dependency("identifier_imports", row["import_id"])
         candidate("identifier_import", row["event_id"])
+    elif table == "genre_answer_applications":
+        candidate("genre_answer_application", row["application_id"])
+    elif table == "genre_answer_application_works":
+        # A press counts the works it has reached so far, so each work row
+        # projects its press again (#1347).
+        dependency("genre_answer_applications", row["application_id"])
+        candidate("genre_answer_application", row["application_id"])
     elif table == "metadata_reports":
         aliases.add(
             _key(
@@ -1145,6 +1157,14 @@ class ActivityFactStore:
         # cursor stay in memory: every new generation checks every row again.
         self._cursor = _START
         self._facts_after: tuple[bytes, bytes] | None = None
+        # The candidates that reads which left the sweep to a projector still
+        # owe it (#3069).
+        self._owed = 0
+
+    @property
+    def owed(self) -> int:
+        """How many candidates reads have left the projector to sweep."""
+        return self._owed
 
     def borrow(self) -> int:
         """Register a new reader generation; it serves once its check is done."""
@@ -1386,6 +1406,7 @@ class ActivityFactStore:
         unchanged: Version | None = None,
         step: bool = False,
         release: Callable[[], None] | None = None,
+        sweep: float | None = math.inf,
     ) -> ActivityFactStatus | None:
         """Admit this borrower's open read snapshot; None once disabled.
 
@@ -1400,13 +1421,19 @@ class ActivityFactStore:
         are published pending, with their facts removed, and a state with any
         pending serves nothing (#1225).
 
+        ``sweep`` is how many seconds an unchanged read may spend rendering
+        its slice's candidates again, at least one of them. Given None, it
+        reads and renders nothing: it owes the slice to the projector (#3069).
+
         ``release``, when given, ends the borrower's read; it is called at
         most once, just before this refresh first writes the file, and the
         snapshot is not read after it (#2518).
         """
         token = _RELEASE.set(release)
         try:
-            return self._refresh_with(connection, project, borrower, unchanged, step)
+            return self._refresh_with(
+                connection, project, borrower, unchanged, step, sweep
+            )
         finally:
             _RELEASE.reset(token)
 
@@ -1417,6 +1444,7 @@ class ActivityFactStore:
         borrower: int,
         unchanged: Version | None,
         step: bool,
+        sweep: float | None,
     ) -> ActivityFactStatus | None:
         try:
             if not self._opened(connection):
@@ -1431,7 +1459,20 @@ class ActivityFactStore:
                     return self._check_step(connection, project, borrower)
                 finally:
                     self._checking.release()
-            return self._refresh(connection, project, borrower, version, unchanged)
+            if sweep is None and unchanged == (self._incarnation, version):
+                status = self._status(borrower, True, version)
+                if not status.pending:
+                    with self._lock:
+                        self._owed += _RERENDER_FACTS
+                    return status
+            return self._refresh(
+                connection,
+                project,
+                borrower,
+                version,
+                unchanged,
+                sweep=math.inf if sweep is None else sweep,
+            )
         except _Unavailable:
             return self._gone()
         except _Lost:
@@ -1746,6 +1787,7 @@ class ActivityFactStore:
         version: int,
         unchanged: Version | None,
         check: _Check | None = None,
+        sweep: float = math.inf,
     ) -> ActivityFactStatus:
         # Every witness below is read from this borrower's own SQLite snapshot.
         # No object parser or shared connection revision can stand in for it.
@@ -1783,7 +1825,7 @@ class ActivityFactStore:
             if unchanged is not None and not suspect:
                 if not pending:
                     return self._advance(
-                        connection, project, borrower, version, swept, cursor
+                        connection, project, borrower, version, swept, cursor, sweep
                     )
                 # The revision is unchanged, so the stored witnesses are still
                 # this snapshot's; only the pending candidates remain.
@@ -1985,8 +2027,13 @@ class ActivityFactStore:
         version: int,
         swept: Cursor,
         cursor: Cursor,
+        seconds: float,
     ) -> ActivityFactStatus:
         """Move the clean sweep on, and render its next candidates again.
+
+        They are rendered one at a time until ``seconds`` have passed, so a
+        projector's step holds its read, and the reader, for about that long
+        and one candidate; its next step goes on from the last one (#3069).
 
         A stored fact whose document, search text or order key differs from
         what this snapshot renders is replaced, so a fact changed in the file
@@ -2024,12 +2071,19 @@ class ActivityFactStore:
                 stored[_text(key[0]), _text(key[1])] = (
                     None if row is None else _stored_fact(row)
                 )
-        rendered = project(set(stored)) if stored else {}
-        differing = {
-            candidate
-            for candidate, fact in stored.items()
-            if rendered.get(candidate) != fact
-        }
+        rendered: dict[Candidate, ActivityFact] = {}
+        differing: set[Candidate] = set()
+        done = 0
+        deadline = time.monotonic() + seconds
+        for candidate, fact in stored.items():
+            rendered.update(project({candidate}))
+            if rendered.get(candidate) != fact:
+                differing.add(candidate)
+            done += 1
+            if time.monotonic() >= deadline:
+                break
+        # A slice that ends the lap, short or empty, is a whole slice.
+        ended = done == len(keys) < _RERENDER_FACTS
         if differing:
 
             def write(db: sqlite3.Connection) -> None:
@@ -2044,9 +2098,8 @@ class ActivityFactStore:
             if self._version == version:
                 if self._cursor == swept:
                     self._cursor = cursor
-                self._facts_after = (
-                    keys[-1] if keys and len(keys) == _RERENDER_FACTS else None
-                )
+                self._facts_after = keys[done - 1] if done and not ended else None
+                self._owed = max(0, self._owed - (_RERENDER_FACTS if ended else done))
         return self._status(borrower, True, version)
 
     def _project(
@@ -2124,6 +2177,7 @@ class ActivityFactStore:
                     self._check = None
                     self._checked = max(self._checked, check.generation)
                 self._cursor, self._facts_after = _START, None
+                self._owed = 0
             elif self._version == version + 1 and (
                 swept is None or self._cursor == swept
             ):

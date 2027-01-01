@@ -35,17 +35,15 @@ chosen, and one of these settings:
 
 - Automatic records a decision without you, but only when that exact option is
   qualified for that kind of media (see [Qualification](#qualification)).
-  Otherwise Policy will not turn Automatic on for that option, and the Policy
-  page says Automatic is not offered.
+  Otherwise the Policy page says Automatic is not offered.
 - Ask me offers you every eligible choice. The field joins Attention only when
   a real choice remains. ASIN has one [exception](#identifiers).
 - Ignore leaves the field unchanged. Its proposals are marked
   `policy_ignored`, with no Attention row and no automatic decision. Your
   accepted or typed choice there, not yet written, is still written while
   Audiobookshelf holds the value you saw, except a chosen cover or a
-  description you wrote yourself. A title, subtitle or series choice waits
-  while another of the three, still offered, has an unwritten choice. The
-  title is decided as if Subtitle or Series were on Ask me.
+  description you wrote yourself. The title is decided as if Subtitle or
+  Series were on Ask me.
   When you set the field to Ask me or Automatic and activate the policy, a
   finished work is prepared again from the evidence already kept, so the
   field is then asked or decided.
@@ -71,8 +69,12 @@ Amendments 1 and 7;
 the #2354 amendment). A later read that gives the work a new case keeps your
 answer on a field when that case asks the same question, and writes a choice
 not yet written once. It asks you again when the choices or the value in
-Audiobookshelf changed, even where Automatic decided the field there; with no
-choice to make, the field reads as decided. For a description you chose from
+Audiobookshelf changed, even where Automatic decided the field there. With no
+choice to make, the field reads as decided, and an answer not yet written is
+still written once; if Audiobookshelf has another value by then, or the write
+was stopped, the field asks you again. Title, subtitle and series are
+each asked again for their own choices and value only, unless Book matching
+changed. For a description you chose from
 the adviser, the choices are its sources' descriptions and your cleanup
 choices. A change of reviewer model alone does not ask it again, and the
 work's page shows the kept description as your choice even with no
@@ -115,48 +117,46 @@ Amendments 2 and 6).
 
 ### Built-in policy
 
-Each field's default option is marked (default) in
-[options and defaults by media](#options-and-defaults-by-media). Every field
-defaults to Automatic except `tags` and `asin` (Ask me) and `explicit` (Not
-supported). A library may override any field, only from a configuration
-file: the browser refuses a save that changes an override.
-Choosing an option with no
-automatic effect while the field is Automatic changes it to Ask me, and the
-Policy page says so.
+Default options are marked in [the media table](#options-and-defaults-by-media).
+Twelve of 14 fields default to Automatic: `tags` uses Ask me; `explicit` is
+Not supported. `asin` fills only an audiobook's empty ASIN; an install set up
+while it asked keeps asking. Library overrides require a configuration file;
+the browser refuses to change them. Selecting an option without an automatic
+effect changes an Automatic field to Ask me.
 
 ### Modes and suspensions
 
-Policy runs in one of three modes: Human review, Preview or Automatic.
-Automatic decisions are recorded and written only in Automatic. Preview records
-what policy would do without deciding or writing, so you can start there.
-Turning on Automatic reprocesses the works already prepared, decides each from
-what Preview showed, then writes those decisions under your write permission.
-An automatic decision recorded before you left Automatic decides nothing
-afterwards, so it keeps no field out of Attention.
+Policy has three modes: Human review, Preview and Automatic. Preview records
+possible outcomes without deciding or writing. Only Automatic records and
+writes automatic decisions; writes still require permission, which defaults off.
 
-Automatic stops when something fails. While automatic decisions are paused or
-suspended, work that would be automatic waits in Attention. If recording
-automatic decisions fails for one category, only that category is suspended
-(`automatic_admission_failed`). Any other recording failure causes a global
-suspension (`automatic_authority_failed`), which stops Automatic for every
-field. In Policy, Release the hold on Automatic or on one category ends it,
-which writes nothing by itself ([review case operation](../operations/review-case.md)).
+Library policy shows the active mode, Automatic field count and separate write
+status, independent of your draft. Prepared automatic changes exclude your
+choices. See changes reads bounded current/new examples on request; it grants
+nothing. Activity holds the full plan and permission review. Returning from
+Preview reviews existing work and current permission; unavailable status blocks
+confirmation. Automatic then reprocesses prepared works from Preview results
+under existing permission. Decisions from before leaving Automatic no longer
+keep fields out of Attention.
+
+Paused or suspended automatic work waits in Attention. A category's recording
+failure suspends that category (`automatic_admission_failed`); other recording
+failures suspend all Automatic (`automatic_authority_failed`). Policy's Release
+the hold controls end these suspensions without writing
+([review case operation](../operations/review-case.md)).
 
 ### Policy preview
 
-The impact preview compares the active and draft policies on at most 20
-current works, read at one moment. It changes nothing and does not read
-Audiobookshelf again. It covers all 14 fields. A change Automatic would leave
-to you is shown as left to you. A cover is described in words,
-from the comparison already made; no image is read. On an audiobook, a title
-or subtitle that Automatic holds back because it decides the two together is
-shown as left to you, and a draft that changes only Subtitle lists the title
-too. Activating still checks that the active policy has not changed, or
-been reactivated, since.
-Neither step grants write permission.
-How you read a preview is in the
-[review experience](review-experience.md#policy). Activation is in
-[review cases](../operations/review-case.md#policy-activation).
+Impact preview compares active and draft policies across all 14 fields on at
+most 20 current works in one snapshot. It changes nothing and never rereads
+Audiobookshelf. Covers use the existing comparison's words, without reading
+images. Outcomes needing your choice say left to you, including audiobook
+title/subtitle pairs Automatic holds back. A Subtitle-only draft also lists
+the title. Activation refuses if the active policy changed or was reactivated
+since preview. Neither step grants permission.
+
+See [preview presentation](review-experience.md#policy) and
+[activation](../operations/review-case.md#policy-activation).
 
 ## Qualification
 
@@ -170,32 +170,30 @@ proposed value stays available to you whether or not it is automatic.
 
 ### Options and defaults by media
 
-"Fill" needs a field known to be empty; an audiobook description holding only
-a placeholder, or cut off with "…" where the new text completes it, counts as
-empty. "Preserve" records no
-change. Each
-operation still needs its own evidence and an up-to-date library value. An
+"Fill" needs a field known to be empty. A description holding only a
+placeholder, or cut off with "…" where the new text completes it, counts as
+empty. "Preserve" records no change. Each operation still needs its own evidence and an up-to-date library value. An
 audiobook "none" never takes the ebook entry.
 
 | Policy field | Option | Ebook | Audiobook |
 | --- | --- | --- | --- |
 | `title_layout` | `preserve` | fill or replace | title: fill, preserve, replace |
 | `title_layout` | `title_and_subtitle` (default) | fill or replace | title: fill, preserve, replace; title/subtitle pair |
-| `date_precision` | `year` (default) | fill or replace | none |
+| `date_precision` | `year` (default) | fill or replace | publishedDate: fill |
 | `date_precision` | `full_date` | fill or replace | publishedDate: fill |
-| `language_rendering` | `display_name` (default) | fill or respell | language: fill, normalize, preserve |
+| `language_rendering` | `display_name` (default) | fill, respell or replace | language: fill, normalize, preserve, replace |
 | `contributor_names` | `preserve` | fill or replace | authors: add, fill, normalize, preserve, replace |
 | `contributor_names` | `canonical` (default) | fill or replace | authors and narrators: add, fill, normalize, preserve, replace |
 | `publisher_preference` | `publisher` (default) | fill or replace | publisher: fill, preserve |
 | `publisher_preference` | `imprint` | none | none |
 | `subtitle` | `fill_empty` (default) | fill | subtitle: fill |
 | `subtitle` | `corroborated_split` | none | subtitle: fill |
-| `subtitle` | `replace_descriptive` | none | subtitle: preserve, replace |
+| `subtitle` | `replace_descriptive` | replace | subtitle: preserve, replace |
 | `series` | `primary_narrative` (default), `source_order`, `all_qualified` | fill | series: fill, preserve |
 | `series` | `add_qualified` | none | series: add, fill, preserve |
 | `series` | `replace_qualified` | none | series: fill, normalize, preserve, replace |
 | `genres` | `fill_empty` (default) | fill | genres: fill, preserve |
-| `genres` | `add` | add | genres: add, fill, preserve |
+| `genres` | `add` | add, rename or remove | genres: add, fill, normalize, preserve, replace |
 | `genres` | `replace` | replace | genres: add, fill, normalize, preserve, replace |
 | `tags` | `off` (default) | none | none |
 | `tags` | `fill_empty` | fill | tags: fill |
@@ -205,59 +203,54 @@ audiobook "none" never takes the ebook entry.
 | `description_fill` | `google_visible_text` | none | none |
 | `description_fill` | `replace_safe_plain_text` | none | description: fill, preserve, replace |
 | `isbn_form` | `preserve_exact` (default) | fill | isbn: fill, preserve |
-| `isbn_form` | `prefer_isbn13` | fill | isbn: fill, normalize, replace |
-| `cover_order` | `fixed_source_order` (default) | fill | none |
+| `isbn_form` | `prefer_isbn13` | fill or replace | isbn: fill, normalize, replace |
+| `cover_order` | `fixed_source_order` (default) | fill | cover: fill |
 | `asin` | `preserve_exact` (default) | none | asin: fill |
 | `asin` | `ebook_manifestation` | none | none |
 | `explicit` | `unsupported` (default) | none | none |
 | `explicit` | `adult_product` | none | explicit: fill, preserve, replace |
 
-The Policy page calls `contributor_names:preserve` "Ask me about narrators",
-`date_precision:year` "Ask me about audiobook dates" and `title_layout:preserve`
-"Ask me before splitting a title": on an audiobook each leaves that change to
-you.
+The Policy page calls `contributor_names:preserve` "Ask me about narrators"
+and `title_layout:preserve` "Ask me before splitting a title": on an audiobook
+each leaves that change to you. It calls `date_precision:year` "Year only for
+audiobooks".
 
 ## Evidence
 
 Fixed rules decide. An AI reviewer only recommends among the proposals it is
 given ([ADR-0004](../architecture/decisions/0004-ai-is-untrusted.md)).
 Mechanical Librarian checks the library's current values to spot no-ops and
-changes made in the meantime, to plan a write and to check the read-back. As
-evidence, they are one source among others. Local evidence can settle a field
-without a metadata source when policy allows it. A field that needs independent
-source evidence goes to you when that evidence is missing. Everything else works
-with every metadata source turned off.
+later changes, plan a write and check the read-back. As evidence, they are one
+source among others. Local evidence can settle a field when policy allows it. A
+field that needs independent source evidence goes to you when that is missing.
+Everything else works with every source turned off.
 
 Evidence is judged on whether it applies, is independent and is contradicted,
 not by one confidence score. It includes the EPUB package metadata, opening
 pages and identifiers in the file, and audio tags, chapters and duration.
-Spoken credits join once the planned
-[opening-audio evidence](opening-audio-evidence.md) exists. Evidence also
-includes the library's current values, catalogue records for the same work or
-edition, and another format of the same owned item. An embedded value is not
-automatically true, and a catalogue value does not automatically apply to this
-edition.
+Spoken credits join once the planned [opening-audio
+evidence](opening-audio-evidence.md) exists. Evidence also includes the
+library's current values, catalogue records for the same work or edition, and
+another format of the same owned item. No embedded or catalogue value is
+automatically right for this edition.
 
 Book matching in Policy, set wider than "Confirmed matches only", also counts a
 source record with the book's title and author as the same work for the title,
-subtitle, authors, description, genres, tags, series and cover. Its values are
-offered only in fields Automatic does not decide, and they never take part in
-an automatic choice until the owner-run qualification in #1418 passes. Edition
-details always need a confirmed match
+subtitle, authors, description, genres, tags, series and cover. Automatic fills
+an empty description, genre list or [agreed series](#series) from such a record
+when confirmed matches cannot. Its other values are offered only in fields Automatic does not decide,
+and take no part in an automatic choice until the qualification in #1418
+passes. Edition details need a confirmed match
 ([ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md)).
 
 A work you linked to a source record is read through that link, and the
-record's title and authors replace the file's own when other sources are
-asked ([ADR-0104](../architecture/decisions/0104-owner-identity-links.md)).
-Values that only the link, or that anchor, brought in are offered for you to
-choose at every Book matching level. They take no part in an automatic choice,
-cover switch or description fill, and never supply an ISBN or ASIN, until the
-link rules pass their own qualification (#1479). A field set to Automatic
-then reads "Only the book you linked supports this value, so it is left to
-you." The shadow record notes what Automatic would have chosen. While a work is
-linked to a recording whose running time only you accepted, nothing on it is
-decided automatically, and the policy preview shows no write for it
-([Find this book](find-this-book.md#after-a-link-changes)).
+record's title and authors replace the file's own when other sources are asked
+([ADR-0104](../architecture/decisions/0104-owner-identity-links.md)). The
+records the link brings in count like any other match, at every Book matching
+level and for every field, including a recording whose running time only you
+accepted ([Find this book](find-this-book.md#after-a-link-changes)). A record
+naming another book than the linked one decides nothing, and a title or author
+that would go against the linked record is left to you.
 
 Agreement counts only between independent sources. Several metadata sources
 repeating one upstream record are one source, and so are package metadata and
@@ -274,19 +267,51 @@ only when the complete, ordered creators and roles stay intact
 A creator with no stated role can only confirm a complete list of named authors
 that two sources agree on, and never becomes an author.
 
-Source outages, timeouts, quotas, authentication failures and malformed or
-empty responses are operational facts. They are never evidence that a value is
-absent, and a failed lookup never vetoes a value supported elsewhere.
+A failed, refused, malformed or empty source response is never evidence that a
+value is absent, and never vetoes a value supported elsewhere.
 
 ### Source lookups
 
 Each report records which source lookups it needs and the state of each
 ([metadata report](../operations/metadata-report.md)). A failed lookup that may
 answer differently later is retried under the [recovery
-rules](../operations/provider-recovery.md), which also say what waits for you
-and what is not retried. Finished books are [searched
+rules](../operations/provider-recovery.md), which also say what waits for you.
+Finished books are [searched
 again](../operations/metadata-report.md#after-the-report) on a schedule. One
 lookup never blocks unrelated local evidence or another lookup.
+
+### Empty fields
+
+Automatic fills an empty series, description or genre list when one source
+record giving the value proves it is about this book and none describes another
+work. The proof is the work match or, for a record from a lookup by the book's
+own ISBN, the series rule of
+[ADR-0070](../architecture/decisions/0070-isbn-backed-series-identity.md). Such
+a record also proves an ebook with the same main title and authors, however
+names are written and whatever subtitle, series or kind of book either gives,
+unless it names a volume, part, collection, guide or adaptation (#2900, #2998,
+#3075). Another series in the title leaves Series to you. A record that agrees
+but proves nothing neither helps nor blocks, and one the book's own ISBN or
+ASIN lookup returned never counts as another work (for empty genres, one naming
+another work competes only if it proves the book). "Culture Book 8" agrees with
+a record of that series and position. A failed lookup the value depends on
+leaves the field to you, and so does:
+
+- one book's place in a series for a title naming several books ("Books 1-3")
+- a book or record named as a prologue, excerpt, sample or part, except a
+  record's own "Part 2" when it puts the book second in a series
+- a record naming an adapter or calling itself an adaptation
+- a translation, unless the book's language is known and the record states
+  that language
+- a record in a language other than the book's known one (an audiobook
+  description or genre list drops that record instead). For a series, a
+  stated language outranks the store
+- a single series holding an author's name
+
+Only fixed words in titles, subtitles, edition statements and contributor roles
+mark a part, translation or collection.
+"Translation" and similar words in a title count only as an edition label, not
+in a name such as "Lost in Adaptation".
 
 ### Why nothing was chosen
 
@@ -295,8 +320,7 @@ applies. The reasons include no usable value, sources that disagree or are too
 few, a value for another work, an unproved link to this work, an unusable
 current value, a current value no source confirms, and a kind of change
 Automatic is not offered for. When the sources do not confirm an ebook's ISBN
-for its edition, the reason says so. An ISBN the file states has its own
-reason until that rule is qualified. For an audiobook with an empty ISBN the
+for its edition, the reason says so. For an audiobook with an empty ISBN the
 order is unreadable or incomplete evidence, conflicting ISBNs, a weak link to
 the recording, an unreadable source, then no ISBN. Library and Evidence show
 this recorded reason. When no specific reason was
@@ -352,10 +376,10 @@ Ebook automatic title replacement has three qualified operations:
   ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md)).
 
 The [written-form rules](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250)
-decide an ebook title these leave asking only over how it is written: it is
-kept, or takes the sources' agreed or tidied title. Without ISBN records only
+decide a title these leave asking only over how it is written: it is kept, or takes the sources' agreed or tidied title. Without ISBN records only
 spelling or one decoration changes, and series text goes only when the book
-keeps the series. Edition names, the book's heading and audiobook titles stay.
+keeps the series. Edition names and the book's heading stay. On an audiobook, Audible and
+Audnexus count as one source.
 
 A supported title that stays the same records one Automatic no-change decision
 with no write or plan, so the checks before a write do not apply
@@ -365,20 +389,24 @@ kept this way only if both cite the same evidence and neither is part of a
 combination. Otherwise it stays your choice. When the current title and a
 different one each have enough support to be chosen, the title is your choice.
 
-When the ISBN and title explicitly conflict on something material, the title
-stays your choice even if a proposed value equals the current title, unless
-two or more sources state the current title and outnumber every other. Automatic
-records the conflict without suspending automatic titles.
+When the ISBN and title conflict on something material, the title stays your
+choice even if a proposed value equals the current title. The current title is
+kept when two or more sources state it and outnumber every other; your file and
+two sources state it, one found by the book's own ISBN, and one source
+disagrees; or no other title is offered, nor given by its ISBN. The last two
+are for ebooks, and still ask when a record that agrees is of another edition. Automatic records the conflict
+without suspending automatic titles.
 
 A series name that equals the title (whole normalised tokens) may fill an empty
-series beside a kept title. That grants no title change, sequence exemption or
-series merge.
+series beside a kept title. So may one within the title's own words. That
+grants no title change, sequence exemption or series merge.
 
 ## Authors and narrators
 
-Authors may be filled, normalised, reordered (ebooks only) or corrected when
-identity evidence supports the people and roles. On a recording, the same
-authors in another order are a preservation, never an Add. A package creator
+Authors may be filled, normalised or corrected when identity evidence supports
+the people and roles. Order and capitals are kept, new names last: the same
+authors in another order or in other capitals are a preservation, never an
+Add. A package creator
 placeholder cannot qualify an authors proposal on its own. Authorship
 conflicts, unmappable roles and ambiguous collective or pseudonym choices go to
 you.
@@ -391,7 +419,8 @@ from that record.
 
 On both media, author lists that differ only in how names are written name
 the same people. The current spelling is kept, and only a `Last, First` name
-is turned round as two sources write it, accents kept
+is turned round, as two sources or the book's own ISBN record write it,
+accents kept
 ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250)).
 
 On both media, a proposal that only drops or moves accents of the current names
@@ -423,9 +452,11 @@ marketing and never become a proposal, even when the book's own package states
 them. When Subtitle is Automatic, the fill decides the subtitle unless an
 automatic title and subtitle split already covers it.
 
-Audiobook subtitles may fill an empty value, or replace a subtitle that is only
-an award, bestseller or adaptation announcement with descriptive text. On
-either medium, a proposed title is never automatic when any part is such an
+Audiobook subtitles may fill an empty value. On either medium,
+`subtitle:replace_descriptive` replaces a subtitle that is only an award,
+bestseller or adaptation announcement with descriptive text; an ebook still
+needs a second source for it. Marketing copy, such as "The million-copy
+bestseller", is never written as a subtitle for you. A proposed title is never automatic when any part is such an
 announcement. A part follows a colon, an underscore and a space, a spaced dash,
 a comma or a semicolon, or sits in parentheses or square brackets. A current
 title holding one may still be replaced by a plain title.
@@ -449,33 +480,57 @@ is read back and settled like any interrupted write.
 
 ## Series
 
-Automatic series fills empty fields only and keeps existing memberships. One
-metadata source can tie the series to the work. A missing or blank number stays
-missing.
-Malformed chosen evidence, or a failed lookup it depends on, makes Automatic
-abstain. Unrelated sources cannot veto. When exactly one source's list contains
-each other proposal as a compatible subset, it may be chosen, also in Ask me,
-with its exact order and values. Sources that list the same series with the
-same numbers in different orders give one list, in the order most of them give;
-on a tie, the same order is kept on every read. A list that only reorders the
-current series and numbers keeps the current value. Other lists are never
-merged. A leading `The` and a trailing `Series` or `Trilogy` are ignored in comparing
-series names. Known positions must agree exactly or as unsigned
-decimals. Names are never fuzzy-matched, sources never ranked and numbers
-never guessed. Under `primary_narrative`, `source_order` and `all_qualified`,
-an automatic fill writes only the first listed series, on an ebook or an
-audiobook.
+Automatic fills an empty series only. One source can tie a series to the work. A
+missing number stays missing. Malformed chosen evidence, or a failed lookup it
+depends on, makes Automatic abstain. Unrelated sources cannot veto. When exactly
+one source's list contains each other proposal as a compatible subset, it may be
+chosen unchanged, also in Ask me. Sources that order the same series and numbers
+differently give one list, in the order most give. A list that only reorders the
+current series changes nothing. Other lists are never merged. A leading `The`
+and a trailing `Series` or `Trilogy` are ignored in comparing names. Known
+positions must agree exactly or as unsigned decimals. Names are never
+fuzzy-matched, sources ranked or numbers guessed.
+
+Under `primary_narrative`, `source_order` and `all_qualified`, an ebook with no
+series gets the whole chosen list, and an audiobook its first series
+([ADR-0119](../architecture/decisions/0119-one-identity-for-each-series.md)).
+The choice is yours when:
+
+- another list, or another record of this book, gives a series the list lacks;
+- the title or a source numbers one differently;
+- one holds an author's whole name, or is a word of it with "verse" or
+  "universe" from one source alone.
+
+For an ebook, it is also yours when:
+
+- one lists a dramatised, adapted or split edition;
+- the list has several, and the book is number 1 of a series with its own name
+  or is several books in one volume;
+- Audiobookshelf would keep two as one.
+
+Audiobookshelf's own order and capitals are not your change.
+
+Otherwise, `primary_narrative` and `source_order` first fill an empty series
+with the one the evidence agrees on. Two independent sources give its name and
+whole number, and more sources than give any other series; or one does, and the
+book's title names the series beside its own, as in "Title: Saga Book 3".
+Audible and Audnexus count as one. Another number for it in a source, the title
+or the subtitle, a source title naming a collection, a name ending in "verse" or
+"universe", and the refusals under [Empty fields](#empty-fields) stop this rule.
+An ebook offered it only with others gets that whole list
+([ADR-0097](../architecture/decisions/0097-keep-the-bibliographic-combination-gate.md)).
 
 A series source must describe this work. A record already admitted as this work
 or recording qualifies. Any other needs a successful lookup by the book's own
 ISBN and the same complete, ordered authors. The book's title must also equal
-the source's work title, equal its only edition title, or be that work title
-plus one parenthesised series name that the same record states
+the source's work title or only edition title, or add to the work title one
+parenthesised series name the same record states
 ([ADR-0070](../architecture/decisions/0070-isbn-backed-series-identity.md)).
-Every record that lookup returned must qualify.
+Every record that lookup returned must qualify, except for an empty field
+offered one series ([Empty fields](#empty-fields)). A list of several is written
+only when every record giving it passes this stricter rule.
 
-Audiobook series Add keeps current memberships. Replacing the complete set is a
-separate option and refuses conflicting series numbers.
+Audiobook Add keeps current memberships; Replace refuses conflicting numbers.
 
 ## Publication date and publisher
 
@@ -487,76 +542,107 @@ library date that already agrees with the sources and is more exact, such as
 1997-10-11 beside 1997, is kept.
 
 For audiobooks, publication means original work publication. Recording release,
-copyright and edition dates do not vote. Year-only has no automatic effect.
-An audiobook that has a publication date keeps it without asking.
-Publisher fills; imprint does not. Publisher and imprint roles are compared
-separately and real conflicts stay visible.
+copyright and edition dates do not vote. Year only fills an empty date with the
+year alone. An audiobook that has a publication date keeps it. Publisher fills;
+imprint does not. Publisher and imprint roles are compared separately.
 
 ## Language
 
 Language names and codes are grouped before a choice is made, on both media
 ([evaluation rules](../operations/proposal-set.md#evaluation-rules)). Every
 language is written as one display name, such as "English" or "Chinese
-(Simplified)", whatever spelling the evidence used. A current value already
-spelled that way stays unchanged. A current value of the same language spelled
-another way, such as `en`, `en-GB` or "Deutsch", is respelled
-automatically, as a fill is, and never asks you. Codes are read in any letter
-case. The exception is an audiobook regional tag such as `en-GB` or `EN-GB`,
-which still asks: dropping the region is a replacement the audiobook
-qualification never measured. Beside a different language, a value that only
-respells the current one is not offered. Region is not written, and base or
-script disagreements stay your choice. No language is inferred.
+(Simplified)". A current value of the same language spelled another way, such
+as `en`, `en-GB` or "Deutsch", is respelled automatically and never asks you.
+Codes are read in any letter case. Beside a different language, a value that
+only respells the current one is not offered. Region is not written, and script
+disagreements stay your choice. No language is inferred.
 
-A current value of `und`, in any letter case, says the language is not known.
-It counts as an empty field and is never offered as a choice. An empty
-language is filled with the language the work's own file states. When the file
-states none, or states `und`, the field is filled when at least two
-independent sources name one language and nothing names another. With one
-source alone, or two sources that repeat one record, the field still needs
-your choice. An audiobook is also filled from its matched recording.
+A language is replaced when at least two independent sources name one other
+language, on records an ebook's own ISBN reached or that are confirmed for an
+audiobook's recording, and no source names the
+current one or a third. Sources that repeat one record count
+once, and each must have this title and author. The file may name the current language but no
+third or unreadable one. Any other disagreement, like Norwegian beside
+Bokmål or "Multiple languages", needs your choice
+([ADR-0065](../architecture/decisions/0065-language-equivalence-classes.md)).
+
+A current value of `und`, in any letter case, counts as an empty field and is
+never offered as a choice. An empty language is filled with the language the
+work's own file states. When the file states none, or states `und`, the field
+is filled when at least two independent sources name one language and nothing
+names another. Otherwise it needs your choice. An audiobook is also filled from its matched recording.
 
 ## Description
 
-Ebook `safe_plain_text` fills an empty description from one source record tied
-to this exact work. A local or embedded description can be inspected but never
-fills automatically. The text must be plain, must not consist of a catalogue
-marker such as `(duplicate)` or a page and size line, and must not be mostly
-quoted praise. A text ending at a visible cutoff ("...", "…" or "--") is
-dropped, even the only one. When several remain, the fixed order
-Hardcover, Google Books, Open Library chooses. If one comes from a source
-outside that order, Automatic abstains. Text is never combined, and no minimum
-length or word count applies. An unavailable source does not change the order.
+Ebook `safe_plain_text` fills an empty description, or one holding only a
+placeholder, from one source record tied
+to this exact work, whose text the description adviser also reads
+([Empty fields](#empty-fields)). A local or embedded description can be
+inspected but never
+fills automatically. The text must be plain, must not consist of a
+placeholder such as "N/A", a catalogue marker such as `(duplicate)` or a page
+and size line, and must not be mostly quoted praise. A text ending at a visible
+cutoff ("...", "…" or "--") is dropped, even the only one. Of several, the fixed order Hardcover, Google
+Books, Open Library chooses, even with one unavailable. If one comes
+from a source outside that order, Automatic abstains. Texts never combine.
 
 An audiobook synopsis prefers a safe, non-empty summary over a short
 description, which is used only when the summary is missing or empty. Among
 equally preferred sources, a fixed source and record order decides. Length,
-wording and vote counts never rank text. Unsafe text, or competing text within
-one record, stops automatic selection. A synopsis that is only a credit line, a
+wording and votes never rank text. Unsafe or cut-off text is left out unless another
+source completes it. Competing
+text within one record stops automatic selection. A synopsis that is only a credit line, a
 format word, a chapter or track marker, an encoder watermark, empty markup or
 `n/a`, `none`, `unknown` or `tbd` describes nothing. It never fills, and under
 `replace_safe_plain_text` a current synopsis like that can be replaced.
 
 On both media, a description that opens with "Praise for", or that is mostly
 attributed praise, is never automatic or recommended. Mostly means quoted,
-attributed passages cover at least half its non-space characters. A current
-description of praise is kept.
+attributed passages cover at least half its non-space characters. Nor is a
+note under 200 characters opening with "Originally published" or "Includes an
+excerpt", or a line under 100 opening with "Sequel to". A current description of
+praise is kept.
 
 ## Genres and tags
 
-Genres and tags copy one complete, ordered list from a source tied to this
-work, with nothing added or renamed. For an automatic genre fill, creator names
-that differ only in a fixed set of display forms count as no contradiction.
-They do not prove the same work. When real alternatives compete, Automatic
-abstains. Under `fill_empty`, genres already set are kept.
+The genres offered to you are read through the library's genre list: the
+list Mechanical Librarian ships, with your changes in [Genres](genres.md) on
+top. Each name a source sends means one genre on the list, two
+when the name states both, such as "Romantasy" for Romance and Fantasy, or
+none. A name the list leaves out or does not know is never offered. Audnexus
+is read for its top shelf and the shelves under it. Hardcover's genres are its
+readers' votes: a genre is read when it has at least three, and more than half
+those of the book's most voted genre. Two sources that share a genre are offered as one list in the
+list's order. Two that share none are offered side by side.
+
+Automatic reads the same list. Fill only fills empty genres, and an
+audiobook's genres of only format words. Tidy and add renames genres through
+the list, removes names it leaves out, keeps unknown names and adds the
+sources' genres when a source gives any. With none, it waits while a lookup of
+the book failed, until a later search answers, and reaches only books that have
+a review. A source that returned too many matches has answered. Replace puts the
+sources' genres in place. A field is never emptied, and when two sources share
+no genre Automatic leaves them to you. Tags copy one complete, ordered list
+from a source tied to this work, with nothing added or renamed. Filling empty
+genres needs a record that proves the list is about this book ([Empty
+fields](#empty-fields)). Changing genres already set, or filling an
+audiobook's list of only format words, needs only no contradiction, and
+creator names that differ only in a fixed set of display forms count as
+none. They do not prove the same work.
 
 For audiobooks, a genre list holding only format words such as "Audiobook" is
 empty, so fill-empty may fill it, and adding beside it is a fill. A proposed
-list of only format words does not count.
+list of only format words does not count. This is the one automatic fill beside
+an audiobook with no accepted recording, when only one source list is offered,
+in the book's language and without format words.
 
 Compatible complete tag lists may be combined per source for fill or Add,
 keeping your tags and every reference. Tags are off by default. While they are
 off, no tags choice asks for review, whatever the field's setting. Tag
 replacement is a separate option and never uses genres as tags.
+
+An Audnexus shelf under the top one is read both as a tag and, through the
+list, as a genre.
 
 ## Identifiers
 
@@ -566,8 +652,10 @@ stated that way is offered as a replacement for you to choose. Automatic makes
 no such ISBN replacement until its
 [qualification record](rich-metadata-qualification.md#separate-records) exists,
 and is never offered an ASIN replacement. Automatic keeps a valid identifier,
-except that with Prefer ISBN-13 it replaces a valid audiobook ISBN only when
-Audnexus states one ISBN for the identified recording, with an ISBN-13 form.
+except with Prefer ISBN-13. It then replaces a valid audiobook ISBN only when
+Audnexus states one ISBN for the identified recording, with an ISBN-13 form. It
+writes a valid ebook ISBN-10 as the ISBN-13 of the same ISBN only when a source
+accepted for this edition states that form.
 
 One valid content ISBN establishes an edition only when an independent
 source for that format returns the same canonical ISBN and the item, work and
@@ -578,9 +666,8 @@ evidence, not a content ISBN. Choosing an ISBN does not depend on a cover image
 ([ADR-0080](../architecture/decisions/0080-isbn-evidence-without-image.md)).
 
 An empty ebook ISBN has a second rule. It takes the ISBN the file itself
-states when a source record for the same book states it too. The same holds
-when the file states it in both its package details and copyright page. The
-ISBN must be the only one on offer once ISBN-10 and ISBN-13 forms are joined.
+states when a source record for the same book states it too, or when the file
+states it in both its package details and copyright page. The ISBN must be the only one on offer once ISBN-10 and ISBN-13 forms are joined.
 The file must never label it print, hardcover or paperback, or label it
 unclearly. Catalogue forms such as "pbk." or "cloth" count as print. The file
 must not state it for another format, such as an audiobook or Kindle. The rule
@@ -589,17 +676,15 @@ format on an ISBN's line or the line before it. It never takes a placeholder:
 a repeated digit or 123456789X. No source record carrying it may belong to
 another book, or go unchecked because this work lacks a title or a complete
 author list. The rule replaces a current ISBN only when that ISBN is not a
-valid one. It never covers an audiobook or an ASIN. Automatic does not write
-these fills until you have checked a
-[private random sample](../operations/owner-labels.md#file-stated-isbns) of
-about 40 of them and a
-[qualification record](rich-metadata-qualification.md#separate-records) is
-added. Until then the field needs you, and the page says why.
+valid one, and Automatic leaves that replacement to you. It never covers an
+audiobook
+([ADR-0080](../architecture/decisions/0080-isbn-evidence-without-image.md)).
 
 Audiobook ASIN and ISBN operations need a confirmed link to the recording and
-valid canonical values. ASIN fills only under `preserve_exact`. An audiobook
-ISBN is not publisher-verified. Evidence also lists identifiers that do not
-vote, with their source and state. They never confirm a value.
+valid canonical values. ASIN fills only under `preserve_exact`. Automatic
+leaves it to you when file and record narrators share no name, or the record's
+title or subtitle says Booktrack. An audiobook ISBN is not publisher-verified.
+Identifiers Evidence lists as not voting never confirm a value.
 
 An empty ebook ISBN does not ask when sources offer two or more editions'
 ISBNs and the file does not single one out. An audiobook ASIN that a source
@@ -638,13 +723,13 @@ a readable cover that has no fault. You can keep a current cover Mechanical
 Librarian could not read, whichever of these happened, and like any cover you
 kept it is never replaced automatically.
 
-Policy → Curation → Current covers says what happens to a current cover today,
-while no release can replace one automatically (below):
+Policy → Curation → Current covers says what happens to a current cover when
+Cover is on Automatic:
 
 | Replace a current cover | What happens |
 | --- | --- |
-| Only with a fault (default) | A cover with a fault gets a suggested replacement. Other covers are kept. |
-| When another is preferred | A cover gets a suggested replacement when another is preferred, including a cover you set in Audiobookshelf. |
+| Only with a fault (default) | A cover with a fault is replaced. Other covers are kept. |
+| When another is preferred | A cover is replaced when another is preferred, including a cover you set in Audiobookshelf. |
 | Never | Covers are never replaced automatically. A cover with a fault gets a suggested replacement. |
 
 Saving Current covers compares each prepared cover again on the next scan,
@@ -654,15 +739,17 @@ Prefer the edition's cover, off by default, suggests a cover from the book's
 own edition over a cover of the book in general; only When another is
 preferred lets it switch automatically.
 
-Replacing a cover automatically needs its own qualification, and replacing one
-that is not confirmed needs a second, separate one. No release has either yet,
-so today every such replacement is a suggestion in Covers' To decide.
-It also needs room to keep the replaced cover to put back; while that store is
-full, the replacement is suggested, unless Audiobookshelf had no image to
-keep. Automatic fills only an ebook cover known to be empty, with a confirmed cover and no lookup for that report running or
-being checked; lookups waiting to retry do not hold it back. An audiobook cover
-is never filled or replaced automatically. A cover you choose in To decide
-stays yours, and Automatic never changes it. Changing Current covers stops any
+An audiobook's cover that is confirmed for its book is never replaced
+automatically, because the check behind these switches held none
+([ADR-0093](../architecture/decisions/0093-measured-cover-rules-and-current-cover-protection.md#amendment-automatic-makes-the-checked-replacements-1418));
+its replacement is a suggestion in Covers' To decide.
+Replacing also needs room to keep the replaced cover to put back; while that
+store is full, the replacement is suggested, unless Audiobookshelf had no image to
+keep. Automatic fills only a cover known to be empty, with a confirmed cover and no lookup for that report running or
+being checked; lookups waiting to retry do not hold it back. An audiobook also needs its
+recording accepted. A cover you choose in To decide
+stays yours. Once a cover has been written for a
+book, another cover set in Audiobookshelf only gets suggestions. Changing Current covers stops any
 automatic change not yet written. When you take a cover over from Automatic
 (Keep, Put back or Others on a switched cover), the work offers Resume
 automatic handling for its cover on a later check where the measured rules
@@ -675,19 +762,18 @@ Switching on Taste profile lets your taste profile switch covers
 automatically too. It is Suggest only by default. Under Automatic, "Only
 covers with a fault", when ticked, lets the profile switch a cover only to cure
 a fault the measured rules found; cleared, it also lets the profile switch a
-cover with no fault. Switching by taste needs its own qualification, and no
-release has it yet, so until then every taste switch stays a suggestion. A
-switch is tied to the profile version that chose it. If you go back to Suggest
+cover with no fault. A film or TV cover stays a suggestion while the current
+cover and another choice are both good covers: ones with colour that are not a
+placeholder. A switch is tied to the profile version that chose it. If you go back to Suggest
 only before the switch is written, it is withdrawn and shows as a suggestion
 again; if the profile changes first, it is withdrawn and the work is checked
 again under the new version. Switched names the profile version behind each
 switch.
 
-Book matching in Policy, set wider than "Confirmed matches only", lets a cover
-from a source record with the book's title and author be labelled "Same title
-and author" for you to choose. Such a cover never takes part in an automatic
-choice under any option, including the deterministic switches and fills and
-automatic mode, until the owner-run qualification in #1418 passes
+With wider Book matching, a cover from a source record with the book's title
+and author is labelled "Same title and author" for you to choose. Such a cover
+never takes part in an automatic choice, including the deterministic switches
+and fills: it did not pass #1418's owner-run check
 ([ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md)).
 
 The previous cover is kept as rollback evidence before any write.
@@ -725,9 +811,9 @@ How a recording is matched is in the
 - Narrator agreement counts only when every plausible source gives the same
   complete cast, and it never confirms an identifier.
 
-A title replacement that deletes a series label asks you. It does not when the
-series is already set or filled automatically in the same outcome, or when an
-automatic subtitle split keeps the removed text. The removed text is read in
+On either medium, a title replacement that deletes a series label asks you. It
+does not when the series is already set or filled automatically with it, or
+when an automatic subtitle split keeps the text. The removed text is read in
 parts split at the same separators, including an underscore and a space
 ("Title_ A Saga Novel"). A series named only by a subtitle label such as
 "Saga, Book 4" counts as one this book states.
@@ -744,7 +830,8 @@ editions Audible cannot confirm, and always as an unsettled choice
 ([ADR-0090](../architecture/decisions/0090-hardcover-audio-edition-witness.md)).
 A library item with no authors cannot identify a work, so authors are never
 offered. Automatic becomes Ask me and Ignore stays Ignore, so no field in this
-case is automatic
+case is automatic, except the [genre fill](#genres-and-tags) over a list of
+format words
 ([ADR-0073](../architecture/decisions/0073-audiobook-decision-qualification.md)).
 Your view of it is in the [review experience](review-experience.md#audiobooks).
 

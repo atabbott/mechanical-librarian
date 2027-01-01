@@ -7,10 +7,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting a problem. Say which release version or image
-        digest you ran, or the commit for a build from source. Do not include
-        credentials, private URLs, book contents, personal library exports,
-        or unredacted logs.
+        Thanks for reporting a problem. Say which release version or commit you
+        ran. Do not include credentials, private URLs, book contents, personal
+        library exports, or unredacted logs.
 
   - type: textarea
     id: summary
@@ -23,9 +22,9 @@ body:
   - type: input
     id: version
     attributes:
-      label: Version, image or commit
-      description: The release version or the image digest, or for a build from source the commit (`git rev-parse --short HEAD`).
-      placeholder: 1.0.0, sha256:... or 71ff3a9c
+      label: Version or commit
+      description: The line at the foot of Settings names it. If Settings does not open, give the commit you built (`git rev-parse --short HEAD`) or the image digest.
+      placeholder: Version 1.0.0, commit 71ff3a9c or sha256:...
     validations:
       required: true
 

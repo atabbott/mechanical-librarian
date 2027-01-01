@@ -41,8 +41,9 @@ and the rules for persisted state are in
   on the [compatibility page](../reference/compatibility.md)), generates an SPDX
   SBOM and the build's provenance, scans the image with the public gate's OSV
   scanner and register (and checks that OSV answered, since the scanner
-  reports nothing when it cannot reach it), builds the release bundle, and
-  writes `SHA256SUMS`. It
+  reports nothing when it cannot reach it), builds the release bundle, adds
+  the FFmpeg source archive the `Dockerfile` pins, checked against its hash,
+  and writes `SHA256SUMS`. It
   then rehearses the push and the signatures against a registry on the runner
   with a throwaway key, and keeps every file as a run artifact. Only when the
   repository variable `RELEASE_PUBLISH` is `true` and nothing was refused does
@@ -51,7 +52,8 @@ and the rules for persisted state are in
   and SBOM, and open a draft Release whose notes are the version's
   `CHANGELOG.md` section. A final promotes a candidate only if that candidate
   is itself an annotated tag on the release branch whose `__version__` is its
-  own, and nothing is signed or drafted without the install bundle. Scan
+  own, and nothing is signed or drafted without the install bundle and the
+  FFmpeg source. Scan
   findings do not stop it; the report is attached to the draft for the
   maintainer to judge before publishing. The scan reads only the image's
   Debian and Python packages. It does not see the FFmpeg build, the Python
@@ -74,9 +76,12 @@ and the rules for persisted state are in
 
 Before the first tag the maintainer turns on immutable releases, adds a tag
 ruleset that limits `v*` to the maintainer and forbids updates and deletion,
-requires the public gate on `release/**`, sets `RELEASE_PUBLISH`, and makes the
-package public as soon as it exists, before publishing the first draft: until
-then nobody else can pull the image. Anyone can check an image with:
+requires the public gate on `release/**`, creates the `release` environment
+with the maintainer as its required reviewer, and only then sets
+`RELEASE_PUBLISH`: GitHub makes a missing environment the first time a job names
+it, with no reviewer, so nothing would wait for approval. The maintainer makes
+the package public as soon as it exists, before publishing the first draft:
+until then nobody else can pull the image. Anyone can check an image with:
 
 ```sh
 cosign verify ghcr.io/atabbott/mechanical-librarian@sha256:<digest> \
@@ -103,12 +108,14 @@ sha256sum --check SHA256SUMS
 Each release carries a bundle beside its image, written by
 `scripts/assemble_release_bundle.py` for the published image digest:
 `mechanical-librarian-X.Y.Z-bundle.tar.gz` and its `SHA256SUMS` line. The
-tarball holds this repository's `compose.yaml` with only its build replaced by
-that digest, the install notes from `release/INSTALL.md` and the licences. It
-also holds the image's third-party notices, under `LICENSES/`, from the folder
-given with `--licences-from`. An owner installs by editing that `compose.yaml`
-alone. The same inputs and `SOURCE_DATE_EPOCH` give the same bytes with the
-same Python and zlib.
+tarball holds the install notes from `release/INSTALL.md`, the licences, the
+image's third-party notices, under `LICENSES/`, from the folder given with
+`--licences-from`, and this repository's `compose.yaml` with its build replaced
+by that digest. Its one other setting is a fixed project name,
+`mechanical-librarian`: Compose otherwise names a project after its folder, and
+the next release's folder would start on an empty data volume. An owner
+installs by editing that `compose.yaml` alone. The same inputs and
+`SOURCE_DATE_EPOCH` give the same bytes with the same Python and zlib.
 
 `scripts/check_fresh_install.py --image <local image>` copies the notices out
 of the image to build the bundle and installs it on the Docker host it runs
@@ -118,11 +125,11 @@ supported version. It completes setup with no metadata source or reviewer, so
 nothing is sent to a source or an AI service, and prints a JSON verdict: the
 book was prepared and nothing was written, health answers, the container runs
 with Compose's hardening, the install notes' `ports` line for another machine
-leaves that one binding, and the running image's licence files, notices
-included, equal the bundle's. It needs a free `127.0.0.1:8080` and Docker's
-containerd image store, and removes what it created, also when stopped with
-SIGTERM, except the pulled Audiobookshelf
-image.
+leaves that one binding, the project and its data volume keep their fixed
+names, and the running image's licence files, notices included, equal the
+bundle's. It needs a free `127.0.0.1:8080` and Docker's containerd image store,
+and removes what it created, also when stopped with SIGTERM, except the pulled
+Audiobookshelf image.
 
 ## Upgrades
 
@@ -136,12 +143,12 @@ to recover.
 
 All CI gates pass; upgrades from every supported prior release pass
 (`scripts/upgrade_rehearsal.py`, once per release, with that release as
-`--previous-source-sha`); a backup
-and restore drill passes (`scripts/backup_restore_drill.py`, with the previous
-release as `--previous-source-sha`; when that release has the candidate's
-`DERIVED_VERSION` and `LEDGER_FORMAT_VERSION` its rollback case reports not
-applicable, so run it again with the newest earlier release where either
-differs, to roll back through a restore point); container security and secret-isolation tests pass;
-synthetic end-to-end curation passes; documentation matches the artifacts; and
-the release candidate has run in report-only mode before production writes are
-recommended.
+`--previous-source-sha`); a backup and restore drill passes
+(`scripts/backup_restore_drill.py`, with the previous release as
+`--previous-source-sha`; when that release has the candidate's
+`DERIVED_VERSION` and `LEDGER_FORMAT_VERSION` its rollback case reports
+`"restore_point": false`, so run it again with the newest earlier release where
+either differs, to roll back through a restore point); container security and
+secret-isolation tests pass; synthetic end-to-end curation passes;
+documentation matches the artifacts; and the release candidate has run in
+report-only mode before production writes are recommended.

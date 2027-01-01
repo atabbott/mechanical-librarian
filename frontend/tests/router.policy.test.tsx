@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { onlineManager } from '@tanstack/react-query'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -22,8 +23,12 @@ import type {
   PreviewPostureView,
 } from '../src/api/http'
 import { normalizePolicySearch } from '../src/router'
+import { rebasePolicyDraft } from '../src/policyDraft'
 import {
   createHttp,
+  activity,
+  consentOf,
+  permissionReadiness,
   createLiveStream,
   focusSettled,
   idlePreparation,
@@ -99,6 +104,72 @@ const rowValues = (row: Element): Record<string, (string | null)[]> =>
   )
 
 describe('Policy route', () => {
+  it('keeps pending edits between visits and restores focus when keeping or discarding a draft', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    const commands = vi.spyOn(http, 'policyCommand')
+    renderRoute('/policy?section=identity', http)
+    const title = await screen.findByRole('region', { name: 'Title and subtitle' })
+    await user.click(within(title).getByRole('button', { name: 'Ignore' }))
+    await user.click(screen.getByRole('link', { name: 'Library' }))
+    await waitFor(() => expect(title).not.toBeInTheDocument())
+    const link = screen.getByRole('link', { name: 'Policy' })
+    expect(link).toHaveAccessibleDescription('Unsaved draft in this tab')
+    await user.click(link)
+    const restored = await screen.findByRole('region', { name: 'Title and subtitle' })
+    expect(within(restored).getByRole('button', { name: 'Ignore' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(screen.getByText('Draft has unreviewed changes.')).toBeInTheDocument()
+    const discard = () => screen.getByRole('button', { name: 'Discard changes' })
+    await user.click(discard())
+    const keep = screen.getByRole('button', { name: 'Keep editing' })
+    expect(keep).toHaveFocus()
+    expect(screen.getByText('Discard 1 draft change?')).toBeVisible()
+    await user.click(keep)
+    await waitFor(() => expect(discard()).toHaveFocus())
+    await user.click(discard())
+    await user.click(discard())
+    await waitFor(() => expect(document.getElementById('policy-identity')).toHaveFocus())
+    expect(within(restored).getByRole('button', { name: 'Ask me' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(link).not.toHaveAccessibleDescription()
+    expect(screen.getByRole('button', { name: 'Validate and preview' })).toBeDisabled()
+    expect(commands).not.toHaveBeenCalled()
+  })
+
+  it('selects a chapter from the compact picker and names the edits behind it', async () => {
+    const user = userEvent.setup()
+    const { router } = renderRoute('/policy?section=curation')
+    const tags = await screen.findByRole('region', { name: 'Tags' })
+    await user.click(within(tags).getByRole('button', { name: 'Ignore' }))
+    await user.click(screen.getByRole('combobox', { name: 'Policy section' }))
+    expect(screen.getByRole('option', { name: 'Curation · 1 changed' })).toBeInTheDocument()
+    await user.click(screen.getByRole('option', { name: 'Identity' }))
+    await waitFor(() => expect(document.getElementById('policy-identity')).toHaveFocus())
+    expect(router.state.location.search).toMatchObject({ section: 'identity' })
+    expect(screen.getByRole('button', { name: 'Discard changes' })).toBeEnabled()
+  })
+
+  it('retains distinct edits and takes both parts of a conflicting field from the newer policy', () => {
+    const base = { name: 'Default', options: {}, destinations: {} }
+    const draft = {
+      name: 'Custom policy',
+      options: { title_layout: 'title_and_subtitle' },
+      destinations: { tags: 'ignore' },
+    }
+    const active = { name: 'Updated', options: {}, destinations: { title_layout: 'ignore' } }
+    expect(rebasePolicyDraft(base, draft, active)).toEqual({
+      name: 'Custom policy',
+      options: {},
+      destinations: { title_layout: 'ignore', tags: 'ignore' },
+    })
+    expect(rebasePolicyDraft(base, { ...draft, destinations: {} }, active)).toEqual(active)
+  })
+
   // #1756: a state read the client cannot decode names the page and says in
   // plain words what happened; the status and code are Technical detail.
   it('names Policy and explains an unreadable state read in plain words', async () => {
@@ -144,9 +215,117 @@ describe('Policy route', () => {
     expect(within(series).getByText('Every series:')).toBeVisible()
     expect(within(series).getByText('Add series:')).toBeVisible()
     expect(within(series).getByText('Replace with the sources’ series:')).toBeVisible()
-    expect(within(series).getByText(/with only the first\. /u)).toBeVisible()
+    // Each of the three fills an ebook with the whole list (#3074).
+    expect(
+      within(series).getAllByText(
+        /An ebook gets every series a source lists, and an audiobook gets only the first\. /u,
+      ),
+    ).toHaveLength(3)
     // An option line names its option in plain text, not as a bold key (#1765).
     expect(within(series).queryByText('Main series:', { selector: 'strong' })).toBeNull()
+  })
+
+  // The three genre choices, each read through the genre list (#1347).
+  const genresState = (option: 'fill_empty' | 'add' | 'replace'): PolicyStateView => ({
+    schema_version: 'metadata-policy-notebook-v2',
+    policy_id: 'policy-1',
+    profile: { name: 'Default', options: { genres: option }, destinations: { genres: 'ask' } },
+    rich_qualification: (['fill_empty', 'add', 'replace'] as const).map((value) => ({
+      automatic_available: true,
+      candidate_sha256: 'a'.repeat(64),
+      disposition: 'passing_automatic',
+      field: 'genres',
+      operation_scope: value === 'fill_empty' ? 'fill' : value,
+      option: value,
+    })),
+    audiobook_qualification: [
+      ...(['fill_empty', 'add', 'replace'] as const).flatMap((value) =>
+        (value === 'fill_empty'
+          ? (['fill', 'preserve'] as const)
+          : (['fill', 'preserve', 'normalize', 'add', 'replace'] as const)
+        ).map((operation) => ({
+          automatic_available: true,
+          destination: 'genres' as const,
+          field: 'genres' as const,
+          identity: `genres:${value}:audiobook_genres_${operation}`,
+          operation,
+          option: value,
+          record_sha256: 'd'.repeat(64),
+        })),
+      ),
+      ...inertAudiobookQualification,
+    ],
+  })
+  it.each([
+    [
+      'fill_empty',
+      'Fill only',
+      'Fills empty genres.',
+      'Fills empty genres, or genres that name only the format.',
+    ],
+    [
+      'add',
+      'Tidy and add',
+      'Renames, removes and adds genres through your genre list.',
+      'Renames, removes and adds genres through your genre list.',
+    ],
+    [
+      'replace',
+      'Replace',
+      "Replaces genres with the sources' genres.",
+      "Replaces genres with the sources' genres.",
+    ],
+  ] as const)(
+    'says what Automatic does to genres under %s, for ebooks and audiobooks',
+    async (option, label, ebooks, audiobooks) => {
+      const user = userEvent.setup()
+      renderRoute('/policy?section=curation', {
+        ...createHttp(),
+        getPolicyState: vi.fn(async () => genresState(option)),
+      })
+      const genres = await screen.findByRole('region', { name: 'Genres' })
+      expect(
+        within(genres).getByText("Use the sources' genres, named as your genre list names them."),
+      ).toBeVisible()
+      expect(within(genres).getByRole('combobox', { name: 'Genres option' })).toHaveTextContent(
+        label,
+      )
+      const scope = genres.querySelector('.cm-policy-media-scope')
+      // One line where both kinds of book read the same.
+      expect(scope?.textContent).toBe(
+        ebooks === audiobooks
+          ? `Automatic on ebooks and audiobooks: ${ebooks}`
+          : `Automatic on ebooks: ${ebooks}Automatic on audiobooks: ${audiobooks}`,
+      )
+      // The qualification's operation words never show for genres.
+      expect(within(genres).queryByText('Audiobook operations')).toBeNull()
+      // The operations' own words never reach the genres line.
+      expect(scope?.textContent).not.toMatch(/keep current|normalise|Add only/u)
+      await user.click(within(genres).getByText('What this changes'))
+      expect(
+        within(genres).getByText(
+          'When two sources share no genre, Automatic leaves the genres to you.',
+        ),
+      ).toBeVisible()
+      expect(
+        [...genres.querySelectorAll('.cm-policy-disclosures li')].map((item) => item.textContent),
+      ).toEqual([
+        'Fill only: Fills Genres when it is empty or, on an audiobook, names only the format, such as Audiobook. Makes no change to genres already set.',
+        "Tidy and add: Renames your genres as your genre list names them, and adds the sources' genres when a source gives any. Removes names the list leaves out, keeps unknown names and never empties Genres.",
+        "Replace: Puts the sources' genres in place of the current ones. Makes no change when no source gives a genre.",
+      ])
+    },
+  )
+
+  it('says the two-sources sentence only on Genres', async () => {
+    const user = userEvent.setup()
+    renderRoute('/policy?section=curation', {
+      ...createHttp(),
+      getPolicyState: vi.fn(async () => genresState('add')),
+    })
+    const tags = await screen.findByRole('region', { name: 'Tags' })
+    await user.click(within(tags).getByText('What this changes'))
+    expect(within(tags).queryByText(/share no genre/u)).toBeNull()
   })
 
   it('normalizes Policy deep links to the four protected semantic chapters', () => {
@@ -694,12 +873,39 @@ describe('Policy route', () => {
     const language = await screen.findByRole('region', { name: 'Language' })
     const scope = language.querySelector('.cm-policy-media-scope')
     expect(scope).not.toBeNull()
-    expect(scope).toHaveTextContent('Automatic on ebooks: Fill empty or respell the same language.')
-    expect(scope).toHaveTextContent(
-      'Automatic on audiobooks: Fill empty or respell the same language.',
-    )
-    expect(scope?.textContent.match(/Fill empty or respell the same language/gu)).toHaveLength(2)
+    // A language two sources contradict is replaced too (#2992).
+    const label = 'Fill empty, respell the same language or replace one that two sources contradict'
+    expect(scope).toHaveTextContent(`Automatic on ebooks: ${label}.`)
+    expect(scope).toHaveTextContent(`Automatic on audiobooks: ${label}.`)
+    expect(scope?.textContent.split(label)).toHaveLength(3)
     expect(scope).not.toHaveTextContent('Fill empty only')
+  })
+
+  it.each([
+    ['prefer_isbn13', 'Fills an empty ISBN, or writes an ISBN-10 as its ISBN-13.'],
+    ['preserve_exact', 'Fill empty only.'],
+  ])('says what Prefer ISBN-13 writes on ebooks (%s, #2992)', async (option, ebook) => {
+    renderRoute('/policy?section=publication', {
+      ...createHttp(),
+      getPolicyState: vi.fn(async (): Promise<PolicyStateView> => ({
+        schema_version: 'metadata-policy-notebook-v2',
+        policy_id: 'policy-1',
+        profile: { name: 'Default', options: { isbn_form: option }, destinations: {} },
+        rich_qualification: (['preserve_exact', 'prefer_isbn13'] as const).map((value) => ({
+          automatic_available: true,
+          candidate_sha256: 'a'.repeat(64),
+          disposition: 'passing_automatic',
+          field: 'isbn_form',
+          option: value,
+          operation_scope: 'fill',
+        })),
+        audiobook_qualification: inertAudiobookQualification,
+      })),
+    })
+    const isbn = await screen.findByRole('region', { name: 'ISBN' })
+    const scope = isbn.querySelector('.cm-policy-media-scope')
+    expect(scope).toHaveTextContent(`Automatic on ebooks: ${ebook}`)
+    expect(scope).not.toHaveTextContent('Automatic on audiobooks: Fills an empty ISBN')
   })
 
   // #1760: one sentence per set of operations, the fields as its object, one
@@ -1056,7 +1262,7 @@ describe('Policy route', () => {
     const helpLines = within(description).getAllByRole('listitem')
     expect(helpLines).toHaveLength(3)
     expect(helpLines[0]).toHaveTextContent(
-      'Fill empty with plain text: Fills an empty Description and keeps existing text. Makes no change when the source text is unsafe or incomplete, or the sources disagree about the work.',
+      'Fill empty with plain text: Fills an empty Description or one that is only a placeholder, and keeps useful text. Makes no change when the source text is unsafe or incomplete, or the sources disagree about the work.',
     )
     expect(helpLines[1]).toHaveTextContent(
       'Google Books text: Fills an empty Description only. Makes no change without Google Books text, and never uses Hardcover instead.',
@@ -1095,8 +1301,8 @@ describe('Policy route', () => {
     expect(screen.getByRole('button', { name: /^Publication/ })).not.toHaveAccessibleDescription()
     await user.click(screen.getByRole('button', { name: /Curation/ }))
     await user.click(screen.getByRole('button', { name: /Additional fields/ }))
-    // The chapter takes focus a frame later. Under load that frame can land
-    // after the next press and take focus from its alert, so wait for it.
+    // The chapter takes focus a frame later. Wait for it, so the presses below
+    // start from a settled page.
     const unsupported = globalThis.document.getElementById('policy-unsupported')
     await waitFor(() => expect(unsupported).toHaveFocus())
     const explicit = screen.getByRole('region', { name: 'Explicit-content flag' })
@@ -2068,7 +2274,7 @@ describe('Policy route', () => {
     expect(values('Genres')).toEqual({
       Current: ['Mystery'],
       'Active policy': ['No change'],
-      Draft: ['Mystery, Historical'],
+      Draft: ['Mystery · Historical'],
     })
     expect(values('Language')).toEqual({
       Current: ['Not set'],
@@ -2325,7 +2531,7 @@ describe('Policy route', () => {
     renderRoute('/policy?section=identity', http)
     const title = await screen.findByRole('region', { name: 'Title and subtitle' })
     await user.click(within(title).getByRole('button', { name: 'Ignore' }))
-    // Policy navigation and editing read no Settings; only a shown preview does.
+    // No libraries need naming in the summary; the preview starts that read.
     expect(http.getSettings).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Validate and preview' }))
     await screen.findByText('Impact preview ready. The active policy is unchanged.')
@@ -2600,9 +2806,7 @@ it('saves current cover settings with their own button (#1363)', async () => {
     'true',
   )
   expect(
-    within(region).getByText(
-      'A cover with a fault gets a suggested replacement. Other covers are kept.',
-    ),
+    within(region).getByText('A cover with a fault is replaced. Other covers are kept.'),
   ).toBeVisible()
   expect(within(region).getByRole('status')).toBeEmptyDOMElement()
   const user = userEvent.setup()
@@ -2610,7 +2814,7 @@ it('saves current cover settings with their own button (#1363)', async () => {
   await user.click(within(protection).getByRole('button', { name: 'When another is preferred' }))
   expect(
     within(region).getByText(
-      'A cover gets a suggested replacement when another is preferred, including a cover you set in Audiobookshelf.',
+      'A cover is replaced when another is preferred, including a cover you set in Audiobookshelf.',
     ),
   ).toBeVisible()
   await user.click(within(protection).getByRole('button', { name: 'Never' }))
@@ -2887,6 +3091,52 @@ it('keeps a pending description preferences save focused and sends it once', asy
     expect(within(region).getByRole('status')).toHaveTextContent('Description preferences saved.'),
   )
   expect(pending).toHaveFocus()
+})
+
+it('leaves focus on a control pressed before the late frame that focuses the chapter', async () => {
+  const user = userEvent.setup()
+  // A slow machine runs the page's frame after the owner's first press.
+  const held: FrameRequestCallback[] = []
+  const frames = vi
+    .spyOn(window, 'requestAnimationFrame')
+    .mockImplementation((callback) => held.push(callback))
+  const runFrames = () => act(() => held.splice(0).forEach((callback) => callback(0)))
+  const http = createHttp()
+  http.getSettings = vi.fn(async () => view())
+  try {
+    renderRoute('/policy?section=curation', http)
+    const region = await screen.findByRole('region', { name: 'Description advice' })
+    const marketing = await within(region).findByRole('group', {
+      name: 'Remove marketing material',
+    })
+    const off = within(marketing).getByRole('button', { name: 'Off' })
+    await user.click(off)
+    expect(held).not.toHaveLength(0)
+    runFrames()
+    expect(off).toHaveFocus()
+
+    // Choosing a chapter still moves focus to it, and a control reached before
+    // that late frame keeps focus too.
+    const chapters = screen.getByRole('navigation', { name: 'Policy chapters' })
+    const choose = async (name: RegExp, id: string) => {
+      await user.click(within(chapters).getByRole('button', { name }))
+      await waitFor(() => expect(document.getElementById(id)).toBeVisible())
+      // The page asks for one frame as the chapter opens and one after the press.
+      await waitFor(() => expect(held.length).toBeGreaterThan(1))
+    }
+    await choose(/^Identity/u, 'policy-identity')
+    runFrames()
+    expect(document.getElementById('policy-identity')).toHaveFocus()
+
+    await choose(/^Curation/u, 'policy-curation')
+    const again = await screen.findByRole('group', { name: 'Remove marketing material' })
+    const chosen = within(again).getByRole('button', { name: 'Off' })
+    act(() => chosen.focus())
+    runFrames()
+    expect(chosen).toHaveFocus()
+  } finally {
+    frames.mockRestore()
+  }
 })
 
 it('clears the unconfirmed description message once the owner reloads', async () => {
@@ -3238,6 +3488,7 @@ it('keeps a refused Automatic confirmation as nothing changed', async () => {
     .closest('summary')
   if (!summary) throw new Error('Safety summary missing')
   await user.click(summary)
+  await user.click(screen.getByRole('button', { name: 'Review return to Automatic' }))
   await user.click(screen.getByRole('button', { name: 'Turn on Automatic' }))
 
   expect(await screen.findByText('Nothing was changed. Try again.')).toBeVisible()
@@ -3720,13 +3971,12 @@ describe('Policy keyboard focus (#1288)', () => {
     ],
   }
 
-  // The page focuses its chapter one frame after it mounts. An interaction that
-  // starts inside that frame loses its focus to the chapter, so each test lets
+  // The page focuses its heading one frame after it mounts, so each test lets
   // the page settle first (#1552).
   const renderIdentity = async (http = createHttp()) => {
     renderRoute('/policy?section=identity', http)
     const title = await screen.findByRole('region', { name: 'Title and subtitle' })
-    await waitFor(() => expect(document.getElementById('policy-identity')).toHaveFocus())
+    await waitFor(() => expect(document.getElementById('policy-heading')).toHaveFocus())
     return title
   }
 
@@ -4405,3 +4655,456 @@ describe('Policy safety lines say what is true', () => {
     },
   )
 })
+
+it.each(['success', 'returned', 'newer', 'refused', 'uncertain'] as const)(
+  'reconciles the Policy draft after an off-route %s activation',
+  async (outcome) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    let active = await http.getPolicyState()
+    let reviewed: PolicyDraft | undefined
+    http.getPolicyState = vi.fn(async () => active)
+    http.policyCommand = async <T,>(path: string) =>
+      ({ policy_id: path === 'drafts' ? 'policy-draft' : 'policy-valid' }) as T
+    http.previewPolicy = vi.fn<ReviewHttp['previewPolicy']>(
+      async (draft): Promise<PolicyPreviewView> => {
+        reviewed = draft
+        return {
+          active_policy_id: 'policy-1',
+          policy_id: 'policy-draft',
+          schema_version: 'metadata-policy-preview-v1',
+          active_generation: 1,
+          libraries: [],
+          rich_qualification: [],
+        }
+      },
+    )
+    let finish!: () => void
+    http.activatePolicy = vi.fn<ReviewHttp['activatePolicy']>(async () => {
+      await new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      if (outcome === 'refused') throw new ApiError(422, 'policy_validation')
+      if (outcome === 'uncertain') throw new AmbiguousMutationError()
+      if (!reviewed) throw new Error('No reviewed policy')
+      active = { ...active, policy_id: 'policy-draft', profile: reviewed }
+      return {
+        schema_version: 'metadata-policy-activation-v2',
+        policy_id: 'policy-draft',
+        transition: null,
+      }
+    })
+    const { queryClient } = renderRoute('/policy?section=identity', http)
+    const title = await screen.findByRole('region', { name: 'Title and subtitle' })
+    await user.click(within(title).getByRole('button', { name: 'Ignore' }))
+    await user.click(screen.getByRole('button', { name: 'Validate and preview' }))
+    await user.click(await screen.findByRole('button', { name: 'Review activation' }))
+    await user.click(screen.getByRole('button', { name: 'Activate policy' }))
+    await waitFor(() => expect(http.activatePolicy).toHaveBeenCalledOnce())
+    await user.click(screen.getByRole('link', { name: 'Library' }))
+    await screen.findByRole('heading', { name: 'Library', level: 1 })
+    if (outcome === 'newer') {
+      await user.click(screen.getByRole('link', { name: 'Policy' }))
+      const newerTitle = await screen.findByRole('region', { name: 'Title and subtitle' })
+      await user.click(within(newerTitle).getByRole('button', { name: 'Ask me' }))
+      const authors = screen.getByRole('region', { name: 'Authors and narrators' })
+      await user.click(within(authors).getByRole('button', { name: 'Ignore' }))
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+    }
+    if (outcome === 'returned') {
+      await user.click(screen.getByRole('link', { name: 'Policy' }))
+      await screen.findByRole('region', { name: 'Title and subtitle' })
+    }
+    await act(async () => finish())
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+    const link = screen.getByRole('link', { name: 'Policy' })
+    if (outcome === 'success' || outcome === 'returned')
+      await waitFor(() => expect(link).not.toHaveAccessibleDescription())
+    else expect(link).toHaveAccessibleDescription('Unsaved draft in this tab')
+    if (outcome === 'returned') {
+      expect(screen.getByRole('button', { name: 'Validate and preview' })).toBeDisabled()
+      expect(screen.queryByRole('button', { name: 'Discard changes' })).toBeNull()
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+      await user.click(screen.getByRole('link', { name: 'Policy' }))
+      const restored = await screen.findByRole('region', { name: 'Title and subtitle' })
+      expect(within(restored).getByRole('button', { name: 'Ignore' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(screen.getByRole('link', { name: 'Policy' })).not.toHaveAccessibleDescription()
+    }
+    if (outcome === 'newer') {
+      await user.click(link)
+      const authors = await screen.findByRole('region', { name: 'Authors and narrators' })
+      expect(within(authors).getByRole('button', { name: 'Ignore' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(screen.getByRole('link', { name: 'Policy' })).toHaveAccessibleDescription(
+        'Unsaved draft in this tab',
+      )
+    }
+  },
+)
+
+it('shows active rules and automatic prepared work separately from human choices and draft edits (#3057)', async () => {
+  const user = userEvent.setup()
+  const data = activity({
+    configured_libraries: [
+      {
+        connection: 'abs',
+        library: 'books',
+        prepared: { automatic: 4, human: 2, total: 6, stale_manifest: 1 },
+      },
+    ],
+  })
+  const http = createHttp()
+  vi.spyOn(http, 'policyCommand')
+  vi.mocked(http.getPolicyState).mockResolvedValue(
+    await answeringClient(policyProfile()).getPolicyState(),
+  )
+  vi.mocked(http.getActivityConsent).mockResolvedValue(consentOf(data))
+  vi.mocked(http.getActivityPermissionReadiness).mockResolvedValue({
+    ...permissionReadiness(data),
+    plan: {
+      total: 5,
+      groups: [
+        {
+          library: 'books',
+          destination: 'title',
+          kind: 'automatic',
+          count: 3,
+          rows: [
+            {
+              work: 'River Songs',
+              authors: 'A. Vale',
+              current: 'River Songs: A History',
+              new: 'River Songs',
+              reason: 'Separate title and subtitle',
+              sources: [],
+            },
+          ],
+        },
+        {
+          library: 'books',
+          destination: 'title',
+          kind: 'human',
+          count: 2,
+          rows: [
+            {
+              work: 'Human choice',
+              authors: 'B. Vale',
+              current: 'Before',
+              new: 'After',
+              reason: 'Your choice',
+              sources: [],
+            },
+          ],
+        },
+      ],
+    },
+  })
+  const { queryClient } = renderRoute('/policy', http)
+  expect(await screen.findByText('3 automatic changes prepared.')).toBeVisible()
+  expect(screen.getByText('2 prepared changes were chosen by you.')).toBeVisible()
+  expect(screen.getByText('Writes are off.')).toBeVisible()
+  expect(screen.getByText('12 of 14 field rules use Automatic in the active policy.')).toBeVisible()
+  const activeCount = screen.getByText(
+    /of 14 field rules use Automatic in the active policy/u,
+  ).textContent
+  const title = await screen.findByRole('region', { name: 'Title and subtitle' })
+  await user.click(within(title).getByRole('button', { name: 'Ignore' }))
+  expect(screen.getByText(activeCount)).toBeVisible()
+  expect(http.getActivityPermissionReadiness).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'See changes' }))
+  const plan = await screen.findByRole('region', { name: 'Prepared automatic changes' })
+  expect(
+    within(plan).getByRole('heading', { level: 2, name: 'Prepared automatic changes' }),
+  ).toBeInTheDocument()
+  expect(within(plan).getByRole('heading', { level: 3, name: 'books · Title' })).toBeVisible()
+  expect(await within(plan).findByText('River Songs: A History')).toBeVisible()
+  expect(within(plan).getByText('Current')).toBeVisible()
+  expect(within(plan).getByText('New')).toBeVisible()
+  expect(within(plan).queryByText('Human choice')).toBeNull()
+  expect(within(plan).getByText(/2 more changes are not shown/u)).toBeVisible()
+  await act(async () => {
+    await queryClient.invalidateQueries({ queryKey: ['activity'] })
+  })
+  expect(http.getActivityPermissionReadiness).toHaveBeenCalledOnce()
+  expect(http.policyCommand).not.toHaveBeenCalled()
+  expect(http.activityCommand).not.toHaveBeenCalled()
+  expect(
+    screen.getByRole('link', { name: 'Review write permissions in Activity' }),
+  ).toHaveAttribute('href', expect.stringContaining('#activity-consent'))
+})
+
+it('reviews the return from Preview before sending its existing command (#3057)', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  vi.spyOn(http, 'policyCommand')
+  vi.mocked(http.getPreviewPosture).mockResolvedValue({
+    schema_version: 'preview-posture-v1',
+    posture: 'preview',
+    authority: 'none',
+    can_leave_preview: false,
+  })
+  renderRoute('/policy', http)
+  const summary = (await screen.findByText('Preview mode is on')).closest('summary')
+  if (!summary) throw new Error('Safety summary missing')
+  await user.click(summary)
+  expect(screen.queryByRole('button', { name: 'Turn on Automatic' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Review return to Automatic' }))
+  const review = screen.getByRole('region', { name: 'Review return to Automatic' })
+  expect(within(review).getByText(/Existing results will be reconsidered/u)).toBeVisible()
+  expect(
+    within(review).getByText(/Writes are off.*Turning on Automatic grants no write permission/u),
+  ).toBeVisible()
+  expect(http.policyCommand).not.toHaveBeenCalled()
+  await user.click(within(review).getByRole('button', { name: 'Cancel' }))
+  expect(screen.queryByRole('region', { name: 'Review return to Automatic' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Review return to Automatic' }))
+  await user.click(screen.getByRole('button', { name: 'Turn on Automatic' }))
+  expect(http.policyCommand).toHaveBeenCalledWith('preview-mode/confirm-automatic', undefined)
+  expect(http.activityCommand).not.toHaveBeenCalled()
+})
+
+it('holds the return to Automatic while the read of write permission is paused offline', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  vi.mocked(http.getPreviewPosture).mockResolvedValue({
+    schema_version: 'preview-posture-v1',
+    posture: 'preview',
+    authority: 'none',
+    can_leave_preview: false,
+  })
+  const { queryClient } = renderRoute('/policy', http)
+  const summary = (await screen.findByText('Preview mode is on')).closest('summary')
+  if (!summary) throw new Error('Safety summary missing')
+  await user.click(summary)
+  await user.click(screen.getByRole('button', { name: 'Review return to Automatic' }))
+  const turnOn = screen.getByRole('button', { name: 'Turn on Automatic' })
+  await waitFor(() => expect(turnOn).toBeEnabled())
+  onlineManager.setOnline(false)
+  try {
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: ['activity', 'policy-summary'] })
+    })
+    await waitFor(() => expect(turnOn).toBeDisabled())
+  } finally {
+    act(() => onlineManager.setOnline(true))
+  }
+  await waitFor(() => expect(turnOn).toBeEnabled())
+})
+
+it('keeps the mode panel open, and focus on its line, through each change of mode', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  const posture = (posture: 'automatic' | 'preview') => ({
+    schema_version: 'preview-posture-v1' as const,
+    posture,
+    authority: 'none' as const,
+    can_leave_preview: false as const,
+  })
+  const answer = vi.mocked(http.getPreviewPosture)
+  answer.mockResolvedValue(posture('automatic'))
+  const send = http.policyCommand
+  http.policyCommand = vi.fn<ReviewHttp['policyCommand']>(async (action, body) => {
+    answer.mockResolvedValue(posture(action === 'preview-mode/enter' ? 'preview' : 'automatic'))
+    return send(action, body)
+  })
+  renderRoute('/policy', http)
+  await user.click(await screen.findByText('Automatic is on'))
+  const panel = screen.getByRole('button', { name: 'Enter Preview mode' }).closest('details')
+  const line = panel?.querySelector('summary')
+  await user.click(screen.getByRole('button', { name: 'Enter Preview mode' }))
+  expect(await screen.findByText('Preview mode is on')).toBeVisible()
+  await waitFor(() => expect(line).toHaveFocus())
+  expect(panel).toHaveAttribute('open')
+  await user.click(screen.getByRole('button', { name: 'Review return to Automatic' }))
+  await user.click(screen.getByRole('button', { name: 'Turn on Automatic' }))
+  expect(await screen.findByText('Automatic is on')).toBeVisible()
+  await waitFor(() => expect(line).toHaveFocus())
+  expect(panel).toHaveAttribute('open')
+  await user.click(screen.getByRole('button', { name: 'Enter Preview mode' }))
+  await screen.findByText('Preview mode is on')
+  expect(screen.queryByRole('region', { name: 'Review return to Automatic' })).toBeNull()
+})
+
+it('keeps unavailable counts distinct from empty and retries the read (#3057)', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  vi.spyOn(http, 'policyCommand')
+  vi.mocked(http.getActivityConsent).mockRejectedValueOnce(new ApiError(503, 'persistence'))
+  vi.mocked(http.getActivityPermissionReadiness).mockRejectedValueOnce(
+    new ApiError(503, 'persistence'),
+  )
+  renderRoute('/policy', http)
+  expect(await screen.findByText('Write status is unavailable.')).toBeVisible()
+  expect(screen.getByText('Prepared automatic changes are unavailable.')).toBeVisible()
+  expect(screen.queryByText('No automatic changes are prepared.')).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Retry write status and counts' }))
+  expect(await screen.findByText('No automatic changes are prepared.')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'See changes' }))
+  expect(await screen.findByText('Prepared changes could not be loaded.')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Retry prepared changes' }))
+  expect(await screen.findByText(/These use the active policy/u)).toBeVisible()
+  expect(http.activityCommand).not.toHaveBeenCalled()
+})
+
+it('offers reload instead of stale prepared values when the build changes (#3057)', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  vi.spyOn(http, 'policyCommand')
+  vi.mocked(http.getActivityPermissionReadiness).mockRejectedValue(new BuildMismatchError())
+  renderRoute('/policy', http)
+  await user.click(await screen.findByRole('button', { name: 'See changes' }))
+  expect(
+    await screen.findByText(/Current prepared changes and write status could not be loaded/u),
+  ).toBeVisible()
+  expect(screen.getByRole('button', { name: /Reload/u })).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Retry prepared changes' })).toBeNull()
+})
+
+it.each([false, true])(
+  'keeps mixed write permission independent of Automatic pause (writes paused: %s) (#3057)',
+  async (paused) => {
+    const http = createHttp()
+    vi.mocked(http.getPreviewPosture).mockResolvedValue({
+      schema_version: 'preview-posture-v1',
+      posture: 'automatic',
+      authority: 'decision_only',
+      can_leave_preview: false,
+    })
+    vi.mocked(http.getAutomaticSafety).mockResolvedValue({
+      paused: true,
+      global_suspension: null,
+      category_suspensions: {},
+    })
+    vi.mocked(http.getActivityConsent).mockResolvedValue(
+      consentOf(
+        activity({
+          paused,
+          configured_libraries: ['fiction', 'history', 'held'].map((library) => ({
+            connection: 'abs',
+            library,
+            prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
+          })),
+          capabilities: ['fiction', 'history', 'held'].map((library) => ({
+            connection: 'abs',
+            library,
+            state: 'partially_allowed',
+            destinations: [
+              {
+                destination: 'title',
+                state: library === 'held' ? 'field_unavailable' : 'allowed',
+                consented: library !== 'history',
+                prepared: 0,
+              },
+            ],
+          })),
+        }),
+      ),
+    )
+    renderRoute('/policy', http)
+    expect(await screen.findByText('Automatic is paused')).toBeVisible()
+    expect(
+      await screen.findByText(
+        `Writes are ${paused ? 'paused' : 'on'} for fiction. history needs permission. Writes to held are held.`,
+      ),
+    ).toBeVisible()
+  },
+)
+
+it('does not confirm Automatic while its permission review is unavailable (#3057)', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  vi.spyOn(http, 'policyCommand')
+  vi.mocked(http.getPreviewPosture).mockResolvedValue({
+    schema_version: 'preview-posture-v1',
+    posture: 'preview',
+    authority: 'none',
+    can_leave_preview: false,
+  })
+  vi.mocked(http.getActivityConsent).mockRejectedValue(new ApiError(503, 'persistence'))
+  renderRoute('/policy', http)
+  const summary = (await screen.findByText('Preview mode is on')).closest('summary')
+  if (!summary) throw new Error('Missing safety summary')
+  await user.click(summary)
+  await user.click(screen.getByRole('button', { name: 'Review return to Automatic' }))
+  const review = screen.getByRole('region', { name: 'Review return to Automatic' })
+  expect(within(review).getByRole('button', { name: 'Turn on Automatic' })).toBeDisabled()
+  expect(review).toHaveFocus()
+  expect(http.policyCommand).not.toHaveBeenCalled()
+  await user.click(within(review).getByRole('button', { name: 'Cancel' }))
+  expect(screen.getByRole('button', { name: 'Review return to Automatic' })).toHaveFocus()
+})
+
+it('starts Policy at its heading and keeps chapter navigation explicit (#3057)', async () => {
+  const user = userEvent.setup()
+  renderRoute('/policy')
+  const heading = await screen.findByRole('heading', { name: 'Library policy' })
+  await waitFor(() => expect(heading).toHaveFocus())
+  expect(window.scrollTo).toHaveBeenCalledWith({ top: 0 })
+  await user.click(
+    within(screen.getByRole('navigation', { name: 'Policy chapters' })).getByRole('button', {
+      name: 'Publication',
+    }),
+  )
+  await waitFor(() => expect(document.getElementById('policy-publication')).toHaveFocus())
+})
+
+it.each(['allowed', 'field_unavailable'] as const)(
+  'names partial field permission in summary and Automatic review: %s (#3057)',
+  async (state) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getPreviewPosture).mockResolvedValue({
+      schema_version: 'preview-posture-v1',
+      posture: 'preview',
+      authority: 'none',
+      can_leave_preview: false,
+    })
+    vi.mocked(http.getActivityConsent).mockResolvedValue(
+      consentOf(
+        activity({
+          paused: true,
+          configured_libraries: [
+            {
+              connection: 'abs',
+              library: 'books',
+              prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
+            },
+          ],
+          capabilities: [
+            {
+              connection: 'abs',
+              library: 'books',
+              state: 'partially_allowed',
+              destinations: [
+                { destination: 'title', state: 'allowed', consented: true, prepared: 1 },
+                { destination: 'cover', state, consented: false, prepared: 1 },
+              ],
+            },
+          ],
+        }),
+      ),
+    )
+    renderRoute('/policy', http)
+    const copy =
+      state === 'allowed'
+        ? 'Writes are paused for books. books: Cover needs write permission.'
+        : 'Writes are paused for books. books: writes to Cover are held.'
+    expect(await screen.findByText(copy)).toBeVisible()
+    const summary = screen.getByText('Preview mode is on').closest('summary')
+    if (!summary) throw new Error('Missing summary')
+    await user.click(summary)
+    await user.click(screen.getByRole('button', { name: 'Review return to Automatic' }))
+    expect(
+      within(screen.getByRole('region', { name: 'Review return to Automatic' })).getByText((text) =>
+        text.startsWith(copy),
+      ),
+    ).toBeVisible()
+  },
+)

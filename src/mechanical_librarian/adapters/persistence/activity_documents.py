@@ -8,8 +8,13 @@ from collections.abc import Callable
 from threading import Lock
 from typing import TypeVar, cast
 
+from mechanical_librarian.domain.genre_list import EffectiveGenreList, GenreList
 from mechanical_librarian.domain.metadata_report import MetadataReport
-from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
+from mechanical_librarian.domain.proposal_set import (
+    LevelFills,
+    ProposalSet,
+    evaluate_report,
+)
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
 
@@ -98,13 +103,18 @@ class ActivityDocuments:
         policy_destinations: dict[str, str] | None,
         *,
         derived_epoch: int,
+        genre_list_revision: int,
+        genre_list: GenreList,
+        reads_held_genres: bool,
+        level_fills: LevelFills | None = None,
     ) -> str:
-        """``evaluate_report(...).to_json()`` at the default identifier level.
+        """``evaluate_report(...).to_json()`` of one live set.
 
-        The memo holds only for that level, which is why none can be passed.
         The caller passes the ``report`` that ``report_document`` parsed to;
-        the report is keyed by that text. The policy id, the destinations and
-        the epoch, which the caller reads on every call, complete the key. An
+        the report is keyed by that text. The policy id, the destinations, the
+        epoch, the revision of the report's library list `genre_list` is and
+        the level fills and whether the policy reads held genres, which the
+        caller reads on every call, complete the key. An
         input of any other type is evaluated without the store, so it refuses
         as before; a refusal is never held.
         """
@@ -113,6 +123,9 @@ class ActivityDocuments:
             key is None
             or (resolved_policy_id is not None and type(resolved_policy_id) is not str)
             or type(derived_epoch) is not int
+            or type(genre_list_revision) is not int
+            or type(reads_held_genres) is not bool
+            or (level_fills is not None and type(level_fills) is not LevelFills)
             or (
                 policy_destinations is not None
                 and (
@@ -129,6 +142,9 @@ class ActivityDocuments:
                 resolved_policy_id,
                 policy_destinations,
                 derived_epoch=derived_epoch,
+                genre_list=genre_list,
+                level_fills=level_fills,
+                reads_held_genres=reads_held_genres,
             ).to_json()
         memo = (
             *key,
@@ -137,15 +153,75 @@ class ActivityDocuments:
             if policy_destinations is None
             else tuple(sorted(policy_destinations.items())),
             derived_epoch,
+            genre_list_revision,
+            reads_held_genres,
+            level_fills,
         )
         held = self._held(self._reviewed, memo)
         if held is not _MISSING:
             return cast(str, held)
         value = evaluate_report(
-            report, resolved_policy_id, policy_destinations, derived_epoch=derived_epoch
+            report,
+            resolved_policy_id,
+            policy_destinations,
+            derived_epoch=derived_epoch,
+            genre_list=genre_list,
+            level_fills=level_fills,
+            reads_held_genres=reads_held_genres,
         ).to_json()
         self._hold(self._reviewed, memo, value, len(value))
         return value
+
+    def genre_list(
+        self,
+        key: tuple[str, int, str],
+        build: Callable[[], EffectiveGenreList],
+    ) -> EffectiveGenreList:
+        """One library's list at one revision, bound to the digest of the
+        rows it folds; a build that refuses is never held (#1347)."""
+        memo = ("genre_list", *key)
+        held = self._held(self._reviewed, memo)
+        if held is not _MISSING:
+            return cast(EffectiveGenreList, held)
+        value = build()
+        # About what the list's names and genres would take as text.
+        self._hold(
+            self._reviewed, memo, value, 64 * (len(value.names) + len(value.genres))
+        )
+        return value
+
+    def genre_list_content(
+        self,
+        connection: object,
+        library: str,
+        revision: int,
+        read: Callable[[], str],
+    ) -> str:
+        """The digest of the rows one connection's list folds at a revision,
+        read once for that connection (#1347). The rows a revision reaches
+        never change in one database, and the entry holds the connection, so
+        its id names no other while the entry lasts."""
+        memo = ("genre_list_rows", id(connection), library, revision)
+        held = self._held(self._reviewed, memo)
+        if held is not _MISSING:
+            bound, content = cast(tuple[object, str], held)
+            if bound is connection:
+                return content
+        content = read()
+        self._hold(self._reviewed, memo, (connection, content), 64)
+        return content
+
+    def forget_genre_list_contents(self, connection: object) -> None:
+        """Drop what one connection read of its genre lists, after it wrote a
+        change: a rolled-back row's revision may be written again."""
+        with self._lock:
+            entries = self._reviewed.entries
+            for key in [
+                key
+                for key in entries
+                if key[0] == "genre_list_rows" and key[1] == id(connection)
+            ]:
+                self._reviewed.characters -= entries.pop(key)[1]
 
     def _parsed(
         self, bucket: _Bucket, kind: str, document: str, parse: Callable[[str], _T]

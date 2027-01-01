@@ -19,14 +19,16 @@ from mechanical_librarian.adapters.persistence import ledger_migrations
 from mechanical_librarian.adapters.persistence.cover_consideration_documents import (
     expand_cover_consideration,
 )
+from mechanical_librarian.adapters.persistence.genre_lists import proposal_genre_list
 from mechanical_librarian.adapters.providers.visible_text import read_description
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.audiobook_corroboration import (
-    recording_identity_decides,
+    admitted_audiobook_identity,
 )
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     audiobook_identity,
     identity_for_effect,
+    written_audiobook_date,
 )
 from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
@@ -47,8 +49,9 @@ from mechanical_librarian.domain.cover_qualification_policy import (
     REPLACEMENT_TARGET_STATES,
     TASTE_REPLACEMENT_IDENTITY,
     TASTE_REPLACEMENT_TARGET_STATES,
+    replacement_checked,
 )
-from mechanical_librarian.domain.cover_taste import TASTE_JUDGE_FAULTS
+from mechanical_librarian.domain.cover_taste import TASTE_JUDGE_FAULTS, avoidable_tie_in
 from mechanical_librarian.domain.description_advice import (
     AuthoredDescriptionDecision,
     DescriptionAdviceCandidate,
@@ -71,6 +74,7 @@ from mechanical_librarian.domain.field_effect import (
     canonical_json as canonical_effect_json,
 )
 from mechanical_librarian.domain.field_value_comparison import values_match
+from mechanical_librarian.domain.genre_list import GenreList
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
 from mechanical_librarian.domain.metadata_report import (
@@ -84,6 +88,7 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalAssessment,
     ProposalSet,
     canonical_target_fields,
+    level_fill_evidence,
     malformed_identifier,
     narrator_candidate_set_agrees,
     provider_candidate_represents_target_recording,
@@ -96,9 +101,13 @@ from mechanical_librarian.domain.rich_metadata_preview import (
     RichMetadataPreviewError,
     audiobook_tag_union_candidate,
     automatic_description_candidate,
+    is_isbn10,
+    isbn13_of_current,
     project_audiobook_automatic_decision_value,
     project_f20_automatic_decision_value,
     select_isbn_representation,
+    sourceless_genre_tidy,
+    unaccepted_recording_genre_fill,
 )
 from mechanical_librarian.domain.rich_metadata_qualification import (
     F20_PASSING_AUTOMATIC_OPTIONS,
@@ -172,6 +181,25 @@ _RICH_PRESERVATION_CATEGORIES = frozenset(
 )
 
 
+def _unaccepted_recording_genres(
+    decision: AutomaticDecision, report: MetadataReport, proposal_set: ProposalSet
+) -> bool:
+    """The one automatic value of an audiobook with no accepted recording (#2898)."""
+    if decision.policy_category != "genres" or decision.outcome != "candidate":
+        return False
+    fill = unaccepted_recording_genre_fill(
+        report,
+        decision.policy_option.split(":", 1)[0],
+        next(
+            result
+            for result in proposal_set.results
+            if result.destination is TargetDestination.GENRES
+        ),
+        level_fill_evidence(report, proposal_set, TargetDestination.GENRES),
+    )
+    return fill is not None and fill.alternative_id == decision.candidate_id
+
+
 def _validate_automatic_decision_authority(
     decision: AutomaticDecision,
     case: ReviewCase,
@@ -180,7 +208,11 @@ def _validate_automatic_decision_authority(
     source_outcome: ShadowOutcomeSet,
 ) -> ShadowFieldOutcome:
     """Bind an automatic decision to the exact immutable authorities it names."""
-    if report.audio is not None and not recording_identity_decides(report):
+    if (
+        report.audio is not None
+        and not admitted_audiobook_identity(report)
+        and not _unaccepted_recording_genres(decision, report, proposal_set)
+    ):
         raise FieldEffectError("authority_binding")
     # An AZW3 or MOBI work has no automatic authority until the owner has run
     # its qualification (#751, #1482).
@@ -299,8 +331,13 @@ def _automatic_decision_value(
     report: MetadataReport,
     proposal_set: ProposalSet,
     source_outcome: ShadowOutcomeSet,
+    genre_list: GenreList,
 ) -> object:
-    """Project one persisted automatic decision to its exact target envelope."""
+    """Project one persisted automatic decision to its exact target envelope.
+
+    ``genre_list`` is the list ``proposal_set`` was read with: genres are
+    tidied and replaced through it as the preview did (#1347).
+    """
     if (
         audiobook_identity(decision.policy_category, decision.policy_option) is not None
         and report.audio is None
@@ -359,6 +396,7 @@ def _automatic_decision_value(
         typed_preservation: tuple[ProposalAlternative, ...] = ()
         preservation_combinations: tuple[str, ...] = ()
         combination_citations: set[str] = set()
+        alternative_citations: dict[str, set[str]] = {}
         identifier_preservation = False
         try:
             proposal_result = next(
@@ -415,33 +453,38 @@ def _automatic_decision_value(
                 )
             except (StopIteration, RichMetadataPreviewError):
                 identifier_preservation = False
+        # More than one alternative may hold the current value, as two
+        # spellings of one publisher do, and the keep cites them all (#2916).
         typed_preservation_matches = False
-        if len(preservation) == len(typed_preservation) == 1:
+        if typed_preservation:
             try:
-                preserved_value = project_decision_value(
-                    decision.destination, typed_preservation[0].value.to_data()
+                preserved_values = tuple(
+                    project_decision_value(
+                        decision.destination, alternative.value.to_data()
+                    )
+                    for alternative in typed_preservation
                 )
             except FieldEffectError:
                 pass
             else:
                 typed_preservation_matches = (
-                    preservation[0] == typed_preservation[0].to_data()
-                    and values_match(
-                        TargetDestination(decision.destination),
-                        pre_value,
-                        preserved_value,
+                    preservation
+                    == tuple(value.to_data() for value in typed_preservation)
+                    and all(
+                        values_match(
+                            TargetDestination(decision.destination), pre_value, value
+                        )
+                        for value in preserved_values
                     )
-                    and source is not None
                     and source.citation_ids
                     == tuple(
                         sorted(
-                            set(typed_preservation[0].evidence_references)
-                            | creator_role_evidence(
-                                report,
-                                decision.destination,
-                                typed_preservation[0].to_data(),
-                            )[1]
-                            | combination_citations
+                            combination_citations.union(
+                                *(
+                                    alternative_citations[alternative.alternative_id]
+                                    for alternative in typed_preservation
+                                )
+                            )
                         )
                     )
                     and source.combination_ids == preservation_combinations
@@ -543,6 +586,21 @@ def _automatic_decision_value(
             and not source.combination_ids
         ):
             selected = union.to_data()
+    if selected is None and decision.destination == "genres":
+        # Tidy and add with no source beside it cites nothing: it is derived
+        # again from this set, the names the book holds and the set's list.
+        tidy = sourceless_genre_tidy(
+            report, proposal_set, decision.policy_option.split(":", 1)[0], genre_list
+        )
+        if (
+            decision.policy_category == "genres"
+            and tidy is not None
+            and tidy.waits_for is None
+            and tidy.candidate_id == decision.candidate_id
+            and not source.citation_ids
+            and not source.combination_ids
+        ):
+            selected = {"value": {"kind": "list", "value": list(tidy.genres)}}
     if selected is None:
         raise FieldEffectError("authority_binding")
     if audiobook_title_candidate_bundle(
@@ -557,7 +615,11 @@ def _automatic_decision_value(
             for item in proposal_set.results
             if item.destination is TargetDestination.DESCRIPTION
         )
-        synopsis = automatic_description_candidate(report, result)
+        synopsis = automatic_description_candidate(
+            report,
+            result,
+            level_fill_evidence(report, proposal_set, TargetDestination.DESCRIPTION),
+        )
         if (
             synopsis is None
             or synopsis[0].alternative_id != decision.candidate_id
@@ -583,6 +645,11 @@ def _automatic_decision_value(
         ):
             raise FieldEffectError("authority_binding")
     value = selected["value"]
+    if decision.policy_category == "date_precision" and type(value) is dict:
+        value = {
+            **value,
+            "value": written_audiobook_date(decision.policy_option, value.get("value")),
+        }
     if decision.policy_category == "language_rendering":
         language_candidate = next(
             (
@@ -619,6 +686,13 @@ def _automatic_decision_value(
             exact_value = select_isbn_representation(
                 report, candidate, decision.policy_option.split(":", 1)[0]
             )
+            # An ebook's current ISBN-10 is rewritten only as a source states
+            # it, so that proof is made again (#2992).
+            if report.audio is None and is_isbn10(pre_value):
+                rewrite = isbn13_of_current(report, result, pre_value)
+                if rewrite is not None and rewrite[0] is not candidate:
+                    rewrite = None
+                exact_value = None if rewrite is None else rewrite[1]
         except (StopIteration, RichMetadataPreviewError) as error:
             raise FieldEffectError("authority_binding") from error
         if exact_value is None:
@@ -678,6 +752,7 @@ def _automatic_decision_value(
                     decision.policy_option,
                     value,
                     pre_value,
+                    genre_list=genre_list,
                 )
             else:
                 value = project_f20_automatic_decision_value(
@@ -685,6 +760,7 @@ def _automatic_decision_value(
                     decision.policy_option,
                     value,
                     pre_value,
+                    genre_list=genre_list,
                 )
         except RichMetadataPreviewError as error:
             raise FieldEffectError("authority_binding") from error
@@ -808,9 +884,8 @@ def _cover_automatic_decision_value(
 ) -> object:
     """Bind qualified cover authority to its exact current consideration."""
     # An audiobook with no admitted recording has no automatic authority: its
-    # work-route cover is an owner choice only (ADR-0073, #1642). Nor has one
-    # only the owner's running-time band admitted (#2220).
-    if report.audio is not None and not recording_identity_decides(report):
+    # work-route cover is an owner choice only (ADR-0073, #1642).
+    if report.audio is not None and not admitted_audiobook_identity(report):
         raise FieldEffectError("authority_binding")
     if automatic_excluded_format(report.file.format):
         raise FieldEffectError("authority_binding")
@@ -879,7 +954,16 @@ def _cover_automatic_decision_value(
         raise FieldEffectError("authority_binding") from error
     policy_report = json.loads(consideration["policy_report_document"])
     stage = policy_report.get("stage")
+    if (measured or taste) and not replacement_checked(
+        audiobook=report.audio is not None,
+        target_state=policy_report.get("actual_target_state"),
+    ):
+        raise FieldEffectError("authority_binding")
     if taste:
+        if avoidable_tie_in(
+            consideration["candidates"], candidate, report.cover_sources
+        ):
+            raise FieldEffectError("authority_binding")
         _taste_decision_binding(
             connection, decision, consideration, policy_report, stage
         )
@@ -1124,22 +1208,21 @@ def _validate_automatic_no_change(
             report,
             proposal_set,
             source_outcome,
+            proposal_genre_list(
+                connection, proposal_set.proposal_set_id, report.target.library
+            )[1],
         )
     if decision.outcome == "keep_current":
         if value is not None:
             raise FieldEffectError("persistence")
         desired = pre_value
     else:
-        selected = next(
-            (
-                value
-                for value in alternatives or ()
-                if type(value) is dict
-                and value.get("alternative_id") == decision.candidate_id
-            ),
-            None,
-        )
-        if type(selected) is not dict:
+        # `_automatic_decision_value` already bound any other candidate, which
+        # need not be one of the case's alternatives: an audiobook's tag union.
+        if type(decision) is CoverAutomaticDecision and not any(
+            type(item) is dict and item.get("alternative_id") == decision.candidate_id
+            for item in alternatives or ()
+        ):
             raise FieldEffectError("persistence")
         desired = project_decision_value(record.destination, value)
     explicit_absence_preservation = (
@@ -1381,6 +1464,9 @@ def _validate_companion_decisions(
             report,
             documents.proposal_of(case, proposal_row[0]),
             documents.outcome(outcome_row[0]),
+            proposal_genre_list(
+                connection, decision.proposal_set_id, report.target.library
+            )[1],
         )
         target_field = canonical_target_fields(report.target.fields)[
             TargetDestination(member.destination)

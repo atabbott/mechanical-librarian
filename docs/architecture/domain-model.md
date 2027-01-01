@@ -162,7 +162,8 @@ reads changed. A newer report makes an
 older case historical without rewriting it. An audiobook whose recording is
 not admitted gets at most a work-only case (series, title, description,
 genre, publication date, cover and edition narrator choices, with no automatic
-authority); with no supported book evidence
+authority but the genre fill of
+[ADR-0073](decisions/0073-audiobook-decision-qualification.md)); with no supported book evidence
 either, it completes as evidence only. See
 [review cases](../operations/review-case.md#audiobook-cases).
 
@@ -299,6 +300,9 @@ and each meets every guard again before anything is sent:
   `planned` when that decision is planned again with current authority, unless
   a request of the plan may have been sent or one of its cleanups is still
   pending.
+- A plan of an automatic decision that ended as `stale` with `authority`,
+  `dependency` or `target_changed`, before any request, returns to `planned`
+  once the work has come back to the same case (#2944). A cover does not.
 
 A plan kept for read-back is reconciled with its authority withdrawn, or with
 its consent ended (#2812): its read alone decides it, and a lost connection

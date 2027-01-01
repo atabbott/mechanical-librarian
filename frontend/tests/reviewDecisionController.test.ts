@@ -99,24 +99,26 @@ describe('review decision failure contract', () => {
   })
 })
 
-// A comparison that is no longer current asks for a new one; a current one with
-// nothing to choose asks for nothing.
 it.each([
-  [false, true],
-  [true, false],
-])('asks about a cover with no actions by whether its comparison is current: %s', (...row) => {
-  const [current, asks] = row
-  const field = detail.fields[0]
-  if (!field) throw new Error('decision fixture requires one field')
-  expect(
-    actionable({
-      ...field,
-      destination: 'cover',
-      decisionActions: [],
-      coverConsideration: { current } as NonNullable<typeof field.coverConsideration>,
-    }),
-  ).toBe(asks)
-})
+  { current: false, editable: true, asks: true },
+  { current: true, editable: true, asks: false },
+  { current: false, editable: false, asks: false },
+])(
+  'checks a cover with no actions when current is $current and editable is $editable',
+  ({ current, editable, asks }) => {
+    const field = detail.fields[0]
+    if (!field) throw new Error('decision fixture requires one field')
+    expect(
+      actionable({
+        ...field,
+        destination: 'cover',
+        editable,
+        decisionActions: [],
+        coverConsideration: { current } as NonNullable<typeof field.coverConsideration>,
+      }),
+    ).toBe(asks)
+  },
+)
 
 // A browser gives `randomUUID` only to a secure page, and the server takes a
 // key of 16 to 128 bytes.
@@ -260,7 +262,12 @@ describe('a pin after a value command', () => {
     context.value = { http, queryClient }
     // The page has read each case it shows before a command can leave it.
     for (const id of ['case-1', 'case-2']) await queryClient.query(detailQuery(http, id))
-    const moves = { onAdvance: vi.fn(), onComplete: vi.fn(), onStale: vi.fn() }
+    const moves = {
+      onAdvance: vi.fn(),
+      onComplete: vi.fn(),
+      onStale: vi.fn(),
+      onConfirmed: vi.fn(),
+    }
     const hook = renderHook(
       ({ id }: { id: string }) =>
         useReviewDecisionController({
@@ -285,6 +292,70 @@ describe('a pin after a value command', () => {
       hook.result.current.submit(command(outcome, key))
       if (outcome === 'accept' || outcome === 'keep_current') hook.result.current.pinAfter(key)
     })
+  it('publishes one receipt only after a successful current confirmation', async () => {
+    const { http, record } = store(ordinary)
+    const { hook, moves } = await mount(http)
+    let answer: (() => void) | undefined
+    const original = record.getMockImplementation()
+    record.mockImplementation(async (...args) => {
+      await new Promise<void>((resolve) => {
+        answer = resolve
+      })
+      if (!original) throw new Error('missing fixture implementation')
+      return original(...args)
+    })
+    act(() => {
+      expect(hook.result.current.submit(command('accept', 'receipt-key'))).toBe(true)
+      expect(hook.result.current.submit(command('accept', 'duplicate-key'))).toBe(false)
+    })
+    await waitFor(() => expect(answer).toBeDefined())
+    expect(moves.onConfirmed).not.toHaveBeenCalled()
+    await act(async () => {
+      answer?.()
+    })
+    await waitFor(() =>
+      expect(moves.onConfirmed).toHaveBeenCalledExactlyOnceWith(
+        'case-1',
+        command('accept', 'receipt-key'),
+      ),
+    )
+    expect(record).toHaveBeenCalledOnce()
+  })
+
+  it.each(['unavailable', 'stale', 'refused', 'ambiguous'] as const)(
+    'does not publish a receipt for %s confirmation',
+    async (failure) => {
+      const { http, state } = store(ordinary, async () => {
+        if (failure === 'refused') return new ApiError(422, 'unsupported')
+        if (failure === 'ambiguous') return new AmbiguousMutationError()
+        return undefined
+      })
+      const { hook, moves } = await mount(http)
+      state.unavailable = failure === 'unavailable'
+      state.current = failure !== 'stale'
+      act(() => {
+        hook.result.current.submit(command('accept', 'receipt-failure'))
+      })
+      await waitFor(() => expect(hook.result.current.recording).toBe(false))
+      expect(moves.onConfirmed).not.toHaveBeenCalled()
+    },
+  )
+
+  it('publishes a receipt under its own case once the owner has moved on', async () => {
+    const { http } = store(ordinary)
+    const { hook, moves } = await mount(http)
+    act(() => {
+      hook.result.current.submit(command('accept', 'receipt-departed'))
+    })
+    hook.rerender({ id: 'case-2' })
+    await waitFor(() =>
+      expect(moves.onConfirmed).toHaveBeenCalledExactlyOnceWith(
+        'case-1',
+        command('accept', 'receipt-departed'),
+      ),
+    )
+  })
+
   const sent = (record: ReturnType<typeof store>['record']) =>
     record.mock.calls.map(([, value]) => value)
 
@@ -297,7 +368,7 @@ describe('a pin after a value command', () => {
     })
     for (const outcome of ['accept', 'keep_current', 'pin', 'unpin', 'withdraw'] as const)
       press(hook, outcome)
-    act(() => hook.result.current.retry())
+    act(() => hook.result.current.retry('title'))
     expect(hook.result.current.canRetry).toBe(false)
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(record).not.toHaveBeenCalled()
@@ -433,7 +504,7 @@ describe('a pin after a value command', () => {
     press(hook, 'accept')
     await waitFor(() => expect(hook.result.current.canRetry).toBe(true))
     expect(record).toHaveBeenCalledTimes(1)
-    act(() => hook.result.current.retry())
+    act(() => hook.result.current.retry('title'))
     await waitFor(() => expect(hook.result.current.statusFor('title')).toBe('Pinned.'))
     expect(
       sent(record).map((value) => [value.outcome, value.idempotencyKey === 'value-key']),
@@ -441,6 +512,28 @@ describe('a pin after a value command', () => {
       ['accept', true],
       ['accept', true],
       ['pin', false],
+    ])
+  })
+
+  it('pins the choice it follows, and says so when another replaced it', async () => {
+    const { http, record, state } = store(ordinary, (value) => {
+      if (value.outcome !== 'pin') return undefined
+      // Another tab chose another value, and pinned it, before this pin came.
+      state.field = { ...offered, pin: pinned('waiting') }
+      return new ApiError(409, 'answer_changed')
+    })
+    const { hook } = await mount(http)
+    press(hook, 'accept')
+    await waitFor(() =>
+      expect(hook.result.current.statusFor('title')).toBe(
+        'The pin was not recorded. Your choice for this field has changed.',
+      ),
+    )
+    expect(hook.result.current.alertFor('title')).toBe(true)
+    expect(hook.result.current.canRetry).toBe(false)
+    expect(sent(record).map((value) => value.expectedDecisionId)).toEqual([
+      undefined,
+      'decision-value-key',
     ])
   })
 

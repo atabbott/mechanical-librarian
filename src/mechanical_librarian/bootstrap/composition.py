@@ -24,6 +24,13 @@ from mechanical_librarian.adapters.evidence_extractors.isolated_epub import (
 from mechanical_librarian.adapters.evidence_extractors.isolated_kindle import (
     IsolatedKindleInspector,
 )
+from mechanical_librarian.adapters.evidence_extractors.mount_hash import (
+    hash_census_file,
+)
+from mechanical_librarian.adapters.evidence_extractors.mount_walk import (
+    still_there,
+    walk_mount,
+)
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
@@ -76,6 +83,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     open_repository,
     open_shadow_preview_repository,
 )
+from mechanical_librarian.adapters.persistence.mount_census import open_mount_census
 from mechanical_librarian.adapters.persistence.provider_recovery import (
     ProviderRecoveryStoreError,
     SQLiteProviderRecoveryStore,
@@ -189,6 +197,7 @@ from mechanical_librarian.application.description_advice import (
     prepare_staged_description,
 )
 from mechanical_librarian.application.field_effects import GuardedFieldApplication
+from mechanical_librarian.application.file_census import FileCensus
 from mechanical_librarian.application.metadata_policy import (
     PolicyPreviewApplication,
 )
@@ -267,7 +276,7 @@ from mechanical_librarian.application.review_web import (
 )
 from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessOperations,
-    resuming_after_daily_limits,
+    resuming_after_reviewer_limits,
 )
 from mechanical_librarian.application.reviewer_contracts import (
     description_reviewer_identity,
@@ -1847,7 +1856,7 @@ def create_review_pipeline(
             recovery_drain=recovery_cancel.set,
             recovery_resume=recovery_cancel.clear,
             on_stop=stopping.close,
-            background_wake=resuming_after_daily_limits(
+            background_wake=resuming_after_reviewer_limits(
                 reviewer_access,
                 CoverTasteBackground(
                     _compose_cover_taste(
@@ -2307,8 +2316,7 @@ def _provider_throttling_reader(
 ) -> Callable[[], dict[str, object]]:
     """Bind the preparation read to this generation's recovery and keys."""
     keyed = {
-        item.name: "provider:" + item.name in credentials
-        for item in configuration.providers
+        p.name: "provider:" + p.name in credentials for p in configuration.providers
     }
     return lambda: provider_throttling_view(
         provider_recovery.throttling_snapshot(),
@@ -2316,6 +2324,7 @@ def _provider_throttling_reader(
         configuration.provider_recovery_generation,
         retry,
         provider_recovery.answered_sources(),
+        configuration.libraries,
     )
 
 
@@ -2387,6 +2396,8 @@ def compose_store_runtime_generation(
             settings_view, stored_credentials, encoded_verifier = (
                 settings_store.activate_runtime()
             )
+            # Charges the last stop cut off settle at their worst (ADR-0120).
+            repository.reviewer_access_store().settle_open_charges()
         else:
             settings_view, stored_credentials, encoded_verifier = authority_snapshot
         credentials = {
@@ -2659,6 +2670,21 @@ def _compose_review_generation(
                 cover_downloads,
             ),
             mount_paths={m.name: m.service_path for m in configuration.mounts},
+            file_census=FileCensus(
+                configuration,
+                open_store=partial(
+                    open_mount_census, private_root / "mount-census.sqlite"
+                ),
+                open_catalogue=partial(
+                    open_catalogue,
+                    catalogue_path,
+                    admission=CatalogueSchemaAdmission(),
+                ),
+                walk=walk_mount,
+                still_there=still_there,
+                works=repository.read_work_counts,
+                hash_file=hash_census_file,
+            ),
         )
         review_app = create_review_app(review_application, review)
     except BaseException:
@@ -3065,6 +3091,8 @@ def run_review_server(
                 {item.name for item in configuration.providers},
             )
             projection = file_settings_projection(configuration, credentials)
+            # As at a managed start (ADR-0120).
+            repository.reviewer_access_store().settle_open_charges()
             runtime = _compose_review_generation(
                 configuration,
                 review,
@@ -3249,6 +3277,7 @@ def _compose_cover_considerations(
         clock=lambda: int(time.time()),
         policy=policy,
         reviewer_dispatch=reviewer_access.dispatch_cover_observation,
+        owner_dispatch=partial(reviewer_access.dispatch_cover_observation, owner=True),
         reviewer_identity=reviewer_access.current_cover_observation_identity,
         reviewer_revision_current=reviewer_access.revision_is_current,
         bind_policy=repository.bind_current_cover_authority,

@@ -49,12 +49,14 @@ from mechanical_librarian.adapters.persistence.schema import (
     _check_constraint_violation,
 )
 from mechanical_librarian.adapters.persistence.transactions import TransactionScope
+from mechanical_librarian.application import review_pipeline
 from mechanical_librarian.application.catalogue import (
     CatalogueEntry,
     CatalogueError,
     CatalogueLibraryError,
     CatalogueReader,
     CatalogueStaleError,
+    LibraryRead,
     TargetConnectionError,
 )
 from mechanical_librarian.application.configuration import (
@@ -2315,7 +2317,6 @@ def test_terminal_run_cannot_be_forged_while_two_works_remain_queued(
         "row_kind",
         "deferred_target",
         "deferred_enrollment_overlap",
-        "deferred_active_scan_overlap",
         "work_display_name",
         "enrollment_cycle_state",
         "work_stage",
@@ -2386,12 +2387,6 @@ def test_presentation_corruption_is_value_free_and_refused_without_repair(
             "UPDATE review_preparation_presentation SET connection_name='primary',"
             "library_name='fiction',row_id=? WHERE row_kind='deferred_enrollment'",
             (deferred_preparation_enrollment_id("primary", "fiction"),),
-        )
-    elif corruption == "deferred_active_scan_overlap":
-        connection.execute(
-            "UPDATE review_preparation_presentation SET connection_name='primary',"
-            "library_name='poetry',row_id=? WHERE row_kind='deferred_enrollment'",
-            (deferred_preparation_enrollment_id("primary", "poetry"),),
         )
     elif corruption == "work_display_name":
         private_value += "界" * 683
@@ -5444,7 +5439,6 @@ def test_contended_guard_retries_the_same_claim_without_settling(
 
 
 def test_guard_contention_is_a_value_free_pipeline_error() -> None:
-    from mechanical_librarian.application import review_pipeline
     from mechanical_librarian.application.review_pipeline import (
         ReviewPipelineGuardContention,
     )
@@ -9150,7 +9144,7 @@ def test_presentation_validation_is_constant_query_and_bounded_memory(
     small = measured(1)
     medium = measured(200)
     large = measured(2_000)
-    assert small[0] == medium[0] == large[0] == 27
+    assert small[0] == medium[0] == large[0] == 26
     assert small[3] == medium[3] == large[3]
     assert any(
         "PRIMARY KEY" in row or "sqlite_autoindex_review_preparation_work_1" in row
@@ -9643,10 +9637,22 @@ def test_manual_return_successor_discards_only_stale_scan_absence_candidates(
     assert progress.state == "queued"
 
 
-@pytest.mark.parametrize("visible_run", [False, True])
+@pytest.mark.parametrize(
+    ("visible_run", "batch"),
+    [
+        pytest.param(False, {"maximum_actions": 1}, id="one-stage"),
+        pytest.param(True, {"maximum_actions": 1}, id="one-stage-visible-run"),
+        # A batch whose time is up ends as one of a single stage does (#2979).
+        pytest.param(False, {"until": 0.0}, id="time-is-up"),
+        # So does one whose time runs out during the stage it runs.
+        pytest.param(False, {"until": 10.0}, id="time-runs-out"),
+    ],
+)
 def test_one_work_progresses_through_every_persisted_stage(
     application_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     visible_run: bool,
+    batch: dict[str, Any],
 ) -> None:
     trigger = PreparationTrigger.MANUAL_SCAN if visible_run else None
     report = _report()
@@ -9669,12 +9675,29 @@ def test_one_work_progresses_through_every_persisted_stage(
             "books",
         )
     ]
+    now = [0.0]
+    monkeypatch.setattr(review_pipeline.time, "monotonic", lambda: now[0])
+
+    def slow[**P, T](stage: Callable[P, T]) -> Callable[P, T]:
+        def run(*values: P.args, **keywords: P.kwargs) -> T:
+            now[0] = 11.0
+            return stage(*values, **keywords)
+
+        return run
+
+    def run_batch() -> bool:
+        now[0] = 0.0
+        return pipeline.run_next(**batch)
+
     extracted: list[str] = []
     prepared: list[str] = []
 
     def publish_report(repository, __: PipelineAction, ___: bool):
         extracted.append(report.report_id)
         repository.publish(report, lambda: True)
+        # A report that commits its own checkpoint asks here for its successor.
+        with pipeline._publication_claim_guard() as admitted:
+            assert admitted is ("until" not in batch)
         return report.report_id, False
 
     def publish_proposal(repository, __: str) -> str:
@@ -9688,11 +9711,11 @@ def test_one_work_progresses_through_every_persisted_stage(
     pipeline = ReviewPreparationPipeline(
         repository_factory=lambda: open_repository(application_path),
         libraries=(("primary", "ebooks", "lib-1", _PRODUCER),),
-        discover=lambda *_: (1, "d" * 64, tuple(entries)),
-        extract=publish_report,
-        providers=lambda *_: (ProviderStatus.DISABLED,),
-        propose=publish_proposal,
-        admit=admit,
+        discover=slow(lambda *_: (1, "d" * 64, tuple(entries))),
+        extract=slow(publish_report),
+        providers=slow(lambda *_: (ProviderStatus.DISABLED,)),
+        propose=slow(publish_proposal),
+        admit=slow(admit),
         project=lambda _, action: (action.review_case_id or "").startswith(
             "review_case_"
         ),
@@ -9702,8 +9725,8 @@ def test_one_work_progresses_through_every_persisted_stage(
         clock=lambda: 20,
     )
     pipeline.request("primary", "ebooks", trigger=trigger)
-    assert sum(pipeline.run_next(1) for _ in range(6)) == 6
-    assert not pipeline.run_next(1)
+    assert sum(run_batch() for _ in range(6)) == 6
+    assert not run_batch()
     progress = pipeline.progress("primary", "ebooks")
     assert progress is not None
     assert (progress.state, progress.checked, progress.total, progress.ready) == (
@@ -9717,14 +9740,14 @@ def test_one_work_progresses_through_every_persisted_stage(
     assert prepared[0].startswith("review_case_")
 
     pipeline.request("primary", "ebooks", trigger=trigger)
-    assert pipeline.run_next(1)
-    assert not pipeline.run_next(1)
+    assert run_batch()
+    assert not run_batch()
     assert len(extracted) == 1
 
     entries[0] = replace(entries[0], updated_at=2, source_fingerprint="9" * 64)
     pipeline.request("primary", "ebooks", trigger=trigger)
-    assert pipeline.run_next(1)
-    assert pipeline.run_next(1)
+    assert run_batch()
+    assert run_batch()
     assert len(extracted) == 2
 
     changed_producer = "e" * 64
@@ -10805,7 +10828,7 @@ class _LifecyclePipeline:
     def drain_library_additions(self) -> None:
         return None
 
-    def run_next(self, maximum_actions: int = 64) -> bool:
+    def run_next(self, maximum_actions: int = 64, **_: object) -> bool:
         self.events.append("run")
         self.maximum_actions.append(maximum_actions)
         self.run_started.set()
@@ -11356,15 +11379,14 @@ def test_recovery_successor_uses_normal_projection_and_atomic_package_cutover(
         beats = 0
         reader = sqlite3.connect(reports_path)
         factory = recovery._repository_factory
+        opened: list[SQLiteMetadataReportRepository] = []
 
-        def short_wait_repository():
+        def recorded_repository():
             bound = factory()
-            cast(SQLiteMetadataReportRepository, bound)._connection.execute(
-                "PRAGMA busy_timeout=1"
-            )
+            opened.append(cast(SQLiteMetadataReportRepository, bound))
             return bound
 
-        recovery._repository_factory = short_wait_repository
+        recovery._repository_factory = recorded_repository
 
         def heartbeat() -> None:
             nonlocal beats
@@ -11378,8 +11400,9 @@ def test_recovery_successor_uses_normal_projection_and_atomic_package_cutover(
             }[heartbeat_fault]
             if beats == boundary:
                 if heartbeat_fault == "settlement":
-                    reader.execute("BEGIN")
-                    reader.execute("SELECT * FROM review_preparation_work").fetchall()
+                    # Writes are refused for good; a held database would be
+                    # waited out instead (#2963).
+                    opened[-1]._connection.execute("PRAGMA query_only=ON")
                 elif heartbeat_fault == "other_owner":
                     # Another lane's startup failure closes admission while
                     # this real staged successor still owns its proposal.
@@ -11800,7 +11823,7 @@ def test_lane_zero_rechecks_due_deadline_between_bounded_work_batches() -> None:
     supervisor._schedule_due()
     assert pipeline.requests == []
 
-    def run_next(maximum_actions: int = 64) -> bool:
+    def run_next(maximum_actions: int = 64, **_: object) -> bool:
         clock[0] = 160
         supervisor._stop.set()
         return True
@@ -12003,7 +12026,7 @@ def test_lane_zero_runs_a_due_connection_check() -> None:
         supervisor._stop.set()
         return changed
 
-    def run_next(maximum_actions: int = 64) -> bool:
+    def run_next(maximum_actions: int = 64, **_: object) -> bool:
         batches[0] += 1
         if batches[0] > 3:
             supervisor._stop.set()
@@ -12129,7 +12152,7 @@ def test_lane_zero_wakes_recovery_with_the_supervisor_clock() -> None:
         pipeline, clock=lambda: clock[0], recovery_wake=woken.append
     )
 
-    def run_next(maximum_actions: int = 64) -> bool:
+    def run_next(maximum_actions: int = 64, **_: object) -> bool:
         supervisor._stop.set()
         return False
 
@@ -12164,7 +12187,7 @@ def test_lane_zero_announces_preparation_when_a_recovery_run_changes_state(
     )
     supervisor._announce = lambda topic, subject: topics.append((topic, subject))
 
-    def run_next(maximum_actions: int = 64) -> bool:
+    def run_next(maximum_actions: int = 64, **_: object) -> bool:
         nonlocal wakes
         wakes += 1
         if wakes == len(states):
@@ -12220,7 +12243,7 @@ def test_lane_zero_contains_recovery_store_failure_and_continues() -> None:
         recovery_wake=recovery,
     )
 
-    def run_next(maximum_actions: int = 64) -> bool:
+    def run_next(maximum_actions: int = 64, **_: object) -> bool:
         nonlocal runs
         runs += 1
         if runs == 3:
@@ -12256,7 +12279,7 @@ def test_lane_zero_contains_an_adapter_recovery_failure_and_continues() -> None:
         recovery_wake=recovery,
     )
 
-    def run_next(maximum_actions: int = 64) -> bool:
+    def run_next(maximum_actions: int = 64, **_: object) -> bool:
         nonlocal runs
         runs += 1
         if runs == 3:
@@ -14136,7 +14159,9 @@ def _sqlite_failure(code: object, message: str = "SQL_PRIVATE") -> sqlite3.Error
 
 
 def test_sqlite_error_code_allow_list_covers_every_runtime_error_constant() -> None:
-    from mechanical_librarian.application.review_pipeline import _SQLITE_ERROR_CODES
+    from mechanical_librarian.application.failure_diagnostics import (
+        _SQLITE_ERROR_CODES,
+    )
 
     # SQLite's 28 documented primary error result names, in code order; the
     # module also exposes authorizer constants in the same numeric range.
@@ -14713,7 +14738,7 @@ def _lane_run(supervisor: ReviewPreparationSupervisor, lane: int, wakes: int) ->
     runs = 0
     pipeline = supervisor._pipeline
 
-    def run_next(maximum_actions: int = 64) -> bool:
+    def run_next(maximum_actions: int = 64, **_: object) -> bool:
         nonlocal runs
         runs += 1
         if runs == wakes:
@@ -14734,7 +14759,7 @@ def test_lane_one_carries_the_background_wake_with_the_supervisor_clock() -> Non
     supervisor = ReviewPreparationSupervisor(
         _ScheduledPipeline(),
         clock=lambda: 41,
-        background_wake=lambda now, _changed: woken.append(now),
+        background_wake=lambda now, _changed, _preparing: woken.append(now),
     )
     assert _lane_run(supervisor, 1, 2) == 2
     assert woken == [41, 41]
@@ -14742,7 +14767,7 @@ def test_lane_one_carries_the_background_wake_with_the_supervisor_clock() -> Non
     other = ReviewPreparationSupervisor(
         _ScheduledPipeline(),
         clock=lambda: 41,
-        background_wake=lambda now, _changed: lane_zero.append(now),
+        background_wake=lambda now, _changed, _preparing: lane_zero.append(now),
     )
     _lane_run(other, 0, 1)
     assert lane_zero == []
@@ -14761,7 +14786,7 @@ def test_lane_one_announces_a_library_notice_each_time_the_work_says_it_changed(
         def attach_updates(self, announce: object) -> None:
             return None
 
-    def background(_now: int, changed: Callable[[], object]) -> None:
+    def background(_now: int, changed: Callable[[], object], _preparing: bool) -> None:
         count = next(calls)
         for _ in range(count):
             changed()
@@ -14779,7 +14804,8 @@ def test_lane_one_announces_a_library_notice_each_time_the_work_says_it_changed(
 def test_lane_one_runs_the_build_then_one_judgement_and_still_prepares() -> None:
     """#1372 PR 4 (J6): each lane 1 wake withdraws stale switches, runs the
     taste build's wake, admits switches, then at most one judgement when no
-    earlier step ran, and preparation still advances (#2382)."""
+    earlier step ran, and preparation still advances (#2382). The first wake
+    judges nothing: a start's books may be waiting (#2979)."""
     from mechanical_librarian.application.cover_taste_judge import (
         CoverTasteBackground,
     )
@@ -14790,7 +14816,9 @@ def test_lane_one_runs_the_build_then_one_judgement_and_still_prepares() -> None
         def __init__(self, name: str, ran: bool) -> None:
             self.name, self.ran = name, ran
 
-        def wake(self, now: int, _changed: object = None) -> bool:
+        def wake(
+            self, now: int, _changed: object = None, _preparing: bool = False
+        ) -> bool:
             calls.append(f"{self.name}@{now}")
             return self.ran
 
@@ -14811,22 +14839,14 @@ def test_lane_one_runs_the_build_then_one_judgement_and_still_prepares() -> None
         _ScheduledPipeline(), clock=lambda: 41, background_wake=background.wake
     )
     assert _lane_run(supervisor, 1, 3) == 3
-    assert (
-        calls
-        == [
-            "switch.retire@41",
-            "build@41",
-            "switch.admit@41",
-            "judge@41",
-        ]
-        * 3
-    )
+    steps = ["switch.retire@41", "build@41", "switch.admit@41"]
+    assert calls == [*steps, *steps, "judge@41", *steps, "judge@41"]
 
 
 def test_lane_one_contains_a_background_failure_and_continues() -> None:
     wakes: list[int] = []
 
-    def background(now: int, _changed: Callable[[], object]) -> None:
+    def background(now: int, _changed: Callable[[], object], _preparing: bool) -> None:
         wakes.append(now)
         raise RuntimeError("synthetic build failure")
 
@@ -14842,12 +14862,84 @@ def test_a_stopped_supervisor_never_wakes_background_work() -> None:
     supervisor = ReviewPreparationSupervisor(
         _ScheduledPipeline(),
         clock=lambda: 41,
-        background_wake=lambda now, _changed: woken.append(now),
+        background_wake=lambda now, _changed, _preparing: woken.append(now),
     )
     supervisor._stop.set()
     supervisor._wake.set()
     supervisor._run(1)
     assert woken == []
+
+
+def test_background_work_goes_on_while_books_are_waiting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#2979: a library read in full keeps lane 1's queue from emptying for
+    hours. Its background work, such as a due taste profile build, still runs
+    every 10 seconds, is told that books are waiting, may fail, and the batch
+    before it ends in time for it. It hears that none are once a pass claims
+    nothing at all: a start, or one empty claim after others, is not that."""
+    now = [100.0]
+    monkeypatch.setattr(review_pipeline.time, "monotonic", lambda: now[0])
+    order: list[object] = []
+    pipeline = _ScheduledPipeline()
+
+    def run_next(maximum_actions: int = 64, *, until: float | None = None) -> bool:
+        order.append(until)
+        now[0] += 4
+        if len(order) == 14:
+            supervisor._stop.set()
+        supervisor._wake.set()
+        return len(order) < 10
+
+    def background(_now: int, _changed: Callable[[], object], preparing: bool) -> None:
+        order.append("preparing" if preparing else "idle")
+        # A long build: the next one is due 10 seconds after it ended.
+        now[0] += 50
+        raise RuntimeError("synthetic build failure")
+
+    pipeline.run_next = run_next
+    supervisor = ReviewPreparationSupervisor(
+        pipeline, clock=lambda: 41, background_wake=background
+    )
+    supervisor._wake.set()
+    supervisor._run(1)
+    assert order == [
+        *("preparing", 160.0, 160.0, 160.0),
+        *("preparing", 222.0, 222.0, 222.0),
+        *("preparing", 284.0),
+        *("preparing", 338.0),
+        *("idle", 392.0),
+    ]
+
+
+def test_preparation_goes_on_during_a_long_build() -> None:
+    """#2979: a build that starts mid-read holds lane 1 alone."""
+    building = threading.Event()
+    prepared = threading.Event()
+    released: list[bool] = []
+
+    class _BusyPipeline(_LifecyclePipeline):
+        def run_next(self, maximum_actions: int = 64, **_: object) -> bool:
+            if building.is_set():
+                prepared.set()
+            return True
+
+    def background(_now: int, _changed: Callable[[], object], preparing: bool) -> None:
+        if preparing and not released:
+            building.set()
+            released.append(prepared.wait(5))
+
+    supervisor = ReviewPreparationSupervisor(
+        _BusyPipeline(), background_wake=background
+    )
+    with patch.object(review_pipeline, "_BACKGROUND_WORK_SECONDS", 0.01):
+        supervisor.start()
+        try:
+            assert building.wait(5)
+            assert prepared.wait(5)
+        finally:
+            supervisor.stop()
+    assert released == [True]
 
 
 def test_projection_reconciles_the_case_level_before_its_shadow_outcome() -> None:
@@ -15215,9 +15307,7 @@ class _LibraryFailingReader:
     def __init__(self, error: Exception) -> None:
         self.error = error
 
-    def read_library(
-        self, *_arguments: object, **_keywords: object
-    ) -> tuple[CatalogueEntry, ...]:
+    def read_library(self, *_arguments: object, **_keywords: object) -> LibraryRead:
         raise self.error
 
 
@@ -15309,6 +15399,7 @@ def test_a_library_that_cannot_be_read_stores_and_shows_why(
             "code": code,
             "event": "preparation_discovery_failed",
             "level": "warning",
+            "sqlite_error_code": None,
         }
     ]
 
@@ -15446,7 +15537,7 @@ def test_discovery_events_swallow_a_failing_sink() -> None:
     )
     with patch.object(sys, "stderr") as stderr:
         stderr.write.side_effect = OSError("closed")
-        _log_discovery_failure(action, "response_unreadable")
+        _log_discovery_failure("response_unreadable", ValueError())
         _log_unread_items(action, (_unread("missing", "no_media"),))
     assert stderr.write.call_count == 2
 
@@ -15458,19 +15549,10 @@ def test_discovery_failure_event_names_only_closed_values(
         _log_discovery_failure,
     )
 
-    action = PipelineAction(
-        "review_scan_" + "a" * 64,
-        "review_scan_" + "a" * 64,
-        "discovery",
-        1,
-        "Primary Connection",
-        "fiction",
-        "lib-1",
-        _PRODUCER,
-    )
-    _log_discovery_failure(action, "something else")
+    _log_discovery_failure("something else", ValueError("private value"))
     assert capsys.readouterr().err == (
-        '{"code":"unknown","event":"preparation_discovery_failed","level":"warning"}\n'
+        '{"code":"unknown","event":"preparation_discovery_failed",'
+        '"level":"warning","sqlite_error_code":null}\n'
     )
 
 

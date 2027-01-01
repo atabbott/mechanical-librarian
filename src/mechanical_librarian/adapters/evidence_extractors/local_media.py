@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass
 
 
@@ -14,6 +15,14 @@ class LocalMediaError(OSError):
 
 class LocalMediaLimitError(LocalMediaError):
     """A local media source exceeded a configured byte limit."""
+
+
+class LocalMediaChangedError(LocalMediaError):
+    """A local media source changed while it was read (#1344)."""
+
+
+class LocalMediaStoppedError(LocalMediaError):
+    """A read was stopped between two chunks (#1344)."""
 
 
 @dataclass(frozen=True)
@@ -178,23 +187,33 @@ def list_local_media_siblings(
     )
 
 
-def sha256_descriptor(descriptor: int, length: int, *, maximum: int) -> str:
+def sha256_descriptor(
+    descriptor: int,
+    length: int,
+    *,
+    maximum: int,
+    stopped: Callable[[], bool] | None = None,
+) -> str:
+    """The SHA-256 of a descriptor's first `length` bytes, read a MiB at a
+    time. `stopped`, when given, is asked before each MiB."""
     if type(length) is not int or length < 0 or length > maximum:
         raise LocalMediaLimitError("local media source exceeds its byte limit")
     digest = hashlib.sha256()
     offset = 0
     while offset < length:
+        if stopped is not None and stopped():
+            raise LocalMediaStoppedError("local media read was stopped")
         amount = min(1_048_576, length - offset)
         try:
             value = os.pread(descriptor, amount, offset)
         except OSError as error:
             raise LocalMediaError("local media source read failed") from error
         if len(value) != amount:
-            raise LocalMediaError("local media source changed while reading")
+            raise LocalMediaChangedError("local media source changed while reading")
         digest.update(value)
         offset += len(value)
     if _identity(descriptor)[2] != length:
-        raise LocalMediaError("local media source changed while reading")
+        raise LocalMediaChangedError("local media source changed while reading")
     return digest.hexdigest()
 
 
@@ -203,7 +222,10 @@ def descriptor_identity(descriptor: int) -> tuple[int, int, int, int, int]:
 
 
 __all__ = [
+    "LocalMediaChangedError",
     "LocalMediaError",
+    "LocalMediaLimitError",
+    "LocalMediaStoppedError",
     "OpenedLocalMedia",
     "descriptor_identity",
     "list_local_media_siblings",

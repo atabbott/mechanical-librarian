@@ -1395,7 +1395,11 @@ class SQLiteProviderRecoveryStore:
                 if self._connection.in_transaction:
                     self._connection.execute("ROLLBACK")
                 raise
-            self._claim_snapshots[(*row[:4], token)] = (row[4:], None, None)
+            self._claim_snapshots[(*cast(_HealthIdentity, row[:4]), token)] = (
+                row[4:],
+                None,
+                None,
+            )
             return ProviderRecovery(
                 *cast(_HealthIdentity, row[:4]), "checking", row[5], None
             )
@@ -1552,7 +1556,11 @@ class SQLiteProviderRecoveryStore:
                 self._connection.execute("COMMIT")
                 if changed != 1:
                     return None
-                self._claim_snapshots[(*row[:4], token)] = (row[4:], None, None)
+                self._claim_snapshots[(*cast(_HealthIdentity, row[:4]), token)] = (
+                    row[4:],
+                    None,
+                    None,
+                )
                 return ProviderRecovery(*row[:7])
             except (sqlite3.Error, ProviderRecoveryError) as error:
                 if self._connection.in_transaction:
@@ -3207,9 +3215,9 @@ class SQLiteProviderRecoveryStore:
                                 successor.next_eligible_at or 0
                             ):
                                 successor = deferred
-                    if successor.state == "dormant" and scope != recovery.scope:
-                        # The refused lookup was this scope's check too, so its
-                        # own history holds the next one for a day (#2676).
+                    if successor.state == "dormant":
+                        # The refused lookup was this scope's check too, so the
+                        # next one is held for a day from it (#2676).
                         _append_checking(self._connection, successor, now)
                     _settle_health(self._connection, successor)
                     _append_event(self._connection, successor, now, failure)

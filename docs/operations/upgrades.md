@@ -341,10 +341,14 @@ the change; nothing is deleted until you confirm.
 
 ### After a regeneration
 
-Preparation reads every configured library from the start, reusing stored
-provider and reviewer answers, and a preparation pause you set stays. The first read of
+Preparation reads every library from the start, reusing stored
+provider and reviewer answers, and a preparation pause stays. The first read of
 each work keeps your answer on a field when it asks the same question, and
-asks again when the choices or the value in Audiobookshelf changed. A cover
+asks again when the choices or the value in Audiobookshelf changed. Where the
+field no longer offers a choice, only a changed value or a stopped write asks
+again. A title,
+subtitle or series answer given before 0.40.0 is asked again when the
+choices for another of the three changed. A cover
 you chose that is not yet written is asked again unless the work's new covers
 include the same picture and Audiobookshelf still has the cover you chose it
 over. It is also asked again where the picture's match is contradicted, or is
@@ -356,12 +360,11 @@ asked again. Activity keeps your rows, every write and every "no change
 required" row, but loses Automatic's other rows from before the
 regeneration. Provider recovery jobs from before it fail closed.
 
-Activity shows a notice until you dismiss it. When an upgrade reset records,
-the notice lists them first, under "The upgrade reset:". It counts the answers the latest
+Events links to the upgrade notice in Activity’s Progress view. Until dismissed,
+it lists any reset records first under "The upgrade reset:". It counts the answers the latest
 run kept and asked again, and lists what every run since you last dismissed it
 set aside: each Resume request it closed,
-with its work and field; a policy change it stopped, which reads as finished
-with failures; and each description chosen before 0.40.0 and each Put back or
+with its work and field; a policy change it stopped; and each description chosen before 0.40.0 and each Put back or
 larger cover copy it asks again. It also says how many writes Audiobookshelf
 may have received just before the upgrade, each checked there as
 [Writes still under way](#writes-still-under-way) describes, how many
@@ -425,16 +428,16 @@ the application database, so a clean rebuild repeats first-run setup.
 
 ### Keeping earlier answers
 
-This step is optional and works in both modes. Three files in `private/`
-hold what preparation reuses instead of asking again:
-`provider-responses.sqlite`, the answers your sources gave
-([Held provider answers](metadata-report.md#held-provider-answers)),
-`reviewer-answers.sqlite`, the answers your reviewer gave, and
-`cover-downloads.sqlite`, the covers your sources offered. None holds
-decisions or anything the new build depends on. Leave
-`activity-facts.sqlite` behind: it is not a kept file, and the new build
-writes Activity's facts again. A volume last run by a build
-before 0.37.0 has none of them, and one before 0.40.0 has only the first.
+This step is optional and works in both modes. Three files in `private/` hold
+what preparation reuses instead of asking again: `provider-responses.sqlite`,
+the answers your sources gave ([Held provider
+answers](metadata-report.md#held-provider-answers)), `reviewer-answers.sqlite`,
+the answers your reviewer gave, and `cover-downloads.sqlite`, the covers your
+sources offered. None holds decisions or anything the new build depends on.
+Leave `activity-facts.sqlite` and `mount-census.sqlite` behind: they are not
+kept files, and the new build writes Activity's facts and walks each mount
+again. A volume last run by a build before 0.37.0 has none of them, and one
+before 0.40.0 has only the first.
 
 1. Before you move the old contents away, copy whichever of the three files
    exist out of the stopped volume to a directory outside it. Copy each
@@ -476,15 +479,16 @@ When a build changes the schema of any database but the application database,
 the container moves the old file into `/data/set-aside/` when it starts and
 creates a fresh one. A `store_set_aside` log line names the store. The next
 scan fills the catalogue, pending provider retries are lost, every browser
-signs in again, and kept answers and covers are asked for or downloaded again.
+signs in again, kept answers and covers are asked for or downloaded again, and
+each mount is walked again.
 Each folder is deleted at a later start once 30 days old, counted from the
 later of the time in its name and when it reached the volume, and from a
 clock jump forward the container saw since it started, as for the restore
 point. Until then a
 cover-download copy holds up to 8 GiB of covers, and the fresh store grows
 beside it; delete its folder to free the space sooner.
-A provider-response, reviewer-answer or cover-download database with a
-`-journal`, `-wal` or `-shm` file beside it is not moved: it reads as
+A provider-response, reviewer-answer, cover-download or mount-census database
+with a `-journal`, `-wal` or `-shm` file beside it is not moved: it reads as
 `unavailable` for that run, and a later start moves it once nothing is beside
 it. One of another schema at any mode but `0600` is never moved and reads as
 `unavailable`.
@@ -496,10 +500,9 @@ it. One of another schema at any mode but `0600` is never moved and reads as
 | Configuration document | Replace it with the current version (`config-v14` or `review-bootstrap-v2`). No conversion is provided. |
 | Startup variable | The log names the variable. Correct or remove it in `compose.yaml`, then run `docker compose up -d`. The rules are in [startup variables](../reference/configuration.md#startup-variables). |
 | Catalogue (`/data/catalogue.sqlite3`) or provider-recovery database (`/data/private/provider-recovery.sqlite`) | Damaged, unreadable, or not the runtime user's own file: stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. |
-| Provider-response database (`/data/private/provider-responses.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every provider request goes live and a `provider_response_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and providers are asked again. |
-| Reviewer-answer database (`/data/private/reviewer-answers.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every reviewer request is sent and a `reviewer_answer_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and the reviewer is asked again. |
+| Provider-response, reviewer-answer or cover-download database (`provider-responses.sqlite`, `reviewer-answers.sqlite` or `cover-downloads.sqlite` in `/data/private/`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every provider request goes live, every reviewer request is sent or every cover is downloaded, and a `provider_response_store`, `reviewer_answer_store` or `cover_download_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created, and what it held is asked for or downloaded again. |
 | Activity-facts file (`/data/private/activity-facts.sqlite`) | Never refused and never stops startup. A file that is damaged, left unfinished because the container stopped while it was first being written, of another format or build, made from an application database whose ledger state differs, or not the runtime user's own `0600` file is deleted and written again in the background, and Activity answers as before meanwhile. This rebuild happens once per run: if the file is refused again, or a write to it fails (for example on a full disk), Activity stops using the file until the container restarts and still answers correctly, more slowly. Fix the cause, such as freeing space, and restart; if the path is a directory, remove it and restart. |
-| Cover-download database (`/data/private/cover-downloads.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every cover is downloaded and a `cover_download_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and covers are downloaded again. |
+| Mount-census database (`/data/private/mount-census.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: files on disk cannot be shown, and a `mount_census` line says `failed` with the code `store`. Move the file aside with any `-journal` file beside it. Within an hour a fresh store is created and each mount is walked again. |
 
 On a volume not yet set up after a clean rebuild, setup starts only on an
 empty volume or on one whose `private/` holds kept stores. It also starts when

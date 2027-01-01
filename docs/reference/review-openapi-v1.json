@@ -845,6 +845,11 @@
           },
           "prices": {
             "$ref": "#/components/schemas/FamilyPrices"
+          },
+          "prices_checked": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "title": "Prices Checked",
+            "type": "string"
           }
         },
         "required": [
@@ -852,6 +857,7 @@
           "engine",
           "model",
           "prices",
+          "prices_checked",
           "long_prompt",
           "image_tokens"
         ],
@@ -2103,6 +2109,135 @@
         "title": "ReviewerLabAccessView",
         "type": "object"
       },
+      "ReviewerSpendingView": {
+        "additionalProperties": false,
+        "description": "The reviewer's month in nanodollars and its limit in whole dollars,\nread with the owner session only (ADR-0120).",
+        "properties": {
+          "estimates": {
+            "items": {
+              "$ref": "#/components/schemas/SpendingEstimateView"
+            },
+            "maxItems": 32,
+            "title": "Estimates",
+            "type": "array"
+          },
+          "left": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Left"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 10000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          },
+          "month": {
+            "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+            "title": "Month",
+            "type": "string"
+          },
+          "reached": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SpendingReachedView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "read": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SpendingReadView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "taste": {
+            "$ref": "#/components/schemas/SpendingTasteView"
+          },
+          "unconfirmed": {
+            "$ref": "#/components/schemas/SpendingUnconfirmedView"
+          },
+          "unpriced_questions": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Unpriced Questions",
+            "type": "integer"
+          },
+          "unpriced_tasks": {
+            "items": {
+              "enum": [
+                "cover_observation",
+                "description_rewrite",
+                "cover_taste_build",
+                "cover_taste_judge"
+              ],
+              "type": "string"
+            },
+            "title": "Unpriced Tasks",
+            "type": "array"
+          },
+          "used": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Used",
+            "type": "integer"
+          },
+          "waiting": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SpendingWaitingView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "revision",
+          "limit",
+          "month",
+          "used",
+          "left",
+          "unconfirmed",
+          "unpriced_questions",
+          "unpriced_tasks",
+          "reached",
+          "read",
+          "waiting",
+          "estimates",
+          "taste"
+        ],
+        "title": "ReviewerSpendingView",
+        "type": "object"
+      },
       "SecretPresence": {
         "additionalProperties": false,
         "properties": {
@@ -2299,6 +2434,9 @@
             "title": "Provider Capabilities",
             "type": "array"
           },
+          "running": {
+            "$ref": "#/components/schemas/_RunningBuild"
+          },
           "secrets": {
             "items": {
               "$ref": "#/components/schemas/SecretPresence"
@@ -2311,9 +2449,271 @@
           "document",
           "fields",
           "secrets",
-          "authority"
+          "authority",
+          "running"
         ],
         "title": "SettingsView",
+        "type": "object"
+      },
+      "SpendingEstimateView": {
+        "additionalProperties": false,
+        "description": "A model's rough number at a click (decision 12): the works, each\nasked once, one question's estimate and the whole.",
+        "properties": {
+          "engine": {
+            "enum": [
+              "anthropic",
+              "openai",
+              "openrouter"
+            ],
+            "title": "Engine",
+            "type": "string"
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate"
+          },
+          "model": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "per_question": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Per Question"
+          },
+          "task": {
+            "enum": [
+              "cover_observation",
+              "description_rewrite"
+            ],
+            "title": "Task",
+            "type": "string"
+          },
+          "works": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "task",
+          "engine",
+          "model",
+          "works",
+          "per_question",
+          "estimate"
+        ],
+        "title": "SpendingEstimateView",
+        "type": "object"
+      },
+      "SpendingReachedView": {
+        "additionalProperties": false,
+        "description": "Where the monthly limit stopped questions this month: when the first\ndid not fit (null when only a question larger than the whole limit was\nrefused), the UTC month start they resume at, how many wait, and the\nlargest worst case refused as more than the whole limit.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "left_out": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Left Out",
+            "type": "integer"
+          },
+          "resumes_at": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Resumes At",
+            "type": "integer"
+          },
+          "too_large": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Too Large"
+          }
+        },
+        "required": [
+          "at",
+          "resumes_at",
+          "left_out",
+          "too_large"
+        ],
+        "title": "SpendingReachedView",
+        "type": "object"
+      },
+      "SpendingReadView": {
+        "additionalProperties": false,
+        "description": "The questions the read under way has sent, and what they cost.",
+        "properties": {
+          "cost": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Cost",
+            "type": "integer"
+          },
+          "questions": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Questions",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "questions",
+          "cost"
+        ],
+        "title": "SpendingReadView",
+        "type": "object"
+      },
+      "SpendingTasteView": {
+        "additionalProperties": false,
+        "description": "One taste profile build's estimate, and whether the last cover\nsuggestion due was held for the monthly limit (decision 16).",
+        "properties": {
+          "build": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build"
+          },
+          "suggestions_held": {
+            "title": "Suggestions Held",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "build",
+          "suggestions_held"
+        ],
+        "title": "SpendingTasteView",
+        "type": "object"
+      },
+      "SpendingUnconfirmedView": {
+        "additionalProperties": false,
+        "description": "The month's questions whose cost the service did not confirm, each\ncounted at its worst case, and their amount.",
+        "properties": {
+          "amount": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Amount",
+            "type": "integer"
+          },
+          "questions": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Questions",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "questions",
+          "amount"
+        ],
+        "title": "SpendingUnconfirmedView",
+        "type": "object"
+      },
+      "SpendingWaitingView": {
+        "additionalProperties": false,
+        "description": "The questions that wait for the press or a changed limit (ADR-0120\ndecision 13): covers and descriptions, whether all were left out at the\nlimit rather than held for a read's end, their estimate and whether it\nfits, as the background wake weighs them, and the owner's answer\n'without' while it holds them.",
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "const": "without",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer"
+          },
+          "at_limit": {
+            "title": "At Limit",
+            "type": "boolean"
+          },
+          "cover_observation": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Cover Observation",
+            "type": "integer"
+          },
+          "description_rewrite": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Description Rewrite",
+            "type": "integer"
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate"
+          },
+          "fits": {
+            "title": "Fits",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cover_observation",
+          "description_rewrite",
+          "at_limit",
+          "estimate",
+          "fits",
+          "answer"
+        ],
+        "title": "SpendingWaitingView",
         "type": "object"
       },
       "TargetSettings": {
@@ -2355,6 +2755,86 @@
           "endpoint"
         ],
         "title": "TargetSettings",
+        "type": "object"
+      },
+      "TestedDescriptionModel": {
+        "additionalProperties": false,
+        "description": "A tested description model's prices and capability, and its estimate\nfor every work, so choosing it asks first like any other (ADR-0120).",
+        "properties": {
+          "completion_price": {
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Completion Price",
+            "type": "string"
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SpendingEstimateView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model": {
+            "maxLength": 256,
+            "minLength": 3,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,190}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,31})?$",
+            "title": "Model",
+            "type": "string"
+          },
+          "observed_at": {
+            "minimum": 0.0,
+            "title": "Observed At",
+            "type": "integer"
+          },
+          "prompt_price": {
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Prompt Price",
+            "type": "string"
+          },
+          "request_price": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Price"
+          },
+          "structured_outputs": {
+            "const": true,
+            "default": true,
+            "title": "Structured Outputs",
+            "type": "boolean"
+          },
+          "text_input": {
+            "const": true,
+            "default": true,
+            "title": "Text Input",
+            "type": "boolean"
+          },
+          "text_output": {
+            "const": true,
+            "default": true,
+            "title": "Text Output",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "model",
+          "observed_at",
+          "prompt_price",
+          "completion_price",
+          "request_price"
+        ],
+        "title": "TestedDescriptionModel",
         "type": "object"
       },
       "TileImageTokens": {
@@ -3616,6 +4096,21 @@
             ],
             "title": "Family"
           },
+          "spending": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ask",
+                  "without"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spending"
+          },
           "task": {
             "anyOf": [
               {
@@ -4481,7 +4976,7 @@
             "type": "string"
           },
           "schema_version": {
-            "const": "review-case-detail-v22",
+            "const": "review-case-detail-v23",
             "title": "Schema Version",
             "type": "string"
           },
@@ -4946,9 +5441,7 @@
               {
                 "enum": [
                   "matched_book",
-                  "title_and_author",
-                  "linked_book",
-                  "linked_title_and_author"
+                  "title_and_author"
                 ],
                 "type": "string"
               },
@@ -5220,7 +5713,12 @@
                 "type": "string"
               },
               {
-                "const": "daily_limit",
+                "enum": [
+                  "daily_limit",
+                  "spending_limit",
+                  "spending_held",
+                  "unconfirmed_charges"
+                ],
                 "type": "string"
               },
               {
@@ -5356,8 +5854,6 @@
               "verified_manifestation_match",
               "verified_work_match",
               "title_creator_work_match",
-              "owner_link_match",
-              "owner_link_anchor_match",
               "plausible_match",
               "unknown",
               "conflict"
@@ -6979,6 +7475,18 @@
             "title": "Destination",
             "type": "string"
           },
+          "expected_decision_id": {
+            "anyOf": [
+              {
+                "pattern": "^human_decision_[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Decision Id"
+          },
           "offered_alternatives_digest": {
             "pattern": "^[0-9a-f]{64}$",
             "title": "Offered Alternatives Digest",
@@ -7102,6 +7610,9 @@
                   "unavailable",
                   "invalid_output",
                   "daily_limit",
+                  "spending_limit",
+                  "spending_held",
+                  "unconfirmed_charges",
                   "interrupted"
                 ],
                 "type": "string"
@@ -7417,6 +7928,11 @@
             "title": "Authors",
             "type": "array"
           },
+          "files_not_shown": {
+            "minimum": 0.0,
+            "title": "Files Not Shown",
+            "type": "integer"
+          },
           "format_reason": {
             "anyOf": [
               {
@@ -7443,11 +7959,16 @@
             "title": "Kind",
             "type": "string"
           },
+          "links_not_shown": {
+            "minimum": 0.0,
+            "title": "Links Not Shown",
+            "type": "integer"
+          },
           "members": {
             "items": {
               "$ref": "#/components/schemas/_DuplicateMember"
             },
-            "maxItems": 5000,
+            "maxItems": 10050,
             "minItems": 2,
             "title": "Members",
             "type": "array"
@@ -7462,7 +7983,8 @@
               "format",
               "longer",
               "larger",
-              "tie"
+              "tie",
+              "only_item"
             ],
             "title": "Reason",
             "type": "string"
@@ -7497,9 +8019,11 @@
         },
         "required": [
           "authors",
+          "files_not_shown",
           "format_reason",
           "key",
           "kind",
+          "links_not_shown",
           "members",
           "reason",
           "recommended",
@@ -7524,6 +8048,15 @@
               }
             ],
             "title": "Asin"
+          },
+          "authors": {
+            "items": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Authors",
+            "type": "array"
           },
           "format": {
             "maxLength": 16,
@@ -7570,6 +8103,19 @@
             "title": "Library Display Name",
             "type": "string"
           },
+          "link_to": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link To"
+          },
           "narrators": {
             "items": {
               "maxLength": 2048,
@@ -7580,8 +8126,17 @@
             "type": "array"
           },
           "path": {
-            "maxLength": 4096,
+            "maxLength": 8192,
             "title": "Path",
+            "type": "string"
+          },
+          "placement": {
+            "enum": [
+              "item",
+              "inside_item",
+              "not_added"
+            ],
+            "title": "Placement",
             "type": "string"
           },
           "publisher": {
@@ -7612,6 +8167,19 @@
             ],
             "title": "Running Seconds"
           },
+          "same_as": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Same As"
+          },
           "size_bytes": {
             "anyOf": [
               {
@@ -7623,6 +8191,18 @@
               }
             ],
             "title": "Size Bytes"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
           },
           "tracks": {
             "minimum": 1.0,
@@ -7644,18 +8224,23 @@
         },
         "required": [
           "asin",
+          "authors",
           "format",
           "isbn",
           "key",
           "language",
           "library",
           "library_display_name",
+          "link_to",
           "narrators",
           "path",
+          "placement",
           "publisher",
           "read",
           "running_seconds",
+          "same_as",
           "size_bytes",
+          "title",
           "tracks",
           "year"
         ],
@@ -7728,6 +8313,16 @@
         "additionalProperties": false,
         "description": "Works held more than once, computed on each read (#1342).\n\nPer-tier counts are the browser's, from `groups`, so they always match\nthe groups shown. Nothing here writes or stores anything.",
         "properties": {
+          "comparison": {
+            "enum": [
+              "finished",
+              "in_progress",
+              "not_started",
+              "none"
+            ],
+            "title": "Comparison",
+            "type": "string"
+          },
           "groups": {
             "items": {
               "$ref": "#/components/schemas/_DuplicateGroup"
@@ -7749,6 +8344,11 @@
             "title": "Match",
             "type": "string"
           },
+          "no_main_file": {
+            "minimum": 0.0,
+            "title": "No Main File",
+            "type": "integer"
+          },
           "pairs": {
             "items": {
               "$ref": "#/components/schemas/_DuplicatePair"
@@ -7766,18 +8366,26 @@
             "type": "array"
           },
           "schema_version": {
-            "const": "review-duplicates-v1",
+            "const": "review-duplicates-v2",
             "title": "Schema Version",
             "type": "string"
+          },
+          "unread_files": {
+            "minimum": 0.0,
+            "title": "Unread Files",
+            "type": "integer"
           }
         },
         "required": [
+          "comparison",
           "groups",
           "left_out",
           "match",
+          "no_main_file",
           "pairs",
           "resolved",
-          "schema_version"
+          "schema_version",
+          "unread_files"
         ],
         "title": "_DuplicatesResponse",
         "type": "object"
@@ -8229,6 +8837,257 @@
         "title": "_FieldPin",
         "type": "object"
       },
+      "_FileCensusFile": {
+        "additionalProperties": false,
+        "description": "One file to check. A character that cannot be shown is U+FFFD.",
+        "properties": {
+          "folder": {
+            "maxLength": 4096,
+            "title": "Folder",
+            "type": "string"
+          },
+          "item_title": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Item Title"
+          },
+          "key": {
+            "maxLength": 32,
+            "title": "Key",
+            "type": "string"
+          },
+          "mount": {
+            "maxLength": 32,
+            "title": "Mount",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 4096,
+            "title": "Name",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "several_in_item",
+              "name_unreadable",
+              "format_not_read",
+              "audiobooks_only",
+              "not_added"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          }
+        },
+        "required": [
+          "folder",
+          "item_title",
+          "key",
+          "mount",
+          "name",
+          "reason",
+          "size"
+        ],
+        "title": "_FileCensusFile",
+        "type": "object"
+      },
+      "_FileCensusMount": {
+        "additionalProperties": false,
+        "description": "One mount's figures, or one library's with no mount. `files` and\n`added` are null until the mount is counted.",
+        "properties": {
+          "added": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Added"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "files": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Files"
+          },
+          "hidden_folders": {
+            "minimum": 0.0,
+            "title": "Hidden Folders",
+            "type": "integer"
+          },
+          "key": {
+            "maxLength": 32,
+            "title": "Key",
+            "type": "string"
+          },
+          "libraries": {
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 256,
+            "title": "Libraries",
+            "type": "array"
+          },
+          "links": {
+            "minimum": 0.0,
+            "title": "Links",
+            "type": "integer"
+          },
+          "recent": {
+            "minimum": 0.0,
+            "title": "Recent",
+            "type": "integer"
+          },
+          "service_path": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Path"
+          },
+          "state": {
+            "enum": [
+              "waiting",
+              "counting",
+              "ready",
+              "partial",
+              "unavailable",
+              "folder_mismatch",
+              "no_mount"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "unknown": {
+            "minimum": 0.0,
+            "title": "Unknown",
+            "type": "integer"
+          },
+          "unreadable_folders": {
+            "minimum": 0.0,
+            "title": "Unreadable Folders",
+            "type": "integer"
+          },
+          "works": {
+            "minimum": 0.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "added",
+          "checked_at",
+          "files",
+          "hidden_folders",
+          "key",
+          "libraries",
+          "links",
+          "recent",
+          "service_path",
+          "state",
+          "unknown",
+          "unreadable_folders",
+          "works"
+        ],
+        "title": "_FileCensusMount",
+        "type": "object"
+      },
+      "_FileCensusResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/_FileCensusFile"
+            },
+            "maxItems": 100,
+            "title": "Files",
+            "type": "array"
+          },
+          "listed": {
+            "minimum": 0.0,
+            "title": "Listed",
+            "type": "integer"
+          },
+          "mounts": {
+            "items": {
+              "$ref": "#/components/schemas/_FileCensusMount"
+            },
+            "maxItems": 256,
+            "title": "Mounts",
+            "type": "array"
+          },
+          "page": {
+            "minimum": 1.0,
+            "title": "Page",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": "review-file-census-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "total": {
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "files",
+          "listed",
+          "mounts",
+          "page",
+          "schema_version",
+          "total"
+        ],
+        "title": "_FileCensusResponse",
+        "type": "object"
+      },
       "_FileHealthCount": {
         "additionalProperties": false,
         "properties": {
@@ -8260,6 +9119,7 @@
               "format_not_prepared",
               "files_not_located",
               "ebook_shape_not_prepared",
+              "several_ebook_files",
               "title_unreadable"
             ],
             "title": "Kind",
@@ -8302,6 +9162,7 @@
               "format_not_prepared",
               "files_not_located",
               "ebook_shape_not_prepared",
+              "several_ebook_files",
               "title_unreadable"
             ],
             "title": "Reason",
@@ -8381,7 +9242,7 @@
             "items": {
               "$ref": "#/components/schemas/_FileHealthCount"
             },
-            "maxItems": 27,
+            "maxItems": 28,
             "title": "Counts",
             "type": "array"
           },
@@ -8520,6 +9381,1213 @@
           "title"
         ],
         "title": "_FileHealthWork",
+        "type": "object"
+      },
+      "_GenreApplyActivity": {
+        "additionalProperties": false,
+        "description": "Where Activity shows a press's own row: the Activity search and days\nthat find it (#1347).",
+        "properties": {
+          "q": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Q",
+            "type": "string"
+          },
+          "range_days": {
+            "enum": [
+              30,
+              90
+            ],
+            "title": "Range Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "q",
+          "range_days"
+        ],
+        "title": "_GenreApplyActivity",
+        "type": "object"
+      },
+      "_GenreApplyOffer": {
+        "additionalProperties": false,
+        "description": "What Apply offers for an answered name: the works the next press\nreaches, the list revision and covered spellings it binds, and the\nlatest press of the same answer.",
+        "properties": {
+          "group_digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Group Digest",
+            "type": "string"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_GenreApplyStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "listing_total": {
+            "minimum": 0.0,
+            "title": "Listing Total",
+            "type": "integer"
+          },
+          "revision": {
+            "maximum": 20000.0,
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "works": {
+            "items": {
+              "$ref": "#/components/schemas/_GenreApplyWork"
+            },
+            "maxItems": 200,
+            "title": "Works",
+            "type": "array"
+          }
+        },
+        "required": [
+          "group_digest",
+          "latest",
+          "listing_total",
+          "revision",
+          "works"
+        ],
+        "title": "_GenreApplyOffer",
+        "type": "object"
+      },
+      "_GenreApplyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "group_digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Group Digest",
+            "type": "string"
+          },
+          "library": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Library",
+            "type": "string"
+          },
+          "name_token": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Name Token",
+            "type": "string"
+          },
+          "revision": {
+            "maximum": 20000.0,
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "works": {
+            "items": {
+              "$ref": "#/components/schemas/_GenreApplyWork"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Works",
+            "type": "array"
+          }
+        },
+        "required": [
+          "group_digest",
+          "library",
+          "name_token",
+          "revision",
+          "works"
+        ],
+        "title": "_GenreApplyRequest",
+        "type": "object"
+      },
+      "_GenreApplyResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "activity": {
+            "$ref": "#/components/schemas/_GenreApplyActivity"
+          },
+          "application_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Application Id",
+            "type": "string"
+          },
+          "changed": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Changed",
+            "type": "integer"
+          },
+          "chosen": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Chosen",
+            "type": "integer"
+          },
+          "finished": {
+            "title": "Finished",
+            "type": "boolean"
+          },
+          "listed": {
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "Listed",
+            "type": "integer"
+          },
+          "not_changed": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Not Changed",
+            "type": "integer"
+          },
+          "replayed": {
+            "title": "Replayed",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "const": "genre-answer-application-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "skipped": {
+            "$ref": "#/components/schemas/_GenreApplySkipped"
+          },
+          "stopped": {
+            "anyOf": [
+              {
+                "const": "genre_list_changed",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped"
+          },
+          "stopped_connection": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Stopped Connection",
+            "type": "integer"
+          },
+          "writing": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Writing",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "activity",
+          "application_id",
+          "changed",
+          "chosen",
+          "finished",
+          "listed",
+          "not_changed",
+          "skipped",
+          "stopped",
+          "stopped_connection",
+          "writing",
+          "replayed",
+          "schema_version"
+        ],
+        "title": "_GenreApplyResponse",
+        "type": "object"
+      },
+      "_GenreApplySkipped": {
+        "additionalProperties": false,
+        "properties": {
+          "changed": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Changed",
+            "type": "integer"
+          },
+          "full": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Full",
+            "type": "integer"
+          },
+          "no_case": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "No Case",
+            "type": "integer"
+          },
+          "no_other_genre": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "No Other Genre",
+            "type": "integer"
+          },
+          "no_permission": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "No Permission",
+            "type": "integer"
+          },
+          "pinned": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Pinned",
+            "type": "integer"
+          },
+          "preparing": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Preparing",
+            "type": "integer"
+          },
+          "yours": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Yours",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "changed",
+          "full",
+          "no_case",
+          "no_other_genre",
+          "no_permission",
+          "pinned",
+          "preparing",
+          "yours"
+        ],
+        "title": "_GenreApplySkipped",
+        "type": "object"
+      },
+      "_GenreApplyStatus": {
+        "additionalProperties": false,
+        "description": "One press's counts: decided and skipped works, where each chosen\nwork's write stands, and where Activity shows its row (#1347).",
+        "properties": {
+          "activity": {
+            "$ref": "#/components/schemas/_GenreApplyActivity"
+          },
+          "application_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Application Id",
+            "type": "string"
+          },
+          "changed": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Changed",
+            "type": "integer"
+          },
+          "chosen": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Chosen",
+            "type": "integer"
+          },
+          "finished": {
+            "title": "Finished",
+            "type": "boolean"
+          },
+          "listed": {
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "Listed",
+            "type": "integer"
+          },
+          "not_changed": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Not Changed",
+            "type": "integer"
+          },
+          "skipped": {
+            "$ref": "#/components/schemas/_GenreApplySkipped"
+          },
+          "stopped": {
+            "anyOf": [
+              {
+                "const": "genre_list_changed",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped"
+          },
+          "stopped_connection": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Stopped Connection",
+            "type": "integer"
+          },
+          "writing": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Writing",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "activity",
+          "application_id",
+          "changed",
+          "chosen",
+          "finished",
+          "listed",
+          "not_changed",
+          "skipped",
+          "stopped",
+          "stopped_connection",
+          "writing"
+        ],
+        "title": "_GenreApplyStatus",
+        "type": "object"
+      },
+      "_GenreApplyWork": {
+        "additionalProperties": false,
+        "description": "One work a press of Apply reaches, by its address and listed case.",
+        "properties": {
+          "connection": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Connection",
+            "type": "string"
+          },
+          "item_id": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Item Id",
+            "type": "string"
+          },
+          "review_case_id": {
+            "anyOf": [
+              {
+                "pattern": "^review_case_[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Case Id"
+          }
+        },
+        "required": [
+          "connection",
+          "item_id",
+          "review_case_id"
+        ],
+        "title": "_GenreApplyWork",
+        "type": "object"
+      },
+      "_GenreListChangeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "change": {
+            "enum": [
+              "map_name",
+              "leave_out",
+              "make_unknown",
+              "undo_name",
+              "add_genre",
+              "rename_genre",
+              "remove_genre",
+              "undo_genre"
+            ],
+            "title": "Change",
+            "type": "string"
+          },
+          "genre_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Genre Id"
+          },
+          "genres": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                },
+                "maxItems": 2,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Genres"
+          },
+          "library": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Library",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "name_token": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name Token"
+          },
+          "replace": {
+            "default": false,
+            "title": "Replace",
+            "type": "boolean"
+          },
+          "revision": {
+            "maximum": 20000.0,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "change",
+          "library",
+          "revision"
+        ],
+        "title": "_GenreListChangeRequest",
+        "type": "object"
+      },
+      "_GenreListChangeResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "library": {
+            "maxLength": 512,
+            "title": "Library",
+            "type": "string"
+          },
+          "replayed": {
+            "title": "Replayed",
+            "type": "boolean"
+          },
+          "restarted": {
+            "minimum": 0.0,
+            "title": "Restarted",
+            "type": "integer"
+          },
+          "revision": {
+            "maximum": 20000.0,
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": "genre-list-change-v1",
+            "title": "Schema Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "library",
+          "replayed",
+          "restarted",
+          "revision",
+          "schema_version"
+        ],
+        "title": "_GenreListChangeResponse",
+        "type": "object"
+      },
+      "_GenreListGenre": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "starter_name": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starter Name"
+          },
+          "state": {
+            "enum": [
+              "starter",
+              "renamed",
+              "added",
+              "removed"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "works": {
+            "minimum": 0.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "starter_name",
+          "state",
+          "works"
+        ],
+        "title": "_GenreListGenre",
+        "type": "object"
+      },
+      "_GenreListLibrary": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "maxLength": 512,
+            "title": "Label",
+            "type": "string"
+          },
+          "library": {
+            "maxLength": 512,
+            "title": "Library",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "library"
+        ],
+        "title": "_GenreListLibrary",
+        "type": "object"
+      },
+      "_GenreListName": {
+        "additionalProperties": false,
+        "properties": {
+          "meaning": {
+            "discriminator": {
+              "mapping": {
+                "genres": "#/components/schemas/_GenreMeaningGenres",
+                "left_out": "#/components/schemas/_GenreMeaningLeftOut",
+                "unknown": "#/components/schemas/_GenreMeaningUnknown"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/_GenreMeaningGenres"
+              },
+              {
+                "$ref": "#/components/schemas/_GenreMeaningLeftOut"
+              },
+              {
+                "$ref": "#/components/schemas/_GenreMeaningUnknown"
+              }
+            ],
+            "title": "Meaning"
+          },
+          "mine": {
+            "title": "Mine",
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "starter": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "genres": "#/components/schemas/_GenreMeaningGenres",
+                    "left_out": "#/components/schemas/_GenreMeaningLeftOut",
+                    "unknown": "#/components/schemas/_GenreMeaningUnknown"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/_GenreMeaningGenres"
+                  },
+                  {
+                    "$ref": "#/components/schemas/_GenreMeaningLeftOut"
+                  },
+                  {
+                    "$ref": "#/components/schemas/_GenreMeaningUnknown"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starter"
+          },
+          "token": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Token",
+            "type": "string"
+          },
+          "works": {
+            "minimum": 0.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "meaning",
+          "mine",
+          "name",
+          "starter",
+          "token",
+          "works"
+        ],
+        "title": "_GenreListName",
+        "type": "object"
+      },
+      "_GenreListResponse": {
+        "additionalProperties": false,
+        "description": "One library's genre list, its names and its unknown names (#1347).",
+        "properties": {
+          "genres": {
+            "items": {
+              "$ref": "#/components/schemas/_GenreListGenre"
+            },
+            "maxItems": 2100,
+            "title": "Genres",
+            "type": "array"
+          },
+          "libraries": {
+            "items": {
+              "$ref": "#/components/schemas/_GenreListLibrary"
+            },
+            "maxItems": 256,
+            "title": "Libraries",
+            "type": "array"
+          },
+          "library": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Library"
+          },
+          "names": {
+            "items": {
+              "$ref": "#/components/schemas/_GenreListName"
+            },
+            "maxItems": 2700,
+            "title": "Names",
+            "type": "array"
+          },
+          "owner_rows": {
+            "maximum": 2000.0,
+            "minimum": 0.0,
+            "title": "Owner Rows",
+            "type": "integer"
+          },
+          "revision": {
+            "maximum": 20000.0,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": "review-genre-list-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "unknown": {
+            "$ref": "#/components/schemas/_GenreUnknownNames"
+          }
+        },
+        "required": [
+          "genres",
+          "library",
+          "libraries",
+          "names",
+          "owner_rows",
+          "revision",
+          "schema_version",
+          "unknown"
+        ],
+        "title": "_GenreListResponse",
+        "type": "object"
+      },
+      "_GenreMeaningGenres": {
+        "additionalProperties": false,
+        "properties": {
+          "genres": {
+            "items": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 1,
+            "title": "Genres",
+            "type": "array"
+          },
+          "kind": {
+            "const": "genres",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "genres",
+          "kind"
+        ],
+        "title": "_GenreMeaningGenres",
+        "type": "object"
+      },
+      "_GenreMeaningLeftOut": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "left_out",
+            "title": "Kind",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "yours",
+              "format",
+              "too_broad",
+              "says_nothing",
+              "different_things",
+              "subject",
+              "place_language"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "title": "_GenreMeaningLeftOut",
+        "type": "object"
+      },
+      "_GenreMeaningUnknown": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "unknown",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "_GenreMeaningUnknown",
+        "type": "object"
+      },
+      "_GenreSearchName": {
+        "additionalProperties": false,
+        "properties": {
+          "meaning": {
+            "discriminator": {
+              "mapping": {
+                "genres": "#/components/schemas/_GenreMeaningGenres",
+                "left_out": "#/components/schemas/_GenreMeaningLeftOut",
+                "unknown": "#/components/schemas/_GenreMeaningUnknown"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/_GenreMeaningGenres"
+              },
+              {
+                "$ref": "#/components/schemas/_GenreMeaningLeftOut"
+              },
+              {
+                "$ref": "#/components/schemas/_GenreMeaningUnknown"
+              }
+            ],
+            "title": "Meaning"
+          },
+          "mine": {
+            "title": "Mine",
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "token": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Token",
+            "type": "string"
+          },
+          "works": {
+            "minimum": 0.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "meaning",
+          "mine",
+          "name",
+          "token",
+          "works"
+        ],
+        "title": "_GenreSearchName",
+        "type": "object"
+      },
+      "_GenreSearchResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "exact_genre_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exact Genre Id"
+          },
+          "exact_token": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exact Token"
+          },
+          "genres": {
+            "items": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "maxItems": 2100,
+            "title": "Genres",
+            "type": "array"
+          },
+          "library": {
+            "maxLength": 512,
+            "title": "Library",
+            "type": "string"
+          },
+          "names": {
+            "items": {
+              "$ref": "#/components/schemas/_GenreSearchName"
+            },
+            "maxItems": 40,
+            "title": "Names",
+            "type": "array"
+          },
+          "names_total": {
+            "minimum": 0.0,
+            "title": "Names Total",
+            "type": "integer"
+          },
+          "revision": {
+            "maximum": 20000.0,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": "review-genre-search-v1",
+            "title": "Schema Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "exact_genre_id",
+          "exact_token",
+          "genres",
+          "library",
+          "names",
+          "names_total",
+          "revision",
+          "schema_version"
+        ],
+        "title": "_GenreSearchResponse",
+        "type": "object"
+      },
+      "_GenreUnknownName": {
+        "additionalProperties": false,
+        "properties": {
+          "held": {
+            "minimum": 0.0,
+            "title": "Held",
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "offered": {
+            "minimum": 0.0,
+            "title": "Offered",
+            "type": "integer"
+          },
+          "token": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "held",
+          "name",
+          "offered",
+          "token"
+        ],
+        "title": "_GenreUnknownName",
+        "type": "object"
+      },
+      "_GenreUnknownNames": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          },
+          "names": {
+            "items": {
+              "$ref": "#/components/schemas/_GenreUnknownName"
+            },
+            "maxItems": 100,
+            "title": "Names",
+            "type": "array"
+          },
+          "total": {
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cursor",
+          "names",
+          "total"
+        ],
+        "title": "_GenreUnknownNames",
+        "type": "object"
+      },
+      "_GenreUnknownResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          },
+          "library": {
+            "maxLength": 512,
+            "title": "Library",
+            "type": "string"
+          },
+          "names": {
+            "items": {
+              "$ref": "#/components/schemas/_GenreUnknownName"
+            },
+            "maxItems": 100,
+            "title": "Names",
+            "type": "array"
+          },
+          "revision": {
+            "maximum": 20000.0,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": "review-genre-unknown-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "total": {
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cursor",
+          "library",
+          "names",
+          "revision",
+          "schema_version",
+          "total"
+        ],
+        "title": "_GenreUnknownResponse",
+        "type": "object"
+      },
+      "_GenreWork": {
+        "additionalProperties": false,
+        "properties": {
+          "authors": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Authors",
+            "type": "array"
+          },
+          "connection": {
+            "maxLength": 512,
+            "title": "Connection",
+            "type": "string"
+          },
+          "item_id": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Item Id",
+            "type": "string"
+          },
+          "review_case_id": {
+            "anyOf": [
+              {
+                "pattern": "^review_case_[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Case Id"
+          },
+          "title": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "work_id": {
+            "pattern": "^library_work_[0-9a-f]{64}$",
+            "title": "Work Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "authors",
+          "connection",
+          "item_id",
+          "review_case_id",
+          "title",
+          "work_id"
+        ],
+        "title": "_GenreWork",
+        "type": "object"
+      },
+      "_GenreWorksResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "apply": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_GenreApplyOffer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "library": {
+            "maxLength": 512,
+            "title": "Library",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "review-genre-works-v2",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "total": {
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          },
+          "works": {
+            "items": {
+              "$ref": "#/components/schemas/_GenreWork"
+            },
+            "maxItems": 4,
+            "title": "Works",
+            "type": "array"
+          }
+        },
+        "required": [
+          "apply",
+          "library",
+          "schema_version",
+          "total",
+          "works"
+        ],
+        "title": "_GenreWorksResponse",
         "type": "object"
       },
       "_GenresQualification": {
@@ -8917,6 +10985,18 @@
               }
             ],
             "title": "Kept From"
+          },
+          "kept_unoffered": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kept Unoffered"
           },
           "kind": {
             "enum": [
@@ -11156,6 +13236,21 @@
             ],
             "title": "Family"
           },
+          "spending": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ask",
+                  "without"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spending"
+          },
           "task": {
             "anyOf": [
               {
@@ -11249,6 +13344,21 @@
               }
             ],
             "title": "Model"
+          },
+          "spending": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ask",
+                  "without"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spending"
           },
           "task": {
             "default": "cover_observation",
@@ -13104,9 +15214,6 @@
                   "$ref": "#/components/schemas/_ImprintEbookQualification"
                 },
                 {
-                  "$ref": "#/components/schemas/_SubtitleReplaceEbookQualification"
-                },
-                {
                   "$ref": "#/components/schemas/_SeriesEditEbookQualification"
                 },
                 {
@@ -13244,9 +15351,6 @@
                 },
                 {
                   "$ref": "#/components/schemas/_ImprintEbookQualification"
-                },
-                {
-                  "$ref": "#/components/schemas/_SubtitleReplaceEbookQualification"
                 },
                 {
                   "$ref": "#/components/schemas/_SeriesEditEbookQualification"
@@ -13754,7 +15858,7 @@
             "items": {
               "$ref": "#/components/schemas/_PreparationTriggerRecord"
             },
-            "maxItems": 8,
+            "maxItems": 9,
             "minItems": 1,
             "title": "Triggers",
             "type": "array"
@@ -14269,7 +16373,8 @@
               "automatic_confirmed",
               "matching_changed",
               "book_linked",
-              "reviewer_changed"
+              "reviewer_changed",
+              "source_added"
             ],
             "title": "Trigger",
             "type": "string"
@@ -16257,7 +18362,7 @@
       },
       "_ReviewerPause": {
         "additionalProperties": false,
-        "description": "A reviewer service paused after it refused for credit (#2279):\n`next_check_at` is when its next question goes through, null when no\nfailed cover comparison a projection will reach waits on it.",
+        "description": "A reviewer service paused after it refused for credit (#2279), or,\nwhile a monthly limit is set, after 3 questions in a row whose cost it did\nnot confirm (ADR-0120): `next_check_at` is when its next question goes\nthrough, null when no failed cover comparison a projection will reach\nwaits on it.",
         "properties": {
           "next_check_at": {
             "anyOf": [
@@ -16275,7 +18380,8 @@
           "reason": {
             "enum": [
               "quota_exhausted",
-              "spend_limit_reached"
+              "spend_limit_reached",
+              "unconfirmed_charges"
             ],
             "title": "Reason",
             "type": "string"
@@ -16324,6 +18430,21 @@
             "minimum": 1.0,
             "title": "Expected Revision",
             "type": "integer"
+          },
+          "spending": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ask",
+                  "without"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spending"
           },
           "task": {
             "default": "cover_observation",
@@ -16450,6 +18571,50 @@
           "target_state"
         ],
         "title": "_RichFieldPreviewResponse",
+        "type": "object"
+      },
+      "_RunningBuild": {
+        "additionalProperties": false,
+        "description": "What Settings says is running: `version` only for a tagged release.",
+        "properties": {
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "licence_url": {
+            "title": "Licence Url",
+            "type": "string"
+          },
+          "source_url": {
+            "title": "Source Url",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "version",
+          "commit",
+          "source_url",
+          "licence_url"
+        ],
+        "title": "_RunningBuild",
         "type": "object"
       },
       "_SelectedDescriptionAdvice": {
@@ -16847,6 +19012,54 @@
         "title": "_SidecarsDisagree",
         "type": "object"
       },
+      "_SpendingAskRequest": {
+        "additionalProperties": false,
+        "description": "The press, Ask until the limit, at the limit revision the owner saw\n(ADR-0120 decision 13).",
+        "properties": {
+          "expected_revision": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_revision"
+        ],
+        "title": "_SpendingAskRequest",
+        "type": "object"
+      },
+      "_SpendingLimitRequest": {
+        "additionalProperties": false,
+        "description": "The monthly limit in whole US dollars, or null for none, at the\nrevision the owner saw (ADR-0120).",
+        "properties": {
+          "expected_revision": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 10000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          }
+        },
+        "required": [
+          "limit",
+          "expected_revision"
+        ],
+        "title": "_SpendingLimitRequest",
+        "type": "object"
+      },
       "_SubtitleFillQualification": {
         "additionalProperties": false,
         "properties": {
@@ -16884,7 +19097,10 @@
             "type": "string"
           },
           "option": {
-            "const": "fill_empty",
+            "enum": [
+              "fill_empty",
+              "replace_descriptive"
+            ],
             "title": "Option",
             "type": "string"
           }
@@ -16898,59 +19114,6 @@
           "option"
         ],
         "title": "_SubtitleFillQualification",
-        "type": "object"
-      },
-      "_SubtitleReplaceEbookQualification": {
-        "additionalProperties": false,
-        "properties": {
-          "automatic_available": {
-            "const": false,
-            "title": "Automatic Available",
-            "type": "boolean"
-          },
-          "candidate_sha256": {
-            "pattern": "^[0-9a-f]{64}$",
-            "title": "Candidate Sha256",
-            "type": "string"
-          },
-          "disposition": {
-            "const": "not_qualified",
-            "title": "Disposition",
-            "type": "string"
-          },
-          "field": {
-            "const": "subtitle",
-            "title": "Field",
-            "type": "string"
-          },
-          "operation_scope": {
-            "enum": [
-              "none",
-              "fill",
-              "fill_or_replace",
-              "fill_or_respell",
-              "preserve",
-              "add",
-              "replace"
-            ],
-            "title": "Operation Scope",
-            "type": "string"
-          },
-          "option": {
-            "const": "replace_descriptive",
-            "title": "Option",
-            "type": "string"
-          }
-        },
-        "required": [
-          "operation_scope",
-          "candidate_sha256",
-          "automatic_available",
-          "disposition",
-          "field",
-          "option"
-        ],
-        "title": "_SubtitleReplaceEbookQualification",
         "type": "object"
       },
       "_SubtitleSplitQualification": {
@@ -18093,6 +20256,16 @@
             "title": "Asked Again",
             "type": "integer"
           },
+          "changed_options": {
+            "items": {
+              "const": "genres_add_tidies",
+              "type": "string"
+            },
+            "maxItems": 1,
+            "title": "Changed Options",
+            "type": "array",
+            "uniqueItems": true
+          },
           "kept": {
             "minimum": 0.0,
             "title": "Kept",
@@ -18167,7 +20340,8 @@
           "writes_kept_for_readback",
           "added_destinations",
           "restore_point_kept",
-          "reset"
+          "reset",
+          "changed_options"
         ],
         "title": "_UpgradeNotice",
         "type": "object"
@@ -18186,8 +20360,8 @@
             ]
           },
           "schema_version": {
-            "const": "upgrade-notice-v5",
-            "default": "upgrade-notice-v5",
+            "const": "upgrade-notice-v6",
+            "default": "upgrade-notice-v6",
             "title": "Schema Version",
             "type": "string"
           }
@@ -18415,6 +20589,23 @@
                 }
               ],
               "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "result",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "stopped",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Result"
             }
           },
           {
@@ -21978,6 +24169,84 @@
         "summary": "Library Duplicates"
       }
     },
+    "/api/v1/library/file-census": {
+      "get": {
+        "description": "Read-only: the book files on disk Audiobookshelf has not added.",
+        "operationId": "library_file_census_api_v1_library_file_census_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_FileCensusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Library File Census"
+      }
+    },
     "/api/v1/library/file-health": {
       "get": {
         "description": "Read-only: works with something wrong with their files (#1343).",
@@ -22017,6 +24286,7 @@
                     "format_not_prepared",
                     "files_not_located",
                     "ebook_shape_not_prepared",
+                    "several_ebook_files",
                     "title_unreadable"
                   ],
                   "type": "string"
@@ -22038,6 +24308,41 @@
               "minimum": 1,
               "title": "Page",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "library",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Library"
             }
           }
         ],
@@ -22549,6 +24854,864 @@
           }
         ],
         "summary": "Owner Link Preview"
+      }
+    },
+    "/api/v1/library/genres": {
+      "get": {
+        "description": "One library's genres, names and unknown names; the first by label\nwhen none is named.",
+        "operationId": "library_genres_api_v1_library_genres_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "library",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Library"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_GenreListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Library Genres"
+      }
+    },
+    "/api/v1/library/genres/applications/{application_id}/retry": {
+      "post": {
+        "description": "Try once more the writes of one press that stopped because\nAudiobookshelf did not answer.",
+        "operationId": "retry_genre_answer_api_v1_library_genres_applications__application_id__retry_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "application_id",
+            "required": true,
+            "schema": {
+              "title": "Application Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-csrf-token",
+            "required": true,
+            "schema": {
+              "title": "X-Csrf-Token",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact identity of the installed authenticated browser build.",
+            "in": "header",
+            "name": "x-ml-build-identity",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_GenreApplyResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Retry Genre Answer"
+      }
+    },
+    "/api/v1/library/genres/apply": {
+      "post": {
+        "description": "Write the owner's answer for a name to the works one press listed,\nas one ordinary owner decision each; pinned works and works the owner\nchanged are skipped and counted (#1347).",
+        "operationId": "apply_genre_answer_api_v1_library_genres_apply_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-csrf-token",
+            "required": true,
+            "schema": {
+              "title": "X-Csrf-Token",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "idempotency-key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 16,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact identity of the installed authenticated browser build.",
+            "in": "header",
+            "name": "x-ml-build-identity",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_GenreApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_GenreApplyResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Apply Genre Answer"
+      }
+    },
+    "/api/v1/library/genres/changes": {
+      "post": {
+        "description": "Keep one change to a library's genre list; nothing is written to a work.",
+        "operationId": "change_genre_list_api_v1_library_genres_changes_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-csrf-token",
+            "required": true,
+            "schema": {
+              "title": "X-Csrf-Token",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "idempotency-key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 16,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact identity of the installed authenticated browser build.",
+            "in": "header",
+            "name": "x-ml-build-identity",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_GenreListChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_GenreListChangeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Change Genre List"
+      }
+    },
+    "/api/v1/library/genres/search": {
+      "get": {
+        "description": "Genres and names whose folded name holds the folded query.",
+        "operationId": "library_genre_search_api_v1_library_genres_search_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "library",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "title": "Library",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "maxLength": 2048,
+              "minLength": 1,
+              "title": "Q",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_GenreSearchResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Library Genre Search"
+      }
+    },
+    "/api/v1/library/genres/unknown": {
+      "get": {
+        "description": "A page of unknown names, or one exact name by its opaque token.",
+        "operationId": "library_genre_unknown_api_v1_library_genres_unknown_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "library",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "title": "Library",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "name",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_GenreUnknownResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Library Genre Unknown"
+      }
+    },
+    "/api/v1/library/genres/works": {
+      "get": {
+        "description": "Four works per page holding a name, with any Apply offer on page one.",
+        "operationId": "library_genre_works_api_v1_library_genres_works_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "library",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "title": "Library",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "maximum": 1000000,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_GenreWorksResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Library Genre Works"
       }
     },
     "/api/v1/library/link": {
@@ -28172,7 +31335,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DescriptionModelMetadata"
+                  "$ref": "#/components/schemas/TestedDescriptionModel"
                 }
               }
             },
@@ -29301,6 +32464,310 @@
           }
         ],
         "summary": "Test Taste Model"
+      }
+    },
+    "/api/v1/reviewer-spending": {
+      "get": {
+        "description": "The month's reviewer figures and its limit (ADR-0120).",
+        "operationId": "reviewer_spending_api_v1_reviewer_spending_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewerSpendingView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Reviewer Spending"
+      }
+    },
+    "/api/v1/reviewer-spending/ask": {
+      "post": {
+        "description": "The press: ask the waiting questions until the limit (ADR-0120).",
+        "operationId": "ask_until_the_limit_api_v1_reviewer_spending_ask_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-csrf-token",
+            "required": true,
+            "schema": {
+              "title": "X-Csrf-Token",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact identity of the installed authenticated browser build.",
+            "in": "header",
+            "name": "x-ml-build-identity",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_SpendingAskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewerSpendingView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Ask Until The Limit"
+      }
+    },
+    "/api/v1/reviewer-spending/limit": {
+      "put": {
+        "description": "Set, change or remove the monthly limit (ADR-0120).",
+        "operationId": "write_spending_limit_api_v1_reviewer_spending_limit_put",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-csrf-token",
+            "required": true,
+            "schema": {
+              "title": "X-Csrf-Token",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact identity of the installed authenticated browser build.",
+            "in": "header",
+            "name": "x-ml-build-identity",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_SpendingLimitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewerSpendingView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Write Spending Limit"
       }
     },
     "/api/v1/session/login": {

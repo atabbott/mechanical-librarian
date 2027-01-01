@@ -96,17 +96,13 @@ from .cover_observation import (
 from .cover_packet_semantics import bind_cover_packet, canonical_packet_json
 from .cover_packets import cover_source_reference
 
-CoverPolicyReportSchemaVersion = Literal["cover-policy-report-v6"]
-SCHEMA_VERSION: Final[CoverPolicyReportSchemaVersion] = "cover-policy-report-v6"
+CoverPolicyReportSchemaVersion = Literal["cover-policy-report-v7"]
+SCHEMA_VERSION: Final[CoverPolicyReportSchemaVersion] = "cover-policy-report-v7"
 CoverPolicySchemaVersion = Literal["cover-policy-v2"]
 POLICY_SCHEMA_VERSION: Final[CoverPolicySchemaVersion] = "cover-policy-v2"
 _IDENTITY_OUTCOMES = frozenset(
     {
         "conflict",
-        # Rows only, never elected: the owner-link outcomes are shadow-first
-        # (#1477, S26).
-        "owner_link_anchor_match",
-        "owner_link_match",
         "plausible_match",
         "title_creator_work_match",
         "unknown",
@@ -495,10 +491,15 @@ def _record_title(
 
 
 def _title_conflict(report: MetadataReport) -> bool:
-    """Whether the case's title result is an unresolved choice that may name another book."""
+    """Whether the case's title result is an unresolved choice that may name another book.
+
+    A title #2999 keeps, or an audiobook's written form settles (#2992), while a
+    source names another work still counts: the title is settled, but that
+    source may hold the other work's cover.
+    """
     title = next(
         result
-        for result in evaluate_report(report).results
+        for result in evaluate_report(report, keeps_disputed_titles=False).results
         if result.destination is TargetDestination.TITLE
     )
     return title.outcome is ProposalOutcome.UNRESOLVED_CHOICE and bool(

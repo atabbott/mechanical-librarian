@@ -169,8 +169,10 @@ class ReviewWebConfiguration:
     description_remove_praise: bool = True
     description_automatic_application: bool = False
     # ADR-0096's Book matching level (#1355): which provider records count as
-    # the same book when the owner reviews. Review-only until #1418.
-    work_identity: WorkIdentityLevel = WorkIdentityLevel.IDENTIFIER
+    # the same book when the owner reviews. Automatic uses the wider ones only
+    # to fill an empty description, genre list (#2899) or agreed series
+    # (#1748) until #1418.
+    work_identity: WorkIdentityLevel = WorkIdentityLevel.TITLE_AND_CREATOR
     # The taste profile builder's durable daily request ceiling (#1372 R4).
     cover_taste_build_daily_requests: int = 8
     # The taste judge's durable daily request ceiling (#1372 PR 4, Q6).

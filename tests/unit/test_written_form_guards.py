@@ -3,6 +3,7 @@
 import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.domain import proposal_set
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
@@ -118,8 +119,30 @@ def test_a_name_is_turned_round_as_sources_write_it_with_its_accent() -> None:
     assert _selected_value(result) == ("Charlotte Brontë",)
 
 
-def test_one_source_never_turns_a_name_round(tmp_path) -> None:
+def test_the_books_own_isbn_record_alone_turns_a_name_round() -> None:
+    """#2901: one source turns a name round only when it is the record the
+    book's own ISBN found, stating the name letter for letter."""
     report = _authors_report(("Smith, Jane",), (("Jane Smith",),))
+    result = _result(report, "authors")
+
+    assert result.outcome is ProposalOutcome.PROPOSE_CHANGE
+    assert _selected_value(result) == ("Jane Smith",)
+
+
+def test_one_source_the_books_isbn_did_not_find_never_turns_a_name_round(
+    tmp_path, monkeypatch
+) -> None:
+    """A single record no ISBN lane of this book found is not enough."""
+    report = _authors_report(("Smith, Jane",), (("Jane Smith",),))
+    monkeypatch.setattr(
+        proposal_set, "_target_backed_lookup_contains", lambda *_, **__: False
+    )
+
+    assert _result(report, "authors").outcome is ProposalOutcome.UNRESOLVED_CHOICE
+
+
+def test_one_source_writing_other_letters_never_turns_a_name_round(tmp_path) -> None:
+    report = _authors_report(("Smith, Jane",), (("Jane Smíth",),))
 
     assert _result(report, "authors").outcome is ProposalOutcome.UNRESOLVED_CHOICE
     assert _written(tmp_path, report, "authors", **_CANONICAL) == []
@@ -132,8 +155,15 @@ def test_a_turned_list_is_one_a_source_states() -> None:
     )
     result = _result(report, "authors")
 
-    assert result.outcome is ProposalOutcome.PROPOSE_CHANGE
-    assert _selected_value(result) == ("Jane Smith", "Ann Lee")
+    # Audiobookshelf keeps "ann lee" first, as it spells it, and adds the
+    # turned name after it, so the list the sources state cannot be written in
+    # their order: what could be written moves the first author last, which is
+    # the owner's choice (#2880, #2884).
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert [value.value.value for value in result.alternatives] == [
+        ("Smith, Jane", "ann lee"),
+        ("ann lee", "Jane Smith"),
+    ]
 
 
 @pytest.mark.parametrize(

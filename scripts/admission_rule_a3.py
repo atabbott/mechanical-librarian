@@ -121,6 +121,8 @@ class SeriesItem:
     name: tuple[str, ...]
     sequence: tuple[str, ...] | None
     name_sequence: tuple[str, ...] | None
+    # The source reads the name as part of the book's own title (#3000).
+    in_own_title: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,8 +206,12 @@ original_unresolved = P._bibliographic_unresolved
 same_name = "title_kept" in inspect.signature(original_veto).parameters
 tried = []
 def tokens(value):
-    return list(P._bibliographic_tokens(value))
-def component(selection, targets, alternatives):
+    # A source tree from before bundle 71 names the helper with an underscore.
+    read = getattr(P, "bibliographic_tokens", None) or P._bibliographic_tokens
+    return list(read(value))
+# A source from before #3000 has no such rule.
+own_title = getattr(P, "_series_named_in_title", None)
+def component(selection, targets, alternatives, named=lambda name: False):
     value = P._selected_bibliographic_value(selection, targets, alternatives)
     texts, items = [], []
     if type(value) is str:
@@ -215,6 +221,7 @@ def component(selection, targets, alternatives):
             name, sequence = item.name, item.sequence
             items.append({
                 "name": tokens(name),
+                "in_own_title": named(name),
                 "sequence": None if sequence is None else tokens(sequence),
                 "name_sequence": None if sequence is None
                 else tokens(f"{name} {sequence}")})
@@ -234,12 +241,16 @@ def veto(selections, targets, results, *rest):
     chosen = selected[T.TITLE]
     value = P._selected_bibliographic_value(chosen, targets, alternatives)
     text = value if type(value) is str else None
+    def named(name):
+        return bool(own_title and text and rest[1:]
+                    and own_title(text, name, rest[1]))
     tried.append({
         "title_kind": chosen.kind.value, "title_alternative": chosen.alternative_id,
         "title_tokens": None if text is None else tokens(text), "title_value": text,
         "title_kept": kept,
         "subtitle": component(selected[T.SUBTITLE], targets, alternatives),
-        "series": component(selected[T.SERIES], targets, alternatives),
+        "series": component(
+            selected[T.SERIES], targets, alternatives, named),
         "verdict": verdict})
     return verdict
 P._duplicates_bibliographic_component = veto
@@ -338,6 +349,7 @@ def _component(data: Mapping[str, object]) -> Component:
                 _tokens(item["name"]),
                 _optional_tokens(item["sequence"]),
                 _optional_tokens(item["name_sequence"]),
+                ledger._exact(bool, item["in_own_title"]),
             )
             for item in cast("list[dict[str, object]]", data["items"])
         ),
@@ -460,13 +472,14 @@ def _contains(title: tuple[str, ...], component: tuple[str, ...]) -> bool:
 def _same_name(
     combination: Combination, item: SeriesItem, title: tuple[str, ...]
 ) -> bool:
-    """Main's same-name series exception (#1099) for one series member."""
+    """Main's exceptions for one series member beside a kept title: the name
+    is the title (#1099), or part of the book's own title (#3000)."""
     return (
         combination.title_kind == PRESERVE
         and combination.title_kept
         and combination.series.kind == CANDIDATE
         and combination.series.state in _EMPTY_STATES
-        and item.name == title
+        and (item.name == title or item.in_own_title)
     )
 
 
@@ -774,7 +787,7 @@ def _admitted_values(alternative: Mapping[str, object], destination: str) -> set
 def _stated_series(claims: Sequence[Mapping[str, object]]) -> Value | None:
     """A record's complete series value, paired as main pairs it.
 
-    Mirrors `_series_from_claims`: each name takes the sequence claim beside
+    Mirrors `series_from_claims`: each name takes the sequence claim beside
     it, and None means the record states no usable series value.
     """
     items = [

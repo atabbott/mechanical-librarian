@@ -56,6 +56,7 @@ import {
   renderRoute,
   wholeText,
   loadRouteModules,
+  noLimitSpending,
 } from './fixtures'
 import { formatWhen } from '../src/dates'
 import {
@@ -399,14 +400,13 @@ it('says to restart the service once when Works, the selected work and Attention
     getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(unavailable),
     getAttention: vi.fn(unavailable),
   })
-  const works = await screen.findByText(`Works could not be loaded. ${restartSentence}`)
   const selected = await screen.findByText(/Selected work could not be loaded\./u)
   const rail = await screen.findByRole('complementary', { name: 'Attention queue' })
   const attention = await within(rail).findByText(/Attention could not be loaded\./u)
-  expect(works).toBeVisible()
+  expect(screen.queryByText(/Works could not be loaded/u)).toBeNull()
   // Each failure keeps its own Try again; only the Works failure says to restart.
   expect(selected.textContent.trim()).toBe('Selected work could not be loaded. Try again')
-  expect(attention.textContent).toBe('Attention could not be loaded. Try again')
+  expect(attention.textContent).toBe(`Attention could not be loaded. ${restartSentence} Try again`)
   expect(restartCount()).toBe(1)
 })
 
@@ -430,7 +430,6 @@ it('keeps the restart sentence where a narrow layout hides the Works failure (#1
     getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(unavailable),
     getAttention: vi.fn(unavailable),
   })
-  await screen.findByText(`Works could not be loaded. ${restartSentence}`)
   const selected = await screen.findByText(/Selected work could not be loaded\./u)
   const rail = await screen.findByRole('complementary', { name: 'Attention queue' })
   const attention = await within(rail).findByText(/Attention could not be loaded\./u)
@@ -846,22 +845,20 @@ it('keeps Attention in the Library search scope with its own cursor', async () =
     '/library?lens=all&q=needle&cursor=library-page&attention=open',
     http,
   )
-  expect(await screen.findByRole('button', { name: /^Title · .*, Scoped work$/u })).toBeVisible()
+  expect(await screen.findByRole('button', { name: /^Title, Scoped work$/u })).toBeVisible()
   expect(http.getAttention).toHaveBeenCalledWith(
     { q: 'needle', cursor: undefined },
     expect.any(AbortSignal),
     'foreground',
   )
   await user.click(screen.getByRole('button', { name: 'Load more attention' }))
-  expect(
-    await screen.findByRole('button', { name: /^Title · .*, Later scoped work$/u }),
-  ).toBeVisible()
+  expect(await screen.findByRole('button', { name: /^Title, Later scoped work$/u })).toBeVisible()
   expect(http.getAttention).toHaveBeenCalledWith(
     { q: 'needle', cursor: 'attention-page-2' },
     expect.any(AbortSignal),
     'foreground',
   )
-  await user.click(screen.getByRole('button', { name: 'Close' }))
+  await user.click(screen.getByRole('button', { name: 'All works' }))
   await user.clear(screen.getByRole('searchbox'))
   await user.type(screen.getByRole('searchbox'), 'none')
   await waitFor(() => expect(router.state.location.search.q).toBe('none'))
@@ -875,8 +872,8 @@ it('keeps Attention in the Library search scope with its own cursor', async () =
       'foreground',
     ),
   )
-  expect(screen.queryByRole('button', { name: /^Title · .*, Scoped work$/u })).toBeNull()
-  expect(screen.queryByRole('button', { name: /^Title · .*, Later scoped work$/u })).toBeNull()
+  expect(screen.queryByRole('button', { name: /^Title, Scoped work$/u })).toBeNull()
+  expect(screen.queryByRole('button', { name: /^Title, Later scoped work$/u })).toBeNull()
 })
 
 // The shell moves focus to the route a frame after it is ready, unless focus
@@ -1240,6 +1237,8 @@ describe('Library route', () => {
     expect(screen.getByRole('radio', { name: /Choose current value/u })).toBeEnabled()
     expect(router.state.location.search).toEqual({
       lens: 'all',
+      attention: 'open',
+      attentionDetail: 'open',
       preview: 'case-1',
       field: 'title',
     })
@@ -1609,8 +1608,8 @@ describe('Library route', () => {
 
   // Turning on Automatic prepares the current works again (#1573); that is
   // its own cause, never title recovery. Saving Book matching re-checks
-  // current works the same way, as its own cause (#1355), and so does a
-  // reviewer change (#2289).
+  // current works the same way, as its own cause (#1355), and so do a
+  // reviewer change (#2289) and an added metadata source (#1495).
   it.each([
     ['automatic_confirmed', 1, 'Started when Automatic was turned on'],
     ['automatic_confirmed', 2, 'Automatic turned on 2 times'],
@@ -1618,6 +1617,8 @@ describe('Library route', () => {
     ['matching_changed', 2, 'Book matching saved 2 times'],
     ['reviewer_changed', 1, 'Started when the reviewer changed'],
     ['reviewer_changed', 2, 'Reviewer changed 2 times'],
+    ['source_added', 1, 'Started when a metadata source was added to a library'],
+    ['source_added', 2, 'Started when a metadata source was added to a library'],
   ] as const)(
     'names a run started by %s %i time(s) as its own cause',
     async (trigger, count, line) => {
@@ -2664,11 +2665,11 @@ describe('Library route', () => {
     await screen.findByRole('heading', { level: 2, name: 'Attention' })
     const open = outline()
     expect(open.skips).toEqual([])
-    expect(open.levels.slice(0, 2)).toEqual(['1 Library', '2 Works'])
+    expect(open.levels.slice(0, 2)).toEqual(['1 Library', '2 Attention'])
     expect(open.levels).toEqual(
       expect.arrayContaining(['2 A Book', '3 Which title should this work use?', '2 Attention']),
     )
-    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await user.click(screen.getByRole('button', { name: 'All works' }))
     await user.click(await screen.findByRole('radio', { name: 'Choose proposed value: New title' }))
     await screen.findByRole('heading', { level: 3, name: 'Review complete' })
     const complete = outline()
@@ -3956,6 +3957,58 @@ describe('Library route', () => {
   })
 
   it.each([
+    ['its new answer lists', false],
+    ['only a retry of its failed read lists', true],
+  ])('opens a linked work an earlier answer to its search lacks and %s', async (_name, fails) => {
+    const [listed] = library.works
+    if (!listed) throw new Error('library fixture requires one work')
+    const added = { ...listed, id: 'added', workId: 'library_work_added', title: 'Added Book' }
+    delete added.reviewCaseId
+    const held = () => {
+      let resolve!: (view: LibraryView) => void
+      let reject!: (error: Error) => void
+      const promise = new Promise<LibraryView>((accept, refuse) => {
+        resolve = accept
+        reject = refuse
+      })
+      return { promise, resolve, reject }
+    }
+    let answer = held()
+    const getLibrary = vi.fn(async () => library)
+    const http: ReviewHttp = { ...createHttp(), getLibrary }
+    const { router, queryClient } = renderRoute('/library?lens=all&q=Added+Book', http)
+    await screen.findByRole('button', { name: /^A Book\./u })
+    await router.navigate({ to: '/policy', search: { section: 'identity' } })
+    await queryClient.invalidateQueries({ queryKey: ['library'] })
+    getLibrary.mockImplementation(() => answer.promise)
+
+    // The search was answered before the work was listed, and is being read again.
+    const search = { lens: 'all', q: 'Added Book', work: 'library_work_added' } as const
+    await router.navigate({ to: '/library', search })
+    await screen.findByRole('button', { name: /^A Book\./u })
+    expect(router.state.location.search).toEqual(search)
+
+    if (fails) {
+      const failed = answer
+      answer = held()
+      failed.reject(new Error('offline'))
+      // The page has shown the failure, with no read under way, before the retry.
+      await waitFor(() =>
+        expect(queryClient.getQueryState(['library', 'all', 'Added Book', null])).toMatchObject({
+          status: 'error',
+          fetchStatus: 'idle',
+        }),
+      )
+      await act(() => new Promise<void>((done) => setTimeout(done, 20)))
+      expect(router.state.location.search).toEqual(search)
+      await act(async () => void queryClient.refetchQueries({ queryKey: ['library', 'all'] }))
+    }
+    await act(async () => answer.resolve({ ...library, works: [added] }))
+    expect(await screen.findByRole('heading', { name: 'Added Book' })).toBeVisible()
+    expect(router.state.location.search).toEqual(search)
+  })
+
+  it.each([
     ['candidates', 'Matches found'],
     ['no_match', 'No match'],
     ['rate_limited', 'Limiting requests'],
@@ -4244,7 +4297,7 @@ describe('Library route', () => {
       const rail = screen.getByLabelText('Attention queue')
       await waitFor(() => expect(rail).toHaveAttribute('aria-busy', 'true'))
       // The works read has settled, but the route is not loaded while its rail is retained.
-      expect(screen.getByText('Found 1 of 1 work')).not.toHaveAttribute('aria-busy')
+      expect(document.querySelector('.library-works')).toBeNull()
       const announced = document.querySelector('.navigation-status')
       expect(announced).toHaveTextContent('Loading Library')
       expect(row).toBeVisible()
@@ -5246,6 +5299,79 @@ describe('Library route', () => {
   )
 
   it.each([
+    { selected: ['Ghost Stories', 'Literature & Fiction'], stated: true },
+    { selected: ['Horror'], stated: false },
+  ])(
+    'states the genres Automatic chose when no card offers them ($stated)',
+    async ({ selected, stated }) => {
+      const base = detail.fields[0]
+      if (!base) throw new Error('workspace fixture requires a field')
+      const field = {
+        ...base,
+        destination: 'genres' as const,
+        notices: [],
+        currentValue: 'Not set',
+        currentRaw: null,
+        automaticDecision: {
+          candidate_id: 'source-named-genres',
+          decision_id: 'automatic-genres',
+          destination: 'genres' as const,
+          occurred_at: 1,
+          outcome: 'candidate' as const,
+          proposal_id: base.proposalId,
+          review_case_id: 'case-1',
+          selected_value: { kind: 'list' as const, value: selected },
+          target_fingerprint: base.targetFingerprint,
+        },
+        humanDecision: null,
+        decisionActions: ['keep_current', 'accept'] as const,
+        editable: true,
+        needsAttention: false,
+        navigationRole: 'resolved' as const,
+        proposedValues: [{ kind: 'list' as const, value: ['Horror'] }],
+        choiceContexts: [
+          {
+            alternativeId: 'listed-genres',
+            evidence: [
+              {
+                language: null,
+                observation: 'Genre: Ghost Stories',
+                role: 'external_corroboration' as const,
+                source: 'Hardcover',
+              },
+            ],
+            limitations: [],
+            rationale: 'Hardcover',
+            recommendation: 'no_recommendation' as const,
+            recommendationReason: '',
+            selection: 'proposed' as const,
+          },
+        ],
+      }
+      renderRoute('/library?lens=all&preview=case-1&field=genres', {
+        ...createHttp(),
+        getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+          ...detail,
+          fields: [field],
+        })),
+      })
+      const choices = await screen.findByRole('region', { name: 'Genres recorded choices' })
+      const card = within(choices).getByRole('radio', { name: /Horror$/ })
+      if (!stated) {
+        expect(card).toBeChecked()
+        expect(screen.queryByRole('region', { name: 'Genres recorded outcome' })).toBeNull()
+        return
+      }
+      const recorded = within(choices).getByRole('region', { name: 'Genres recorded outcome' })
+      expect(recorded).toHaveTextContent('Automatic')
+      expect(recorded).toHaveTextContent('Ghost Stories · Literature & Fiction')
+      // The card's evidence reads its own value, so it stays with the card.
+      expect(within(recorded).queryByRole('button', { name: 'Evidence' })).toBeNull()
+      expect(card).not.toBeChecked()
+    },
+  )
+
+  it.each([
     { automaticWithheldReason: null, automaticWithheldCondition: null },
     {
       automaticWithheldReason:
@@ -5998,6 +6124,78 @@ describe('Library route', () => {
     if (offered)
       expect(await screen.findByRole('button', { name: 'Retry cover review' })).toBeVisible()
     else expect(screen.queryByRole('button', { name: 'Retry cover review' })).toBeNull()
+  })
+
+  // Retry is offered only where the owner's retry would go out now: not while
+  // the monthly limit is reached or the cover model lists no price; and a
+  // spending or pause line stands without "Cover review is unavailable."
+  // above it (ADR-0120, #2278).
+  it.each([
+    [
+      'the limit reached',
+      { code: 'spending_limit', reached_at: 1_798_400_000, unpriced: false },
+      false,
+    ],
+    ['a model with no price', { code: 'spending_limit', reached_at: null, unpriced: true }, false],
+    ['questions held', { code: 'spending_held', reached_at: null, unpriced: false }, true],
+  ] as const)('offers Retry cover review with %s: %s', async (_state, view, offered) => {
+    const { consideration, coverField } = coverChecks()
+    const http = {
+      ...createHttp(),
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+        ...detail,
+        target: { ...detail.target, mediaKind: 'epub' },
+        fields: [
+          {
+            ...coverField,
+            coverConsideration: {
+              ...consideration,
+              providerFetching: false,
+              ready: true,
+              reviewerStatus: 'unavailable',
+              reviewerEngine: 'anthropic',
+              reviewerUnavailableReason: null,
+              reviewerFailureCode: view.code,
+            },
+          },
+        ],
+      })),
+      getReviewerSpending: vi.fn(async () => ({
+        ...noLimitSpending,
+        revision: 1,
+        limit: 30,
+        left: 70_000_000,
+        unpriced_tasks: view.unpriced ? (['cover_observation'] as const) : [],
+        reached:
+          view.reached_at === null
+            ? null
+            : { at: view.reached_at, too_large: null, resumes_at: 1_798_761_600, left_out: 3 },
+      })),
+      getReviewerLabAccess: vi.fn<ReviewHttp['getReviewerLabAccess']>(async () => ({
+        ...(labsWire.body as ReviewerLabAccessView),
+        revision: 9,
+        keys_configured: { anthropic: true, openai: false, openrouter: false },
+        mappings: {
+          cover_observation: { engine: 'anthropic', family: 'claude_sonnet' },
+          description_rewrite: null,
+          cover_taste_build: null,
+          cover_taste_judge: null,
+        },
+      })),
+    }
+    renderRoute('/library?lens=all&preview=case-1&field=cover', http)
+    const comparison = await screen.findByLabelText('Choose a cover')
+    await waitFor(() => expect(http.getReviewerSpending).toHaveBeenCalled())
+    await waitFor(() => expect(http.getReviewerLabAccess).toHaveBeenCalled())
+    expect(within(comparison).queryByText('Cover review is unavailable.')).toBeNull()
+    if (offered)
+      expect(await screen.findByRole('button', { name: 'Retry cover review' })).toBeVisible()
+    else {
+      await waitFor(() =>
+        expect(within(comparison).getByText(/monthly limit|lists no price/u)).toBeVisible(),
+      )
+      expect(screen.queryByRole('button', { name: 'Retry cover review' })).toBeNull()
+    }
   })
 
   // A cover the owner took over from Automatic shows the existing Resume
@@ -7289,6 +7487,8 @@ describe('Library route', () => {
     ['reviewer at its spending limit', null, 'unavailable', 'spend_limit_reached'],
     // Not sent at the cover daily limit (#2773).
     ['cover daily limit', null, 'unavailable', 'daily_limit'],
+    // Not sent while its service was paused for unconfirmed charges (ADR-0120).
+    ['reviewer paused for unconfirmed charges', null, 'unavailable', 'unconfirmed_charges'],
   ] as const)(
     'keeps manual cover decisions usable for a %s',
     async (_state, reviewerUnavailableReason, reviewerStatus, reviewerFailureCode?) => {
@@ -7421,10 +7621,18 @@ describe('Library route', () => {
             /^The reviewer’s service reached the spending limit set on your account\. This comparison is asked for again once the limit is raised or resets\.$/u,
           daily_limit:
             /^Mechanical Librarian reached its daily limit of cover comparisons\. This comparison is asked for again when the limit resets\.$/u,
+          unconfirmed_charges:
+            /^Mechanical Librarian paused OpenRouter, which did not confirm what its answers cost\. This comparison waits until the service is asked again\.$/u,
         } as const
         if (reviewerFailureCode) {
-          // The remedy sits directly under the unavailable line it explains.
-          const detail = screen.getByText('Cover review is unavailable.').nextElementSibling
+          // The remedy sits directly under the unavailable line it explains;
+          // a pause line stands alone (ADR-0120).
+          const detail =
+            reviewerFailureCode === 'unconfirmed_charges'
+              ? screen.getByText(failureCopy[reviewerFailureCode]).closest('p')
+              : screen.getByText('Cover review is unavailable.').nextElementSibling
+          if (reviewerFailureCode === 'unconfirmed_charges')
+            expect(screen.queryByText('Cover review is unavailable.')).toBeNull()
           expect(detail).toHaveClass('reviewer-unavailable-detail')
           expect(detail).toHaveTextContent(failureCopy[reviewerFailureCode])
           // Its Settings → Reviewer path links to that section (#1765);
@@ -7433,7 +7641,8 @@ describe('Library route', () => {
           if (
             reviewerFailureCode === 'quota_exhausted' ||
             reviewerFailureCode === 'spend_limit_reached' ||
-            reviewerFailureCode === 'daily_limit'
+            reviewerFailureCode === 'daily_limit' ||
+            reviewerFailureCode === 'unconfirmed_charges'
           )
             expect(within(detail as HTMLElement).queryByRole('link')).toBeNull()
           else
@@ -8520,6 +8729,7 @@ describe('Library route', () => {
   it.each([
     ['unavailable', 'quota_exhausted', false],
     ['unavailable', 'daily_limit', false],
+    ['unavailable', 'unconfirmed_charges', false],
     ['failed', 'spend_limit_reached', false],
     ['failed', 'timed_out', true],
     ['failed', 'request_refused', true],
@@ -8543,7 +8753,14 @@ describe('Library route', () => {
         getReviewerAccess: vi.fn(async () => retryAccess),
       }
       renderRoute('/library?lens=all&preview=case-1&field=cover', http)
-      expect(await screen.findByText('Cover review is unavailable.')).toBeVisible()
+      // A pause line says why on its own (ADR-0120).
+      expect(
+        await screen.findByText(
+          reviewerFailureCode === 'unconfirmed_charges'
+            ? /did not confirm what its answers cost/u
+            : 'Cover review is unavailable.',
+        ),
+      ).toBeVisible()
       await waitFor(() => expect(http.getReviewerAccess).toHaveBeenCalled())
       const covers = screen.getByRole('link', { name: 'Covers' })
       covers.focus()
@@ -10152,6 +10369,31 @@ describe('Library route', () => {
     })
   })
 
+  it('keeps the work opened while a stale choice looks for its successor (#2949)', async () => {
+    const user = userEvent.setup()
+    let release: (successor: string | null) => void = () => undefined
+    const getCaseSuccessor = vi.fn<ReviewHttp['getCaseSuccessor']>(
+      () =>
+        new Promise((resolve) => {
+          release = resolve
+        }),
+    )
+    const { router } = renderRoute('/library?lens=all&preview=case-1&field=title', {
+      ...createHttp(),
+      recordDecision: vi.fn<ReviewHttp['recordDecision']>(async () => {
+        throw new ApiError(409, 'stale')
+      }),
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async (id: string) => ({ ...detail, id })),
+      getCaseSuccessor,
+    })
+    await user.click(await screen.findByRole('radio', { name: 'Choose proposed value: New title' }))
+    await waitFor(() => expect(getCaseSuccessor).toHaveBeenCalledOnce())
+    await act(() => router.navigate({ to: '/library', search: { lens: 'all', preview: 'case-2' } }))
+    await act(async () => release(null))
+    await routeSettled()
+    expect(router.state.location.search).toEqual({ lens: 'all', preview: 'case-2' })
+  })
+
   it('clears a stale attempt before reopening its actionable current field', async () => {
     const user = userEvent.setup()
     const recordDecision = vi.fn<ReviewHttp['recordDecision']>(async () => {
@@ -11132,24 +11374,25 @@ describe('Library route', () => {
         `/library?lens=all&attention=open${start ? '&attentionCursor=starting-page' : ''}`,
         http,
       )
-      await user.click(
-        await screen.findByRole('button', { name: /^Title · .*, Split field work$/u }),
-      )
-      await waitFor(() => expect(router.state.location.search.attentionCursor).toBe(start))
-      expect(router.state.location.search.attention).toBeUndefined()
+      await user.click(await screen.findByRole('button', { name: /^Title, Split field work$/u }))
+      await waitFor(() => expect(router.state.location.search.attentionCursor).toBeUndefined())
+      expect(router.state.location.search.attention).toBe('open')
       await act(async () => router.history.back())
       expect(await screen.findByLabelText('Attention queue')).toBeVisible()
       await user.click(await screen.findByRole('button', { name: 'Load more attention' }))
-      await user.click(
-        await screen.findByRole('button', { name: /^Authors · .*, Split field work$/u }),
-      )
+      await user.click(await screen.findByRole('button', { name: /^Authors, Split field work$/u }))
       await waitFor(() =>
         expect(router.state.location.search).toMatchObject({
           attentionCursor: 'later-page',
           field: 'authors',
         }),
       )
-      await user.click(await screen.findByRole('button', { name: /^Title/u }))
+      await user.click(
+        within(document.querySelector<HTMLElement>('.field-filmstrip') ?? document.body).getByRole(
+          'button',
+          { name: /^Title/u },
+        ),
+      )
       await waitFor(() =>
         expect(router.state.location.search).toMatchObject({
           attentionCursor: 'later-page',
@@ -11252,21 +11495,13 @@ describe('Library route', () => {
       workAttentionCount: 1,
     }
     const target = { ...firstItem, id: 'case-2', title: 'Anchored target' }
-    type Page = Awaited<ReturnType<ReviewHttp['getAttention']>>
-    let settle: ((value: Page) => void) | undefined
-    let fail: ((error: Error) => void) | undefined
-    let laterReads = 0
     let caseReads = 0
     const http = createHttp()
-    http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ cursor }) => {
-      if (cursor !== 'later-page') return { total: 2, items: [firstItem], nextCursor: 'later-page' }
-      laterReads += 1
-      if (laterReads === 1) return { total: 2, items: [target] }
-      return new Promise<Page>((resolve, reject) => {
-        settle = resolve
-        fail = reject
-      })
-    })
+    http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ cursor }) =>
+      cursor
+        ? { total: 2, items: [target] }
+        : { total: 2, items: [firstItem], nextCursor: 'later-page' },
+    )
     // The anchored case's own read fails twice, then recovers.
     http.getCaseDetail = vi.fn<ReviewHttp['getCaseDetail']>(async (id) => {
       if (id !== 'case-2') return detail
@@ -11285,18 +11520,12 @@ describe('Library route', () => {
     const row = await screen.findByRole('button', { name: /, Anchored target$/u })
     row.focus()
     await user.keyboard('{Enter}')
-    await screen.findByText('Loading selected work…')
-    await act(async () => fail?.(new Error('anchored identity unavailable')))
     const retry = await screen.findByRole('button', { name: 'Try again' })
     retry.focus()
     await user.click(retry)
-    await waitFor(() => expect(laterReads).toBe(3))
     await waitFor(() => expect(caseReads).toBe(2))
-    await act(async () => fail?.(new Error('still unavailable')))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus())
     await user.keyboard('{Enter}')
-    await waitFor(() => expect(laterReads).toBe(4))
-    await act(async () => settle?.({ total: 2, items: [target] }))
     const heading = await screen.findByRole('heading', { name: target.title })
     expect(
       await screen.findByRole('radio', { name: 'Choose current value: Anchored choice' }),
@@ -11354,7 +11583,7 @@ describe('Library route', () => {
         ...createHttp(),
         getAttention: vi.fn(async (search: AttentionSearch) => {
           calls += 1
-          if (calls === 1) throw new Error('temporary attention failure')
+          if (calls <= 2) throw new Error('temporary attention failure')
           return search.cursor
             ? { total: 2, items: [{ ...item, id: 'case-2', title: 'Second queued work' }] }
             : { total: 2, nextCursor: 'next', items: [item] }
@@ -11392,7 +11621,9 @@ describe('Library route', () => {
       await waitFor(() =>
         expect(within(rail).getByRole('heading', { name: 'Attention' })).toHaveFocus(),
       )
-      expect(within(rail).getByText(/Canonical library attention reason/u)).toBeVisible()
+      expect(
+        within(rail).getByRole('button', { name: /Canonical library attention reason/u }),
+      ).toBeVisible()
       expect(within(rail).queryByText('internal-library-notice')).toBeNull()
       await user.click(screen.getByRole('button', { name: 'Load more attention' }))
       expect(await screen.findByText('Second queued work')).toBeVisible()
@@ -11635,7 +11866,7 @@ describe('Library route', () => {
       act(runFrames)
       expect(heading).toHaveFocus()
       expect(scrollsOf(heading)).toBe(1)
-      await user.click(within(rail).getByRole('button', { name: 'Close' }))
+      await user.click(within(rail).getByRole('button', { name: 'All works' }))
       await railGone()
       await waitFor(() => expect(toggle).toHaveFocus())
 
@@ -11645,7 +11876,7 @@ describe('Library route', () => {
       const focused = vi.spyOn(heading, 'focus')
       expect(queued.size).toBeGreaterThan(0)
       if (closer === 'Close') {
-        const close = within(rail).getByRole('button', { name: 'Close' })
+        const close = within(rail).getByRole('button', { name: 'All works' })
         close.focus()
         fireEvent.click(close)
       } else if (closer === 'toggle') fireEvent.click(toggle)
@@ -11694,7 +11925,7 @@ describe('Library route', () => {
     const rail = await screen.findByRole('complementary', { name: 'Attention queue' })
     const heading = within(rail).getByRole('heading', { name: 'Attention' })
     // Tab from the toggle reaches the rail's first control, its Close.
-    const close = within(rail).getByRole('button', { name: 'Close' })
+    const close = within(rail).getByRole('button', { name: 'All works' })
     act(() => close.focus())
     expect(queued.size).toBeGreaterThan(0)
     act(runFrames)
@@ -11874,6 +12105,126 @@ describe('Library route', () => {
       ['case-2', expect.any(AbortSignal), 'background'],
     ])
   })
+
+  it.each([
+    { queue: 'its last page', offered: 'earlier' },
+    { queue: 'more pages', offered: 'later' },
+    { queue: 'a later page', offered: 'earlier' },
+    { queue: 'a later page whose start fails once', offered: 'earlier' },
+    { queue: 'a later page, nothing before it', offered: null },
+  ])(
+    'offers another work that still asks when the queue is on $queue',
+    async ({ queue, offered }) => {
+      const more = queue === 'more pages'
+      const paged = queue.startsWith('a later page')
+      let fails = queue.endsWith('fails once')
+      const user = userEvent.setup()
+      const titleField = detail.fields[0]
+      if (!titleField) throw new Error('attention queue fixture requires a title field')
+      const current = { ...detail, id: 'case-1', current: true, fields: [titleField] }
+      const settled = {
+        ...current,
+        fields: [
+          {
+            ...titleField,
+            needsDecision: false,
+            choices: [
+              { kind: 'current' as const, value: 'Old title', support: [], selected: true },
+            ],
+          },
+        ],
+      }
+      const asking = (id: string, title: string) => ({
+        id,
+        destination: 'title' as const,
+        title,
+        authors: [],
+        library: 'Books',
+        mediaKind: 'epub' as const,
+        notices: [],
+        provenance: [],
+        workAttentionCount: 1,
+      })
+      const earlier = asking('case-earlier', 'Earlier queue work')
+      const later = asking('case-later', 'Later queue work')
+      let decided = false
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getAttention: vi.fn(async (search: { cursor?: string }) => {
+          const own = decided ? [] : [asking('case-1', 'A Book')]
+          const total = (decided ? 0 : 1) + (offered === null ? 0 : more ? 2 : 1)
+          if (search.cursor === 'later') return { total, items: [later] }
+          if (search.cursor === 'own') return { total, items: own }
+          if (paged && fails) {
+            fails = false
+            throw new Error('the start of the queue was not read')
+          }
+          return {
+            total,
+            items: [...(offered === null ? [] : [earlier]), ...(paged ? [] : own)],
+            ...(more ? { nextCursor: 'later' } : {}),
+          }
+        }),
+        getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async (id: string) =>
+          id === 'case-1' ? (decided ? settled : current) : { ...current, id },
+        ),
+        recordDecision: vi.fn(async () => {
+          decided = true
+          return {
+            confirmation: { status: 'confirmed' as const, case: settled },
+            invalidation_sequences: [],
+            schema_version: 'human-decision-ack-v2' as const,
+            actor: 'owner',
+            application: 'apply' as const,
+            application_reason: null,
+            decision_id: 'decision-last-in-queue',
+            destination: 'title' as const,
+            occurred_at: 1,
+            outcome: 'keep_current' as const,
+            proposal_id: titleField.proposalId,
+            review_case_id: 'case-1',
+            selected_value: null,
+            target_fingerprint: titleField.targetFingerprint,
+          }
+        }),
+      }
+      const { queryClient, router } = renderRoute(
+        `/library?lens=needs_attention&preview=case-1&field=title${paged ? '&attentionCursor=own' : ''}`,
+        http,
+      )
+      await screen.findByRole('radio', { name: 'Choose current value: Old title' })
+      if (paged) {
+        // The queue's start as read earlier, with a work decided since.
+        queryClient.setQueryData(['attention', 'workspace', null, null], {
+          pages: [{ items: [asking('case-decided', 'Decided work')] }],
+          pageParams: [undefined],
+        })
+        // The start is read only once this work is complete.
+        expect(http.getAttention).toHaveBeenCalledOnce()
+      }
+      await user.click(
+        await screen.findByRole('radio', { name: 'Choose current value: Old title' }),
+      )
+      expect(await screen.findByText('Review complete')).toBeVisible()
+      if (offered === null) {
+        expect(await screen.findByText('No other work needs you.')).toBeVisible()
+        expect(screen.queryByRole('button', { name: 'Review next work' })).toBeNull()
+        expect(vi.mocked(http.getCaseDetail).mock.calls.map(([id]) => id)).not.toContain(
+          'case-decided',
+        )
+        return
+      }
+      if (queue.endsWith('fails once'))
+        await user.click(await screen.findByRole('button', { name: 'Try again' }))
+      const next = await screen.findByRole('button', { name: 'Review next work' })
+      expect(screen.queryByText('No other work needs you.')).toBeNull()
+      await user.click(next)
+      await waitFor(() =>
+        expect(router.state.location.search).toMatchObject({ preview: `case-${offered}` }),
+      )
+      expect(router.state.location.search.attentionCursor).toBe(more ? 'later' : undefined)
+    },
+  )
 
   it('retains completion identity and a return path after the completed work leaves its lens', async () => {
     const user = userEvent.setup()
@@ -12091,6 +12442,9 @@ describe('Library route', () => {
       expect(screen.getByLabelText('Attention queue')).toHaveAttribute('aria-busy', 'true'),
     )
     // The retained rail ranks the earlier search's work ahead of this one.
+    await user.click(
+      within(screen.getByLabelText('Attention queue')).getByRole('button', { name: 'All works' }),
+    )
     await user.click(choose)
     expect(await screen.findByText('Review complete')).toBeVisible()
     await act(async () => searched.forEach((resolve) => resolve({ total: 1, items: [earlier] })))
@@ -13480,6 +13834,75 @@ describe('Library route', () => {
     expect(within(rail).getByRole('button', { name: /^Title/u })).toHaveFocus()
   })
 
+  it.each([
+    [
+      'an answer was lost (#3013)',
+      {
+        askedAgain: {
+          reason: 'target_changed' as const,
+          earlier: {
+            outcome: 'owner_entered' as const,
+            value: { kind: 'text' as const, value: 'A Subtitle' },
+            occurred_at: 1_785_000_000,
+          },
+        },
+      },
+    ],
+    [
+      'the pinned value changed',
+      {
+        pin: {
+          state: 'changed' as const,
+          occurredAt: 1_785_000_000,
+          value: {
+            destination: 'subtitle' as const,
+            state: 'value' as const,
+            value: 'A Subtitle',
+            formatted: null,
+          },
+        },
+      },
+    ],
+  ])('opens on an empty field that asks with nothing offered when %s', async (_, asks) => {
+    const titleField = detail.fields[0]
+    if (!titleField) throw new Error('workspace fixture requires a title field')
+    const settled = {
+      ...titleField,
+      decisionActions: [],
+      needsAttention: false,
+      navigationRole: 'inspect',
+      proposedValues: [],
+    }
+    const empty = { ...settled, currentValue: 'Not set', currentRaw: null }
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+        ...detail,
+        fields: [
+          settled,
+          {
+            ...empty,
+            destination: 'subtitle' as const,
+            classification: 'needs_attention',
+            needsAttention: true,
+            navigationRole: 'decide',
+            ...asks,
+          },
+          { ...empty, destination: 'series' as const },
+        ],
+      })),
+    }
+    renderRoute('/library?lens=all&preview=case-1', http)
+
+    const rail = await screen.findByRole('navigation', { name: 'Review fields' })
+    expect(screen.getByText('Needs you', { selector: 'dt' }).nextElementSibling).toHaveTextContent(
+      /^1$/u,
+    )
+    expect(rail.querySelector('[aria-current="true"]')).toHaveTextContent(/^Subtitle/u)
+    expect(within(rail).queryByRole('button', { name: /^Series/u })).toBeNull()
+    expect(within(rail).getByRole('button', { name: 'Show 1 more field' })).toBeVisible()
+  })
+
   it('names the same book-level fields as Detail, whether or not empty fields are shown (#1286 O2)', async () => {
     const titleField = detail.fields[0]
     if (!titleField) throw new Error('workspace fixture requires a title field')
@@ -14640,76 +15063,82 @@ describe('Library route', () => {
     expect(http.getLibrary).toHaveBeenCalledTimes(3)
   })
 
-  it('names which library holds permission when only some do, and says readiness once (#1286)', async () => {
-    const view = activity({
-      configured_libraries: ['fiction', 'history', 'research'].map((name) => ({
-        connection: 'primary',
-        library: name,
-        prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
-      })),
-      // Research shelf is held for an unexpected write: it cannot be given
-      // permission, so it is never said to need it (#1286 X12).
-      capabilities: ['fiction', 'history', 'research'].map((name) => ({
-        connection: 'primary',
-        library: name,
-        state: name === 'research' ? ('not_ready' as const) : ('allowed' as const),
-        destinations: [
-          {
-            consented: name === 'fiction',
-            destination: 'title' as const,
-            prepared: 1,
-            state:
-              name === 'research' ? ('unexpected_effect_behavior' as const) : ('allowed' as const),
-          },
-        ],
-      })),
-      waiting: {
-        applying: 0,
-        awaiting_permission: 1,
-        awaiting_preparation: 0,
-        held_for_recovery: 0,
-        retrying: 0,
-        scheduled: 0,
-      },
-    })
-    const named = settingsView()
-    const [shelf] = named.document.libraries
-    if (!shelf) throw new Error('the settings fixture configures a library')
-    const http: ReviewHttp = {
-      ...createHttp(),
-      getSettings: vi.fn(async () => ({
-        ...named,
-        document: {
-          ...named.document,
-          libraries: ['fiction', 'history', 'research'].map((name) => ({
-            ...shelf,
-            name,
-            display_name:
-              name === 'fiction'
-                ? 'Fiction Shelf'
-                : name === 'history'
-                  ? 'History Room'
-                  : 'Research Shelf',
-          })),
+  it.each([false, true])(
+    'names mixed permission and held scope while paused: %s (#1286)',
+    async (paused) => {
+      const view = activity({
+        paused,
+        configured_libraries: ['fiction', 'history', 'research'].map((name) => ({
+          connection: 'primary',
+          library: name,
+          prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
+        })),
+        // Research shelf is held for an unexpected write: it cannot be given
+        // permission, so it is never said to need it (#1286 X12).
+        capabilities: ['fiction', 'history', 'research'].map((name) => ({
+          connection: 'primary',
+          library: name,
+          state: name === 'research' ? ('not_ready' as const) : ('allowed' as const),
+          destinations: [
+            {
+              consented: name === 'fiction',
+              destination: 'title' as const,
+              prepared: 1,
+              state:
+                name === 'research'
+                  ? ('unexpected_effect_behavior' as const)
+                  : ('allowed' as const),
+            },
+          ],
+        })),
+        waiting: {
+          applying: 0,
+          awaiting_permission: 1,
+          awaiting_preparation: 0,
+          held_for_recovery: 0,
+          retrying: 0,
+          scheduled: 0,
         },
-      })),
-      getActivityConsent: vi.fn(async () => consentOf(view)),
-      getLibrary: vi.fn(async () => ({ ...library, counts: { ...library.counts, all: 5 } })),
-    }
-    renderRoute('/library?lens=all', http)
+      })
+      const named = settingsView()
+      const [shelf] = named.document.libraries
+      if (!shelf) throw new Error('the settings fixture configures a library')
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getSettings: vi.fn(async () => ({
+          ...named,
+          document: {
+            ...named.document,
+            libraries: ['fiction', 'history', 'research'].map((name) => ({
+              ...shelf,
+              name,
+              display_name:
+                name === 'fiction'
+                  ? 'Fiction Shelf'
+                  : name === 'history'
+                    ? 'History Room'
+                    : 'Research Shelf',
+            })),
+          },
+        })),
+        getActivityConsent: vi.fn(async () => consentOf(view)),
+        getLibrary: vi.fn(async () => ({ ...library, counts: { ...library.counts, all: 5 } })),
+      }
+      renderRoute('/library?lens=all', http)
 
-    const heading = await screen.findByRole('heading', {
-      name: '5 works are in Library. Writes are on for Fiction Shelf. History Room needs permission. Writes to Research Shelf are held.',
-    })
-    const notice = heading.closest('section')
-    if (!notice) throw new Error('the handoff notice is a section')
-    // What writes wait on is said once, in one sentence.
-    // Beside a library that already writes, the line says nothing else is.
-    expect(notice).toHaveTextContent('Nothing else is written until you give permission.')
-    expect(notice).not.toHaveTextContent('Review current write permissions')
-    expect(notice).not.toHaveTextContent('Readiness is checked when you open the review.')
-    expect(within(notice).getAllByText(/until you give permission/u)).toHaveLength(1)
-  })
+      const heading = await screen.findByRole('heading', {
+        name: `5 works are in Library. Writes are ${paused ? 'paused' : 'on'} for Fiction Shelf. History Room needs permission. Writes to Research Shelf are held`,
+      })
+      const notice = heading.closest('section')
+      if (!notice) throw new Error('the handoff notice is a section')
+      // What writes wait on is said once, in one sentence.
+      // Beside a library that already writes, the line says nothing else is.
+      expect(notice).toHaveTextContent('Nothing else is written until you give permission.')
+      expect(notice).not.toHaveTextContent('Review current write permissions')
+      expect(notice).not.toHaveTextContent('Readiness is checked when you open the review.')
+      expect(within(notice).getAllByText(/until you give permission/u)).toHaveLength(1)
+    },
+  )
 
   it('offers the completion handoff inside Library with one action for every eligible destination', async () => {
     const user = userEvent.setup()
@@ -14786,7 +15215,7 @@ describe('Library route', () => {
     // One compact notice inside the existing Library flow: what is in Library,
     // what the write state is, and the single action that changes it (#641, #639).
     expect(
-      await screen.findByRole('heading', { name: '12 works are in Library. Writes are off.' }),
+      await screen.findByRole('heading', { name: '12 works are in Library. Writes are off' }),
     ).toBeVisible()
     // The notice reads the narrow consent read, never Activity history (#1236).
     expect(http.getActivity).not.toHaveBeenCalled()
@@ -14822,7 +15251,7 @@ describe('Library route', () => {
     cleanup()
     renderRoute('/library?lens=all&preview=case-1', http)
     expect(
-      await screen.findByRole('heading', { name: '12 works are in Library. Writes are off.' }),
+      await screen.findByRole('heading', { name: '12 works are in Library. Writes are off' }),
     ).toBeVisible()
     const selectedNotices = document.querySelectorAll('.cm-library-handoff')
     const selectedControls = document.querySelector('header[aria-label="Library controls"]')
@@ -14882,7 +15311,7 @@ describe('Library route', () => {
     const updates = createLiveStream()
     renderRoute('/library?lens=all', http, updates)
     expect(
-      await screen.findByRole('heading', { name: '1 work is in Library. Writes are off.' }),
+      await screen.findByRole('heading', { name: '1 work is in Library. Writes are off' }),
     ).toBeVisible()
 
     // While live, the `activity` frame is what brings the notice up to date.
@@ -14892,7 +15321,7 @@ describe('Library route', () => {
     })
     expect(
       await screen.findByRole('heading', {
-        name: '1 work is in Library. Writes are on.',
+        name: '1 work is in Library. Writes are on',
       }),
     ).toBeVisible()
     expect(http.getActivityConsent).toHaveBeenCalledTimes(2)
@@ -15331,6 +15760,126 @@ it.each([
   expect(settled).not.toHaveAttribute('aria-disabled')
   expect(settled).toHaveFocus()
   expect(http.retryDescriptionAdvice).toHaveBeenCalledOnce()
+})
+
+// While the monthly limit would refuse it, Retry is not offered (ADR-0120).
+it.each([
+  ['reached', { at: 1_798_400_000, too_large: null, resumes_at: 1_798_761_600, left_out: 3 }, []],
+  ['not reached, with a model that lists no price', null, ['description_rewrite']],
+] as const)('offers no description retry while the limit is %s', async (_state, reached, tasks) => {
+  const authored = readCaseDetail(descriptionAdviceFixture)
+  const http = createHttp()
+  http.getCaseDetail = vi.fn(async () => ({ ...authored, id: 'case-1' }))
+  http.getReviewerSpending = vi.fn(async () => ({
+    ...noLimitSpending,
+    revision: 1,
+    limit: 30,
+    left: 70_000_000,
+    reached,
+    unpriced_tasks: [...tasks],
+  }))
+  renderRoute('/library?lens=all&preview=case-1&field=description', http)
+  await waitFor(() =>
+    expect(document.querySelector('.description-advice-preparation')).not.toBeNull(),
+  )
+  await waitFor(() => expect(http.getReviewerSpending).toHaveBeenCalled())
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: 'Retry description advice' })).toBeNull(),
+  )
+})
+
+// Automatic can apply the adviser's text, but only once the owner turns that on.
+describe('pointing out automatic description advice', () => {
+  const hint = /Automatic can apply them for you too/u
+  const show = async (
+    advice: Partial<
+      NonNullable<ReturnType<typeof readCaseDetail>['fields'][number]['descriptionAdvice']>
+    > = {},
+    automatic = false,
+    authority: 'file' | 'store' = 'store',
+    posture: 'automatic' | 'ask' = 'automatic',
+  ) => {
+    const authored = readCaseDetail(descriptionAdviceFixture)
+    const settings = settingsView(authority)
+    const http = createHttp()
+    http.getCaseDetail = vi.fn(async () => ({
+      ...authored,
+      id: 'case-1',
+      fields: authored.fields.map((field) =>
+        field.descriptionAdvice
+          ? { ...field, descriptionAdvice: { ...field.descriptionAdvice, ...advice } }
+          : field,
+      ),
+    }))
+    http.getSettings = vi.fn(async () => ({
+      ...settings,
+      document: {
+        ...settings.document,
+        description_advice: {
+          ...settings.document.description_advice,
+          automatic_application: automatic,
+        },
+      },
+    }))
+    const policy = await http.getPolicyState()
+    http.getPolicyState = vi.fn(async () => ({
+      ...policy,
+      profile: {
+        ...policy.profile,
+        destinations: { ...policy.profile.destinations, description_fill: posture },
+      },
+    }))
+    renderRoute('/library?lens=all&preview=case-1&field=description', http)
+    return http
+  }
+
+  it('links ready advice to its Policy setting until Hide is pressed', async () => {
+    try {
+      const user = userEvent.setup()
+      await show()
+      const line = await screen.findByText(hint)
+      expect(within(line).getByRole('link', { name: 'Description advice' })).toHaveAttribute(
+        'href',
+        '/policy?section=curation#description-advice',
+      )
+      await user.click(screen.getByRole('button', { name: 'Hide' }))
+      expect(screen.queryByText(hint)).toBeNull()
+      await waitFor(() =>
+        expect(document.querySelector('.description-advice-preparation')).toHaveFocus(),
+      )
+      cleanup()
+      await show()
+      await screen.findByRole('button', { name: 'Retry description advice' })
+      expect(screen.queryByText(hint)).toBeNull()
+    } finally {
+      document.cookie = 'ml_description_advice_hint=; Path=/; Max-Age=0'
+    }
+  })
+
+  it.each([
+    ['Automatic applies it already', {}, true, 'store', 'automatic'],
+    ['a settings file is in force', {}, false, 'file', 'automatic'],
+    ['Policy asks about descriptions', {}, false, 'store', 'ask'],
+  ] as const)('says nothing while %s', async (_state, advice, automatic, authority, posture) => {
+    const http = await show(advice, automatic, authority, posture)
+    await screen.findByRole('button', { name: 'Retry description advice' })
+    await waitFor(() => {
+      expect(http.getSettings).toHaveBeenCalled()
+      expect(http.getPolicyState).toHaveBeenCalled()
+    })
+    await act(async () => undefined)
+    expect(screen.queryByText(hint)).toBeNull()
+  })
+
+  it.each([
+    ['is out of date', { current: false }],
+    ['has no text', { candidate: null }],
+  ])('says nothing for advice that %s', async (_state, advice) => {
+    await show(advice)
+    await screen.findByRole('button', { name: 'Retry description advice' })
+    await act(async () => undefined)
+    expect(screen.queryByText(hint)).toBeNull()
+  })
 })
 
 it('keeps a requested description advice retry focused and ignores another press', async () => {
@@ -16793,7 +17342,9 @@ it.each([
       '/library?lens=all&q=before&cursor=library-page&attentionCursor=attention-page' + extra,
     )
     const query = await screen.findByRole('searchbox')
-    await screen.findByRole('heading', { name: extra.includes('preview') ? 'A Book' : 'Works' })
+    await screen.findByRole('heading', {
+      name: extra.includes('preview') ? 'A Book' : closing ? 'Attention' : 'Works',
+    })
     const user = userEvent.setup()
     if (closing)
       await waitFor(() => expect(screen.getByRole('heading', { name: 'Attention' })).toHaveFocus())
@@ -16803,7 +17354,7 @@ it.each([
       kind === 'rail-close'
         ? within(screen.getByRole('complementary', { name: 'Attention queue' })).getByRole(
             'button',
-            { name: 'Close' },
+            { name: 'All works' },
           )
         : screen.getByRole('button', { name: 'Attention 1 work' })
     await user.click(button)
@@ -16814,7 +17365,7 @@ it.each([
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 200))
     })
-    expect(query).toHaveValue('after ')
+    expect(screen.getByRole('searchbox')).toHaveValue('after ')
     expect(router.state.location.search.cursor).toBeUndefined()
     expect(router.state.location.search.attentionCursor).toBeUndefined()
   },
@@ -16880,12 +17431,12 @@ it('restores the combined search and drawer through real Back and Forward', asyn
   )
   act(() => router.history.back())
   await waitFor(() => expect(router.state.location.search).toEqual({ lens: 'all', q: 'before' }))
-  expect(query).toHaveValue('before')
+  expect(screen.getByRole('searchbox')).toHaveValue('before')
   act(() => router.history.forward())
   await waitFor(() =>
     expect(router.state.location.search).toEqual({ lens: 'all', q: 'after', attention: 'open' }),
   )
-  expect(query).toHaveValue('after')
+  expect(screen.getByRole('searchbox')).toHaveValue('after')
 })
 
 it('abandons composed Attention and search when external same-route navigation wins', async () => {
@@ -16969,7 +17520,9 @@ describe('an empty Attention queue', () => {
     await waitFor(() =>
       expect(router.state.location.search).toEqual({ lens: 'all', attention: 'open' }),
     )
-    expect(await within(rail).findByRole('button', { name: /^Title · .*, A Book$/u })).toBeVisible()
+    expect(
+      await within(rail).findByRole('button', { name: 'Title · Title needs a decision, A Book' }),
+    ).toBeVisible()
     expect(within(rail).queryByText(/need you\.$/u)).toBeNull()
     expect(within(rail).queryByRole('button', { name: 'Clear search' })).toBeNull()
     expect(screen.getByRole('searchbox')).toHaveValue('')
@@ -17039,7 +17592,7 @@ describe('an empty Attention queue', () => {
     expect(within(rail).queryByRole('button', { name: 'Clear search' })).toBeNull()
   })
 
-  it('says nothing when the read starts at a later, empty page', async () => {
+  it('starts at the first page even when a deep link carries a later cursor', async () => {
     const http = createHttp()
     http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ cursor }) =>
       cursor ? { total: 1, items: [] } : { total: 1, items: [emptyItem] },
@@ -17048,7 +17601,7 @@ describe('an empty Attention queue', () => {
     const rail = await screen.findByRole('complementary', { name: 'Attention queue' })
     await waitFor(() =>
       expect(http.getAttention).toHaveBeenCalledWith(
-        { q: undefined, cursor: 'c2' },
+        { q: undefined, cursor: undefined },
         expect.any(AbortSignal),
         'foreground',
       ),
@@ -17492,14 +18045,44 @@ describe('library provider throttling notice (#1282)', () => {
     libraries: [],
     provider_throttling: { generation: 4, retry, entries, answered: [] },
   })
-  const notice = () => screen.findByRole('region', { name: 'Source lookups waiting to retry' })
-  const container = () => document.querySelector<HTMLElement>('.provider-throttle-notice')
+  const notice = async () => {
+    const existing = screen.queryByRole('region', { name: 'Source lookups' })
+    if (existing) return existing
+    fireEvent.click(await screen.findByRole('button', { name: /View source details/ }))
+    return screen.findByRole('region', { name: 'Source lookups' })
+  }
+  const container = () => document.querySelector<HTMLElement>('.source-lookups')
   const freezeNoon = () => {
     vi.useFakeTimers({ toFake: ['Date'], now: noon })
     onTestFinished(() => {
       vi.useRealTimers()
     })
   }
+
+  it.each(['focused', 'elsewhere', 'never focused'] as const)(
+    'hands off a cleared source cue only when it held focus: %s',
+    async (placement) => {
+      let current = throttled([entry()])
+      const http = { ...createHttp(), getPreparation: vi.fn(async () => current) }
+      const { queryClient } = renderRoute('/library?lens=all', http)
+      const cue = await screen.findByRole('button', { name: /View source details/ })
+      const elsewhere = screen.getByRole('link', { name: 'Activity' })
+      if (placement !== 'never focused') cue.focus()
+      if (placement !== 'focused') elsewhere.focus()
+      current = throttled([entry({ deferred: 215 })])
+      await act(() => queryClient.invalidateQueries({ queryKey: ['review-preparation'] }))
+      await waitFor(() => expect(cue).toHaveTextContent('215 lookups delayed'))
+      expect(placement === 'focused' ? cue : elsewhere).toHaveFocus()
+      current = throttled([])
+      await act(() => queryClient.invalidateQueries({ queryKey: ['review-preparation'] }))
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: /View source details/ })).toBeNull(),
+      )
+      if (placement === 'focused')
+        expect(document.querySelector('#main-content [data-route-focus]')).toHaveFocus()
+      else expect(elsewhere).toHaveFocus()
+    },
+  )
 
   it('offers Retry now only while some library has lookups waiting (#2111)', async () => {
     freezeNoon()
@@ -17521,7 +18104,7 @@ describe('library provider throttling notice (#1282)', () => {
     ])
     await act(() => queryClient.invalidateQueries({ queryKey: ['review-preparation'] }))
     expect(await within(shown).findByRole('button', { name: 'Retry now' })).toBeVisible()
-    expect(within(shown).getAllByRole('listitem')).toHaveLength(1)
+    expect(within(shown).getAllByRole('listitem')).toHaveLength(2)
   })
 
   it('states each library and source once with its reason, count, timing and remedy', async () => {
@@ -17564,14 +18147,21 @@ describe('library provider throttling notice (#1282)', () => {
     }
     renderRoute('/library?lens=all', http)
     const items = await within(await notice()).findAllByRole('listitem')
-    expect(within(await notice()).queryByText(/Audible/u)).toBeNull()
-    expect(within(await notice()).queryByText(/Hardcover · Second shelf/u)).toBeNull()
+    expect(within(await notice()).getByText(/Audible/u)).toBeVisible()
+    expect(within(await notice()).getByText(/Hardcover · Second shelf/u)).toBeVisible()
     const day = new Intl.DateTimeFormat(undefined, {
       weekday: 'short',
       day: 'numeric',
       month: 'short',
     }).format(tomorrow)
-    expect(items.map((item) => item.querySelector('span')?.textContent)).toEqual([
+    expect(
+      items
+        .filter((item) => item.classList.contains('needs-you'))
+        .map(
+          (item) =>
+            `${item.querySelector('strong')?.textContent ?? ''}: ${item.querySelector('span')?.textContent ?? ''}`,
+        ),
+    ).toEqual([
       `Google Books · Synthetic ebooks: Limiting requests. 214 lookups waiting. Next automatic retry ${clock(today)}.`,
       'Hardcover · Synthetic ebooks: Refused the API key. 1 lookup waiting. Retried once the source answers another lookup. Otherwise fix the source, then retry.',
       `Open Library · Synthetic audiobooks with a long library name: Did not answer. ${(10_000).toLocaleString()} lookups waiting. No automatic retry remains.`,
@@ -17582,11 +18172,13 @@ describe('library provider throttling notice (#1282)', () => {
     ])
     // Only the first two entries carry a remedy, each one link to Metadata sources.
     expect(
-      items.map((item) =>
-        within(item)
-          .queryAllByRole('link')
-          .map((link) => [link.textContent, link.getAttribute('href')]),
-      ),
+      items
+        .filter((item) => item.classList.contains('needs-you'))
+        .map((item) =>
+          within(item)
+            .queryAllByRole('link')
+            .map((link) => [link.textContent, link.getAttribute('href')]),
+        ),
     ).toEqual([
       [['Add a Google Books API key', '/settings?group=providers']],
       [['Check the source\u2019s API key', '/settings?group=providers']],
@@ -17618,30 +18210,24 @@ describe('library provider throttling notice (#1282)', () => {
     else expect(region.querySelector('.provider-throttle-file')).toBeNull()
   })
 
-  it('keeps an empty notice mounted without content or a region, and its live regions only with a projection', async () => {
+  it('omits an empty cue and opens sources when the first entry arrives', async () => {
     let current: PreparationView = { ...throttled([]), provider_throttling: null }
     const http: ReviewHttp = { ...createHttp(), getPreparation: vi.fn(async () => current) }
     const { queryClient } = renderRoute('/library?lens=all', http)
     await waitFor(() => expect(http.getPreparation).toHaveBeenCalled())
-    await waitFor(() => expect(container()).not.toBeNull())
-    const empty = container()
-    if (!empty) throw new Error('the notice container is not mounted')
-    expect(empty).toHaveClass('is-empty')
-    expect(empty).toBeEmptyDOMElement()
-    // Empty, it is no landmark: no region role and no label (#1282 R3 F4).
-    expect(empty).not.toHaveAttribute('aria-label')
-    expect(screen.queryByRole('region', { name: 'Source lookups waiting to retry' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /View source details/ })).toBeNull()
     current = throttled([])
     await act(() => queryClient.invalidateQueries({ queryKey: ['review-preparation'] }))
-    await waitFor(() => expect(within(empty).getByRole('status')).toBeEmptyDOMElement())
-    expect(within(empty).getByRole('alert')).toBeEmptyDOMElement()
-    expect(empty).toHaveClass('is-empty')
-    expect(empty).not.toHaveAttribute('aria-label')
-    expect(within(empty).queryByRole('list')).toBeNull()
-    // The label returns with the first entry, on the same element.
+    expect(screen.queryByRole('button', { name: /View source details/ })).toBeNull()
     current = throttled([entry()])
     await act(() => queryClient.invalidateQueries({ queryKey: ['review-preparation'] }))
-    expect(await notice()).toBe(empty)
+    const cue = await screen.findByRole('button', { name: /214 lookups delayed/ })
+    expect(await notice()).toBeVisible()
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: 'Source lookups' })).toHaveFocus(),
+    )
+    fireEvent.keyDown(screen.getByRole('heading', { name: 'Source lookups' }), { key: 'Escape' })
+    expect(cue).toHaveFocus()
   })
 
   it('re-renders a passed wait as due without another preparation read, on one timer (#1282 R3 F1)', async () => {
@@ -17751,7 +18337,8 @@ describe('library provider throttling notice (#1282)', () => {
     await act(() => vi.advanceTimersByTimeAsync(91_000))
     const items = await within(await notice()).findAllByRole('listitem')
     expect(items.map((item) => item.querySelector('strong')?.textContent)).toEqual([
-      'Inventaire · Synthetic ebooks:',
+      'Inventaire · Synthetic ebooks',
+      'Google Books · Synthetic ebooks',
     ])
     expect(icon).toHaveAccessibleName(
       'Preparation idle. A source needs you. Source lookups are waiting to retry.',
@@ -17859,10 +18446,10 @@ describe('library provider throttling notice (#1282)', () => {
     const status = within(region).getByRole('status')
     const alert = within(region).getByRole('alert')
     // Both are mounted, empty, in the Retry now block and after the control.
-    const block = button.closest('.provider-throttle-retry')
+    const block = button.closest('.source-lookups')
     for (const outcome of [status, alert]) {
       expect(outcome).toBeEmptyDOMElement()
-      expect(outcome.closest('.provider-throttle-retry')).toBe(block)
+      expect(outcome.closest('.source-lookups')).toBe(block)
       expect(
         button.compareDocumentPosition(outcome) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy()
@@ -17872,10 +18459,10 @@ describe('library provider throttling notice (#1282)', () => {
     )
     await user.click(button)
     await waitFor(() => expect(status).toHaveTextContent('Every waiting lookup is retrying now.'))
-    expect(status).toHaveClass('provider-throttle-outcome', 'provider-throttle-status')
+    expect(status).toHaveClass('source-lookups-outcome')
     await user.click(button)
     await waitFor(() => expect(alert).toHaveTextContent('Retry now was already pressed elsewhere.'))
-    expect(alert).toHaveClass('provider-throttle-outcome', 'provider-throttle-refusal')
+    expect(alert).toHaveClass('source-lookups-outcome')
     expect(status).toBeEmptyDOMElement()
   })
 
@@ -17977,9 +18564,10 @@ describe('library provider throttling notice (#1282)', () => {
     await user.click(button)
     await waitFor(() => expect(within(region).queryByRole('button')).toBeNull())
     expect(document.activeElement).not.toBe(document.body)
-    const main = document.getElementById('main-content')
-    expect(document.activeElement).toBe(main?.querySelector('[data-route-focus]') ?? main)
-    expect(within(region).getByRole('status')).toHaveTextContent(
+    expect(within(region).getByRole('status')).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('button', { name: 'Preparation idle' })).toHaveFocus()
+    expect(within(region).getByRole('status', { hidden: true })).toHaveTextContent(
       'Every waiting lookup is retrying now.',
     )
   })
@@ -18045,58 +18633,35 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
       },
     })
 
-  it('groups both numbers of a searched Attention count above 999 (#1335)', async () => {
-    const http = createHttp()
-    http.getLibrary = vi.fn<ReviewHttp['getLibrary']>(async () => counted(1100, 2026))
-    renderRoute('/library?lens=needs_attention&attention=open&q=needle', http)
-    const rail = await screen.findByRole('complementary', { name: 'Attention queue' })
-    expect(
-      await within(rail).findByText('Matching: 1,100 of 1,100 works needing you'),
-    ).toBeVisible()
-    await waitFor(() =>
-      expect(worksStatus()).toHaveTextContent(/^Found 1,100 of 1,100 works needing you$/u),
-    )
-  })
-
-  it('V1: a search narrows only the list and the rail, never the badge or its denominators', async () => {
+  it('keeps the global badge while the queue counts only its matching questions', async () => {
     const user = userEvent.setup()
     const http = createHttp()
     http.getLibrary = vi.fn<ReviewHttp['getLibrary']>(async (search) =>
       search.q ? counted(1, 1) : counted(3, 5),
     )
+    http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ q }) => ({
+      total: q ? 1 : 2,
+      items: q
+        ? [railItem('case-1', 'title', 'Work A', 1)]
+        : [railItem('case-1', 'title', 'Work A', 1), railItem('case-2', 'title', 'Work B', 1)],
+    }))
     const { router } = renderRoute('/library?lens=needs_attention&attention=open', http)
-    await waitFor(() => expect(worksStatus()).toHaveTextContent(/^5 works$/u))
-    expect(badge()).toHaveTextContent(/^3 works$/u)
-    expect(screen.getByRole('button', { name: 'Attention 3 works' })).toBeVisible()
-    const rail = screen.getByRole('complementary', { name: 'Attention queue' })
-    expect(within(rail).getByText('3 works need you')).toBeVisible()
-    // Opening the rail moves focus to its heading; type only once it has settled there.
+    const rail = await screen.findByRole('complementary', { name: 'Attention queue' })
     await waitFor(() =>
-      expect(within(rail).getByRole('heading', { name: 'Attention' })).toHaveFocus(),
+      expect(rail.querySelector('header p')).toHaveTextContent('2 questions · 2 works'),
     )
-
+    expect(badge()).toHaveTextContent(/^3 works$/u)
+    expect(document.querySelector('.library-works')).toBeNull()
     await user.type(screen.getByRole('searchbox'), 'needle')
     await waitFor(() => expect(router.state.location.search.q).toBe('needle'))
     await waitFor(() =>
+      expect(rail.querySelector('header p')).toHaveTextContent('1 question · 1 work'),
+    )
+    expect(badge()).toHaveTextContent(/^3 works$/u)
+    await user.click(within(rail).getByRole('button', { name: 'All works' }))
+    await waitFor(() =>
       expect(worksStatus()).toHaveTextContent(/^Found 1 of 3 works needing you$/u),
     )
-    expect(shownStatus()).toBe('Found 1 of 3 works')
-    expect(badge()).toHaveTextContent(/^3 works$/u)
-    expect(
-      within(screen.getByRole('complementary', { name: 'Attention queue' })).getByText(
-        'Matching: 1 of 3 works needing you',
-      ),
-    ).toBeVisible()
-
-    await user.clear(screen.getByRole('searchbox'))
-    await waitFor(() => expect(router.state.location.search.q).toBeUndefined())
-    await waitFor(() => expect(worksStatus()).toHaveTextContent(/^5 works$/u))
-    expect(badge()).toHaveTextContent(/^3 works$/u)
-    // The summary is the unsearched lens=all read, read once and never with q.
-    const summaryCalls = vi
-      .mocked(http.getLibrary)
-      .mock.calls.filter(([search]) => search.lens === 'all')
-    expect(summaryCalls.map(([search]) => search)).toEqual([{ lens: 'all' }])
   })
 
   it.each([
@@ -18136,10 +18701,9 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
   it('V1: singular forms name one work', async () => {
     const http = createHttp()
     http.getLibrary = vi.fn<ReviewHttp['getLibrary']>(async () => counted(1, 1))
-    renderRoute('/library?lens=all&attention=open', http)
+    renderRoute('/library?lens=all', http)
     await waitFor(() => expect(worksStatus()).toHaveTextContent(/^1 work$/u))
     expect(badge()).toHaveTextContent(/^1 work$/u)
-    expect(screen.getByText('1 work needs you')).toBeVisible()
   })
 
   it('V2: Attention lists each work once with its fields as rows, and Load more continues a work', async () => {
@@ -18178,26 +18742,23 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     ])
     expect(
       groups.map((group) => group.querySelector('.attention-work-count')?.textContent),
-    ).toEqual(['2 fields', '2 fields'])
+    ).toEqual(['2 fields', '1 field'])
     const rows = within(groups[0] ?? rail).getAllByRole('button')
     expect(rows.map((row) => row.querySelector('.attention-queue-copy b')?.textContent)).toEqual([
-      'Title · Needs you',
-      'Description · Needs you',
+      'Title',
+      'Description',
     ])
     // Each row's name says which work it belongs to, so the same field in two
     // works is told apart in a screen reader's list of buttons (#1361).
     expect(rows.map((row) => row.getAttribute('aria-describedby'))).toEqual([null, null])
     expect(rows).toHaveLength(2)
-    expect(rows[0]).toHaveAccessibleName('Title · Needs you, Work A')
-    expect(rows[1]).toHaveAccessibleName('Description · Needs you, Work A')
+    expect(rows[0]).toHaveAccessibleName('Title, Work A')
+    expect(rows[1]).toHaveAccessibleName('Description, Work A')
 
     await user.click(screen.getByRole('button', { name: 'Load more attention' }))
     await waitFor(() => expect(rail.querySelectorAll('.attention-work-group')).toHaveLength(3))
     const workB = within(rail).getAllByRole('button', { name: /, Work B$/u })
-    expect(workB.map((row) => row.querySelector('b')?.textContent)).toEqual([
-      'Title · Needs you',
-      'Authors · Needs you',
-    ])
+    expect(workB.map((row) => row.querySelector('b')?.textContent)).toEqual(['Title', 'Authors'])
     expect(workB[0]?.closest('.attention-work-group')).toBe(
       workB[1]?.closest('.attention-work-group'),
     )
@@ -18247,7 +18808,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     release()
     const added = await within(rail).findByRole('button', { name: /^Authors/u })
     await waitFor(() => expect(added).toHaveFocus())
-    expect(added).toHaveAccessibleName('Authors · Needs you, Work B')
+    expect(added).toHaveAccessibleName('Authors, Work B')
     expect(
       vi
         .mocked(http.getAttention)
@@ -18255,9 +18816,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     ).toHaveLength(1)
     await user.tab()
     expect(document.activeElement).not.toBe(document.body)
-    expect(document.activeElement).toBe(
-      within(rail).getByRole('button', { name: 'Title · Needs you, Work C' }),
-    )
+    expect(document.activeElement).toBe(within(rail).getByRole('button', { name: 'Title, Work C' }))
   })
 
   it('CR-b: Load more still loads the next page when each page lands at once', async () => {
@@ -18283,9 +18842,9 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
       expect(within(rail).getByRole('heading', { name: 'Attention' })).toHaveFocus(),
     )
     await user.click(await within(rail).findByRole('button', { name: 'Load more attention' }))
-    await within(rail).findByRole('button', { name: 'Title · Needs you, Work B' })
+    await within(rail).findByRole('button', { name: 'Title, Work B' })
     await user.click(within(rail).getByRole('button', { name: 'Load more attention' }))
-    await within(rail).findByRole('button', { name: 'Title · Needs you, Work C' })
+    await within(rail).findByRole('button', { name: 'Title, Work C' })
     expect(vi.mocked(http.getAttention).mock.calls.map(([read]) => read.cursor)).toEqual([
       undefined,
       'attention-page-2',
@@ -18320,7 +18879,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     await queryClient.invalidateQueries({ queryKey: ['attention'] })
     await waitFor(() => expect(more).not.toHaveAttribute('aria-disabled'))
     await user.click(more)
-    await within(rail).findByRole('button', { name: 'Title · Needs you, Work B' })
+    await within(rail).findByRole('button', { name: 'Title, Work B' })
     expect(secondPages).toBe(2)
   })
 
@@ -18351,7 +18910,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     await user.click(search)
     await user.keyboard('Work')
     release()
-    await within(rail).findByRole('button', { name: 'Title · Needs you, Work B' })
+    await within(rail).findByRole('button', { name: 'Title, Work B' })
     expect(search).toHaveFocus()
   })
 
@@ -18369,16 +18928,15 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
         ...(more ? { nextCursor: 'attention-page-2' } : {}),
       }))
       renderRoute('/library?lens=all&attention=open', http)
-      await user.click(await screen.findByRole('button', { name: /^Title · .*, A Book$/u }))
+      await user.click(await screen.findByRole('button', { name: /^Title, A Book$/u }))
       await screen.findByRole('heading', { level: 2, name: 'A Book' })
       expect(screen.queryByText('Queue position')).toBeNull()
       expect(screen.queryByText(position)).toBeNull()
-      await user.click(screen.getByRole('button', { name: /^Attention/u }))
-      expect(await screen.findByRole('button', { name: /^Title · .*, A Book$/u })).toHaveAttribute(
+      expect(await screen.findByRole('button', { name: /^Title, A Book$/u })).toHaveAttribute(
         'aria-current',
         'true',
       )
-      expect(screen.getByRole('button', { name: 'Title · Needs you, Work B' })).toHaveAttribute(
+      expect(screen.getByRole('button', { name: 'Title, Work B' })).toHaveAttribute(
         'aria-current',
         'false',
       )
@@ -18390,6 +18948,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     const view = writesOff()
     const http: ReviewHttp = {
       ...createHttp(),
+      getAttention: vi.fn<ReviewHttp['getAttention']>(() => new Promise(() => undefined)),
       getActivityConsent: vi.fn(async () => consentOf(view)),
       getLibrary: vi.fn(
         () =>
@@ -18400,15 +18959,14 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     }
     renderRoute('/library?lens=all&attention=open', http)
     expect(
-      await screen.findByRole('heading', { name: 'Counting works in Library… Writes are off.' }),
+      await screen.findByRole('heading', { name: 'Counting works in Library… Writes are off' }),
     ).toBeVisible()
     expect(badge()).toHaveTextContent(/^…$/u)
-    expect(worksStatus()).toHaveTextContent(/^Loading count…$/u)
-    expect(screen.getByText('Counting works…')).toBeVisible()
+    expect(screen.getByText('Counting questions…')).toBeVisible()
     expect(document.body.textContent).not.toMatch(/\b0 works?\b/u)
     await act(async () => release?.(counted(2, 5)))
     expect(
-      await screen.findByRole('heading', { name: '5 works are in Library. Writes are off.' }),
+      await screen.findByRole('heading', { name: '5 works are in Library. Writes are off' }),
     ).toBeVisible()
     expect(badge()).toHaveTextContent(/^2 works$/u)
   })
@@ -18421,7 +18979,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
       getLibrary: vi.fn(async () => Promise.reject(new Error('synthetic library failure'))),
     }
     renderRoute('/library?lens=all', http)
-    expect(await screen.findByRole('heading', { name: 'Writes are off.' })).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'Writes are off' })).toBeVisible()
     expect(screen.getByRole('button', { name: 'Attention' })).toBeVisible()
     expect(badge()).toBeNull()
     expect(worksStatus()).toHaveTextContent(/^Count unavailable$/u)
@@ -18464,7 +19022,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     renderRoute('/library?lens=all', http)
 
     const heading = await screen.findByRole('heading', {
-      name: '5 works are in Library. Writes are off.',
+      name: '5 works are in Library. Writes are off',
     })
     await waitFor(() =>
       expect(heading.closest('.cm-library-handoff')).toHaveTextContent(
@@ -18474,55 +19032,64 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     expect(screen.getByRole('link', { name: 'Review write permissions' })).toBeVisible()
   })
 
-  it('states a lapse beside a library that kept its permission (#1370)', async () => {
-    const view = activity({
-      configured_libraries: ['fiction', 'history'].map((library) => ({
-        connection: 'primary',
-        library,
-        prepared: null,
-      })),
-      capabilities: ['fiction', 'history'].map((library) => ({
-        connection: 'primary',
-        library,
-        state: 'allowed',
-        destinations: [
-          {
-            consented: library === 'fiction',
-            destination: 'title' as const,
-            prepared: 0,
-            state: 'allowed',
-          },
-        ],
-      })),
-      lapsed_consents: [{ connection: 'primary', library: 'history', reason: 'policy_changed' }],
-    })
-    const http: ReviewHttp = {
-      ...createHttp(),
-      getActivityConsent: vi.fn(async () => consentOf(view)),
-      getLibrary: vi.fn(async () => counted(0, 5)),
-    }
-    renderRoute('/library?lens=all', http)
+  it.each([false, true])(
+    'states a lapse beside kept permission with an empty queue (paused: %s, #1370)',
+    async (paused) => {
+      const view = activity({
+        paused,
+        enabled_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+        configured_libraries: ['fiction', 'history'].map((library) => ({
+          connection: 'primary',
+          library,
+          prepared: null,
+        })),
+        capabilities: ['fiction', 'history'].map((library) => ({
+          connection: 'primary',
+          library,
+          state: 'allowed',
+          destinations: [
+            {
+              consented: library === 'fiction',
+              destination: 'title' as const,
+              prepared: 0,
+              state: 'allowed',
+            },
+          ],
+        })),
+        lapsed_consents: [{ connection: 'primary', library: 'history', reason: 'policy_changed' }],
+      })
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivityConsent: vi.fn(async () => consentOf(view)),
+        getLibrary: vi.fn(async () => counted(0, 5)),
+      }
+      renderRoute('/library?lens=all', http)
 
-    // Writes are enabled only for the library that kept permission (#1370).
-    const heading = await screen.findByRole('heading', {
-      name: '5 works are in Library. Writes are on for fiction.',
-    })
-    expect(heading.closest('.cm-library-handoff')).toHaveTextContent(
-      'Write permission for history lapsed because it was given under a policy that is no longer active.',
-    )
-    expect(screen.getByRole('link', { name: 'Review write permissions' })).toBeVisible()
-  })
+      // Writes are enabled only for the library that kept permission (#1370).
+      const heading = await screen.findByRole('heading', {
+        name: `5 works are in Library. Writes are ${paused ? 'paused' : 'on'} for fiction`,
+      })
+      expect(heading.closest('.cm-library-handoff')).not.toHaveTextContent(
+        '0 prepared changes wait',
+      )
+      expect(heading).not.toHaveTextContent(paused ? 'Writes are on' : 'Writes are paused')
+      expect(heading.closest('.cm-library-handoff')).toHaveTextContent(
+        'Write permission for history lapsed because it was given under a policy that is no longer active.',
+      )
+      expect(screen.getByRole('link', { name: 'Review write permissions' })).toBeVisible()
+    },
+  )
 
   it.each([
     [
       true,
-      '5 works are in Library. Writes are paused.',
+      '5 works are in Library. Writes are paused',
       '2 prepared changes wait until you resume writes.',
       'Writes paused',
     ],
     [
       false,
-      '5 works are in Library. Writes are on.',
+      '5 works are in Library. Writes are on',
       '2 prepared changes are ready to write.',
       'Writes on',
     ],
@@ -18614,7 +19181,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
       if (held) {
         // A library that still holds permission writes them (control).
         const heading = await screen.findByRole('heading', {
-          name: '5 works are in Library. Writes are on for fiction.',
+          name: '5 works are in Library. Writes are on for fiction',
         })
         const notice = heading.closest<HTMLElement>('.cm-library-handoff')
         if (!notice) throw new Error('the heading renders inside the notice')
@@ -18622,7 +19189,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
         return
       }
       const heading = await screen.findByRole('heading', {
-        name: '5 works are in Library. Writes are off.',
+        name: '5 works are in Library. Writes are off',
       })
       const notice = heading.closest<HTMLElement>('.cm-library-handoff')
       if (!notice) throw new Error('the heading renders inside the notice')
@@ -18675,7 +19242,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     // Permission kept for a library whose every destination is suspended
     // writes nothing, so the lapse beside it does not read as writes enabled.
     const heading = await screen.findByRole('heading', {
-      name: '5 works are in Library. Writes are off. Writes to fiction are held.',
+      name: '5 works are in Library. Writes are off. Writes to fiction are held',
     })
     const notice = heading.closest('.cm-library-handoff')
     expect(notice).not.toHaveTextContent('Writes are on')
@@ -18742,8 +19309,8 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
   })
 
   it.each([
-    ['', 'Count unavailable'],
-    ['&q=needle', 'Matching: 1 work needing you'],
+    ['', '0 questions · 0 works'],
+    ['&q=needle', '0 questions · 0 works'],
   ] as const)('V3: a failed summary never leaves the rail counting (%s)', async (query, copy) => {
     const http = createHttp()
     http.getLibrary = vi.fn<ReviewHttp['getLibrary']>(async (search) =>
@@ -18993,7 +19560,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
       getActivityConsent: vi.fn(async () => consentOf(view)),
     }
     renderRoute('/library?lens=all', http)
-    await screen.findByRole('heading', { name: '1 work is in Library. Writes are off.' })
+    await screen.findByRole('heading', { name: '1 work is in Library. Writes are off' })
     const header = document.querySelector('header[aria-label="Library controls"]')
     const toggle = screen.getByRole('button', { name: 'Attention 1 work' })
     const children = () => [...(header?.children ?? [])].map((child) => child.className)
@@ -19024,7 +19591,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(screen.queryByRole('button', { name: 'Back to works' })).toBeNull()
     expect(children()).toEqual(before)
-    await user.click(within(rail).getByRole('button', { name: 'Close' }))
+    await user.click(within(rail).getByRole('button', { name: 'All works' }))
     await waitFor(() => expect(toggle).toHaveAttribute('aria-expanded', 'false'))
     await waitFor(() => expect(document.activeElement).not.toBe(document.body))
     expect(screen.getByRole('button', { name: 'Back to works' })).toBeVisible()
@@ -19202,11 +19769,9 @@ describe('a focused field decision (#1519)', () => {
   })
 
   it('keeps the language respelling notice beside another withheld reason', async () => {
-    // An audiobook's regional tag stays the owner's for its own reason, so the
-    // respelling notice is what says the choice only changes the spelling (#1496).
-    // The reason is the server's text for that state (#1593).
-    const reason =
-      'The current value names the same language with a region. Dropping the region is never done for you on audiobooks; choose the plain language yourself if you want it.'
+    // The respelling notice is what says the choice only changes the spelling
+    // (#1496), whatever else the server says withheld it (#1593).
+    const reason = 'The sources disagree.'
     open(focused({ notices: ['language_display_name'], automaticWithheldReason: reason }))
     expect(await screen.findByText(reason)).toBeVisible()
     expect(screen.getByLabelText('Notice')).toHaveTextContent(
@@ -19782,7 +20347,7 @@ describe('Library progress in the finished run box', () => {
           .map((link) => [link.textContent, link.getAttribute('href')]),
       ).toEqual([
         ['1,840 of 2,026 works settled', '/library?lens=no_attention_needed'],
-        ['174 need you', '/library?lens=needs_attention'],
+        ['174 need you', '/library?lens=needs_attention&attention=open'],
         ['3 could not finish', '/library?lens=preparation_failed'],
         ['9 not matched', '/library?lens=not_matched'],
         [
@@ -19812,12 +20377,12 @@ describe('Library progress in the finished run box', () => {
     if (!line) throw new Error('no progress line')
     // The run's box has read the counts, so Activity's card mounts with them.
     await user.click(within(line).getByRole('link', { name: 'Open in Activity' }))
-    const card = await screen.findByRole('region', { name: 'Library progress' })
+    expect(await screen.findByRole('region', { name: 'Library progress' })).toBeVisible()
     expect(router.state.location.hash).toBe('activity-library-progress')
-    await waitFor(() => expect(card).toHaveFocus())
+    await waitFor(() => expect(document.getElementById('activity-library-progress')).toHaveFocus())
     // Route-ready focus has had its frames and leaves the card focused.
     await new Promise((resolve) => window.setTimeout(resolve, 150))
-    expect(card).toHaveFocus()
+    expect(document.getElementById('activity-library-progress')).toHaveFocus()
   })
 
   it('groups the Works count beside the heading the same way', async () => {
@@ -20611,9 +21176,17 @@ describe('the open work, read first and once (#2117)', () => {
       const http = twoWorks()
       const updates = createLiveStream()
       const goIdle = ownerGoesIdle()
-      renderRoute('/library?lens=all&preview=case-1&field=title&attention=open', http, updates)
+      renderRoute(
+        `/library?lens=all&preview=case-1&field=title${navigation === 'an Attention row' ? '&attention=open' : ''}`,
+        http,
+        updates,
+      )
       const choice = await screen.findByRole('radio', { name: 'Choose current value: Old title' })
-      expect(await screen.findByRole('button', { name: /^Second work\./u })).toBeVisible()
+      expect(
+        await screen.findByRole('button', {
+          name: navigation === 'an Attention row' ? /, Second work$/u : /^Second work\./u,
+        }),
+      ).toBeVisible()
       if (navigation === 'Review next work') {
         await user.click(choice)
         expect(await screen.findByRole('button', { name: 'Review next work' })).toBeVisible()

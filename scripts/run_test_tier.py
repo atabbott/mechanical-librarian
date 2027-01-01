@@ -181,6 +181,7 @@ COHORTS = {
     # Each file stays a member of `fast` or `slow`.
     "shipped-sqlite": TestCohort(
         discoveries=(
+            ("tests/integration", "test_reviewer_spending_held.py"),
             ("tests/unit", "test_activity_reprojection.py"),
             ("tests/unit", "test_cover_download_store.py"),
             ("tests/unit", "test_cover_taste_judge_persistence.py"),

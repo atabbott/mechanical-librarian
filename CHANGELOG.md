@@ -156,6 +156,242 @@ says.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** An ebook with no series now gets every
+  series a source lists for it, with their numbers, where it used to ask. It
+  still asks when their lists conflict, when a series is named after the author
+  or lists a dramatised, adapted or split edition, or when the book may be
+  several in one volume. An audiobook still gets the first (#3074).
+- Attention stays beside the work in place of the work list, with library,
+  field and reason filters. Move through outstanding questions across books,
+  skip without deciding, and advance after a confirmed answer while keeping
+  the full field ribbon and editor (#3055, #2815).
+
+- **Derived regeneration required.** Automatic leaves an audiobook's ASIN to you
+  when the record's title or subtitle holds the word Booktrack, not only
+  "Booktrack Edition" (#3079).
+- **Derived regeneration required.** A new install fills an audiobook's empty
+  ASIN by itself once the recording is confirmed. Automatic leaves the ASIN to
+  you when the file's narrators share no name with the record's, or when the
+  record's title says it is a Booktrack Edition. An install you already set up
+  keeps its ASIN setting; change it in Policy (#3059).
+- Taste profile says it can also switch covers for you, and a book's
+  description choices say Automatic can apply the adviser's text. Both stay off
+  until you turn them on, and Hide takes either line away (#3060).
+- **Derived regeneration required.** A title no longer asks when the sources
+  only add a subtitle, series or "A Novel" to it, or when the book's own pages
+  show only a heading such as "Chapter One". When your title carries a series,
+  sales text or an ISBN that two sources leave out, the shorter title is
+  written if the book keeps the series (#3076).
+- **Derived regeneration required.** A source record found by an ebook's own
+  ISBN now fills an empty description, genre list or series when the main title
+  and authors match, whatever subtitle, series or translator is written beside
+  them. Records of a volume, part, collection, study guide or adaptation still
+  ask (#3075).
+- Opening, searching and filtering Activity no longer runs the check of its
+  stored history, which now runs between requests (#3069).
+- Attention counts answers confirmed in this review and questions skipped for
+  later. Restore skips, including the last question, or review the last answer
+  and return to your place without undoing it (#3071).
+- Added brief transitions for confirmed answers, local detail, save feedback,
+  overlays and compact Library steps. Either reduced-motion setting keeps the
+  feedback without the movement (#1517).
+- **Derived regeneration required.** When two sources that are both this book
+  give different series, Automatic now asks. It could write one of them when
+  the title held the other's name, as "Tide Cycle and the Glass Harbour" holds
+  "Tide Cycle" (#3014).
+- **Derived regeneration required.** For a book you linked, a source record of
+  another book no longer decides anything, even when the file carries that
+  book's ISBN or ASIN. A title, author, language or other value only it gives
+  asks instead, with the linked book's value offered, and so does a linked title
+  that adds a volume number (#2936).
+- Find this book keeps an open query and its results when preparation replaces
+  the same work's review (#2935).
+- Genres reopens the selected unknown name after Reload or Back, including names
+  beyond the first page, and keeps the library and filter (#2966).
+- **Derived regeneration required.** A book whose own name holds a word such as
+  "Translation", "Adaptation" or "Abridged" can be matched again. The word now
+  refuses a record only where it labels the edition, as in "(Abridged)" or ": A
+  New Translation" (#3004).
+- Subtitle and Publisher can be edited beside their pin under No change when
+  owner entry is available. Close keeps the draft in this tab; a changed field
+  must be reviewed before recording it (#1527).
+- **Derived regeneration required.** Saving a wider Book matching now also fills
+  empty descriptions, genres and series on finished books that had nothing left
+  to decide. They used to wait for their next read (#2927).
+- Returning questions offer “Why again?” beside the field, separating your
+  earlier answer, what changed and what to do now (#3072).
+- **Derived regeneration required.** A source tag, or an author named by a
+  source or the file, with a hidden character no longer stops the whole book
+  from being prepared. That tag is left out, and an author, narrator or series
+  list holding such a name is not offered (#2948).
+- An automatic change that was dropped before it was sent, because the value or
+  Book matching had changed, is made after all when the book returns to the same
+  state. A change that was sent, or that you refused, is never repeated (#2944).
+- Finishing the last work in the Attention queue no longer says "No other work
+  needs you." while an earlier one still asks. Review next work opens it (#3044).
+- A pin is no longer offered on a choice of yours that is still waiting to be
+  written when the book is read again. Pressing it kept the library's value and
+  dropped the choice (#3048).
+- A pin pressed in one tab no longer lands on a newer choice made in another. It
+  is refused, and the page says your choice for the field changed (#3017).
+- A card, Keep current value or a number key pressed on a page that missed an
+  update no longer drops your choice without a word. Where a newer review
+  replaced that one, you stay on the field there and it says nothing was
+  recorded (#2949).
+- Write permissions no longer shows "Backup not confirmed" because the service
+  saved something of its own during the check. If the check is interrupted it
+  asks again by itself, and it checks again when a library gets its first
+  prepared change (#2990, #2995).
+- Settings separates source waits needing you from automatic retries and puts
+  recovery beside the identifiable source account. Its save summary lists each
+  newly covered library once, with scan timing and known cover-review use
+  (#3058).
+- Adding back a library is no longer refused when you removed it before turning
+  Automatic on. Its books are decided in Automatic once it is added, also when
+  you add it at the moment you turn Automatic on (#2953, #3048).
+- Library policy shows its active Automatic field count, separate write status
+  and prepared automatic changes, with current and new values to inspect.
+  Returning from Preview now reviews existing work and permissions before
+  turning Automatic on (#3057).
+- Two books prepared at the same time that share cover pictures no longer ask
+  the reviewer about those pictures twice. The second waits for the first
+  answer and uses it, or asks by itself where the first request failed (#3016).
+- Opening a work from Names, Genres or File health keeps that work open while
+  Library reads an earlier search for it again. It used to open Library with no
+  work chosen if the earlier answer did not list the work (#2960).
+- On phones, Library uses one view picker and a compact work heading, leaving
+  search, filters and the first books closer to hand. Back to works keeps the
+  same filtered list and position (#3056).
+- **Derived regeneration required.** With Book matching at "Same title and
+  any author", a title, subtitle or series that only the wider match offers
+  now counts in Library, Attention and the progress totals. The book's page
+  already asked about it (#3050).
+- Status and support bundles distinguish a refused Audiobookshelf key,
+  denied access and a failed TLS connection (#3052).
+- After another tab finished setup, Start and Change in setup open Library
+  (#3051).
+- A cover Audiobookshelf declares in a form that cannot be read is no longer
+  treated as missing (#3053).
+- **Derived regeneration required.** A record found by an ebook's own ISBN can
+  now fill its empty series, description or genres when only the writing
+  differs: several labels on the title, such as "The Glass Harbour: A Novel
+  (Tide Cycle Book 2)", a series and number in front of it, or an author's
+  initials, accents or middle name. Your policy and the other checks still
+  apply, and a title that gives the record's series another number, or is marked
+  as an extract or a teaser, still asks. Once its series is filled, a title that
+  repeats the series can change too (#2998).
+- **Derived regeneration required.** An answer of yours that is still waiting to
+  be written is no longer dropped when the book is read again and the field has
+  nothing left to choose, for example after an upgrade. It is written once
+  writing is allowed. If Audiobookshelf has another value by then, the field
+  asks you again. Answers an earlier upgrade dropped this way are picked up too
+  (#3013).
+- **Derived regeneration required.** Ebooks and audiobooks now share the
+  automatic rules that had no reason to differ (#2992):
+  - On audiobooks, Automatic fills an empty cover and, with "Year only for
+    audiobooks", an empty publication year. It writes a regional language such
+    as `en-GB` by its name, replaces a language that two sources confirmed for
+    the recording contradict, and settles titles that differ only in how they
+    are written. One unusable description no longer stops the others.
+  - On ebooks, Automatic no longer writes marketing copy as a subtitle, and asks
+    before a new title drops a series name the book keeps nowhere else.
+    Attention lists such a title on audiobooks too, where it was held back
+    without asking. Once the book has a series, the title is written. It fills
+    over a placeholder or cut-off description. "Replace a promotional subtitle"
+    now works, and "Prefer ISBN-13" writes an ISBN-10 as its ISBN-13 when a
+    source states it.
+  - A one-line "Sequel to…" note is never the description Automatic chooses.
+- **Derived regeneration required.** Automatic no longer writes a source's own
+  placeholder, such as "N/A" or "No description available.", as an ebook's
+  description. It uses another source's description when there is one, and you
+  can still choose the text yourself (#3015).
+- **Derived regeneration required.** A series whose name is part of the book's
+  own title, such as "Tide Cycle" for "Tide Cycle and the Glass Harbour", can
+  now fill an empty series field. It used to be held back as a repeat of the
+  title. A series still held for that reason now says so, and no longer that
+  the sources disagree (#3000).
+- **Derived regeneration required.** An ebook's title is kept without asking
+  when your file and two sources agree on it, one of them found by the book's
+  own ISBN, and only one source gives another title. A title is also no longer
+  asked when the current one is the only choice and the book's own ISBN gives
+  no other. A heading such as "Copyright" at the back of a file no longer
+  counts as a title (#2999).
+- **Derived regeneration required.** With Cover on Automatic, a cover with a
+  fault is now replaced, and with "When another is preferred" and "Prefer the
+  edition's cover" so is a cover the book's own edition has a better match
+  for. The old cover is kept to put back. An audiobook's
+  confirmed cover is still only given a suggestion, and so is a cover you set
+  in Audiobookshelf after one was written for that book. To keep replacing
+  covers yourself, set Current covers to Never before upgrading (#1418).
+- **Derived regeneration required.** Your taste profile can switch covers by
+  itself: set Switching to Automatic in Covers → Taste profile. An audiobook's
+  confirmed cover still only gets a suggestion. So does a film or TV cover
+  while the current cover and another choice are both good, and a cover you set
+  in Audiobookshelf after one was written for that book. The old cover is kept
+  to put back (#1418).
+- A new taste profile is tried on up to 12 of your picks before it is used. One
+  that goes against most of them is not kept. This adds a few cents to each
+  profile (#1418).
+- A title, subtitle or series you answered is asked again only when its own
+  choices or its own value in Audiobookshelf changed, no longer when another of
+  the three was offered something new. A changed Book matching setting still
+  asks again. An answer given before this version may be asked once more after
+  the upgrade (#2986).
+- Saving Book matching while a book is being read no longer leaves it waiting
+  to be checked when that reading kept its review, for example because a
+  source could not answer. Its automatic changes waited until the next restart
+  or save; it is now checked as soon as the reading ends (#2991).
+- **Derived regeneration required.** A record your book link brings in counts
+  like any other match, for every field. Automatic decides the fields your
+  Policy lets it, including beside a recording up to ten minutes from your
+  files, where it used to leave them all to you. A book you linked before the
+  upgrade is decided again, with nothing to link again (#2893).
+- An upgrade no longer pays again for the reviewer answers it kept. When
+  a release improves an instruction or moves a model family to its newer model,
+  descriptions, cover observations and cover suggestions you have are used as
+  they are, and a description you chose stays chosen (#2973).
+- Descriptions the adviser writes from now on come in paragraphs instead of one
+  block. One already written keeps its form until its sources change or you
+  press "Retry description advice" on its book (#2895).
+- Book matching starts at "Same title and any author" instead of "Confirmed
+  matches only". A value saved in Policy is kept. A file-managed install that
+  leaves `review.work_identity` out moves to the wider value: its first start
+  checks every work with a review case again, and a choice or pending change
+  whose field now offers something else asks again. Set it to `identifier`
+  before upgrading to stay as you are (#1418).
+- A link's status, such as "Linked, preparing", no longer sits against the line
+  below it on a work with nothing to decide (#2894).
+- **Derived regeneration required.** Automatic fills an empty series, with its
+  number, when two independent sources agree on both and no other series has
+  as many, or when one source gives them and the book's title names the series
+  too. Collections, numbers that are not whole and conflicting numbers still
+  ask you. With Book matching set wider than "Confirmed matches only", records
+  with the book's title and author count too (#1746, #1748).
+- A database held by another connection for more than five seconds no longer
+  stops preparation until a restart: the step waits and is tried again. When
+  preparation does stop, the log now says why and at which stage (#2963).
+- **Derived regeneration required.** With Book matching set wider than
+  "Confirmed matches only", Automatic fills an empty description or empty
+  genres from a record with the book's title and author. A short note such as
+  "Originally published in 1937" is never the description it chooses, at any
+  setting (#2899).
+- **Derived regeneration required.** An ebook's language that no source names
+  is replaced automatically when at least two independent sources, matched by
+  the book's ISBN, name one other language and no source disagrees. A record
+  counts only when it names the book's title and author (#2256).
+- Automatic fills an empty ebook ISBN the file itself states when a source
+  record for the same book states it too, or when the file gives it in both its
+  package details and its copyright page. It no longer waits for a sample you
+  check, and `scripts/file_isbn_sample.py` is gone (#2898).
+- An audiobook whose genres say only "Audiobook" or the like is filled when one
+  source list is offered in its language, even while no recording is accepted.
+  Every other field on such an audiobook still asks (#2898).
+- The foot of Settings says which release or commit is running and links its
+  licence and source (#2910).
+- **Derived regeneration required.** An ebook with no series is left to you
+  when its source lists more than one. Automatic wrote only the first, and could
+  not add the others later. You can accept the whole list. One series is still
+  filled, and a series already written stays (#2932).
 - **Ledger migration.** A work opens its own page in Audiobookshelf from More,
   in a new tab, once Settings, Audiobookshelf has a browser address. The
   address is optional, and separate from the endpoint, which your browser may
@@ -501,11 +737,20 @@ says.
 - A cover comparison asks the reviewer only about the pictures it has not
   described before, in one request counted once, and sends nothing when it has
   described them all. Answers kept before are used picture by picture (#2277).
+- **Derived regeneration required.** Each metadata source lists its libraries
+  as tick boxes in Settings. A source added or turned back on is ticked for
+  every library it serves, and saving scans each library that gained one
+  (#1495).
 - Choosing an audiobook's subtitle before its automatic title and subtitle
   were written together could stop every change behind them. Your subtitle and
   the later changes are now written. The automatic title is not written alone:
   it waits until you withdraw your subtitle choice or choose the title. A title
   and subtitle that cannot be prepared hold back no other change (#2875).
+- When sources spelled the publisher a book already has in different small
+  and capital letters, Automatic decided to keep it but tried the decision
+  again on every pass, for ever. It is now settled once, and one left from
+  before settles on the first pass after the upgrade. Nothing is written
+  (#2916).
 - When the write of a title and its subtitle stopped and you chose only the
   subtitle, Activity did not say that the title was left unwritten. The change
   now says so, and to choose the title again from the work's page (#2270).
@@ -513,6 +758,19 @@ says.
   database, which was not always the cause. It now says that writes keep
   failing, lists the disk and the database as things to check, and names the
   container log line that holds the error (#2752).
+- **Ledger migration.** Settings → Reviewer takes a monthly limit in US
+  dollars, off until set. Each reviewer question is counted before it is sent,
+  at the cost the service reports, its listed prices or the most it could cost,
+  and each model shows what its questions for your works would cost (#2278).
+- **Derived regeneration required.** With a limit, books are prepared without
+  new reviewer questions once the next does not fit, until the month ends or
+  you raise the limit. Questions a scan finds wait for its end and go out if
+  they fit, or Activity offers Ask until the limit. A service that does not
+  confirm what 3 questions in a row cost is paused (#2278).
+- A database held by another connection just as a reviewer question ends no
+  longer leaves its description unfinished, or the month counting the most the
+  question could cost, until a restart. Questions waiting for a scan's end are
+  still weighed as that scan's when the hold falls there (#2968).
 - A write limited each author, narrator, genre, tag or series name to 1,024
   bytes, which a name of about 342 Chinese or Japanese characters passes. If
   you accepted such a value, no write went out for any book. Every name of up
@@ -536,16 +794,66 @@ says.
   now asked (#2881).
 - Lookups stopped by a refused key or permission are retried once the source
   answers another lookup, in every library that uses it, without Retry now. If
-  that check does not end the refusal, the next one comes no sooner than 24
-  hours later. The source's waiting line says so. The source stops counting as
-  waiting on you as soon as it answers, and counts again if it refuses (#2676).
+  that check does not end the refusal, that library's next one comes no sooner
+  than 24 hours later. The source's waiting line says so. The source stops
+  counting as waiting on you as soon as it answers, and counts again if it
+  refuses (#2676).
+- iTunes covers download again. Every one was reported unavailable, because
+  Apple's image servers repeat a header of their own. A book gets them the next
+  time its sources are searched (#2923).
+- The books of a library added after you saved a Metadata policy could not be
+  prepared until you saved another. They are now prepared under the active
+  policy (#2941).
+- Saving a Metadata policy was refused after you removed a library that had
+  books in review. It is now saved, and a library you add back is prepared
+  under the policy active then (#2942).
+- Saving a Metadata policy could be refused while a changed book was being
+  prepared again, or stop preparation until a restart while a book's covers
+  were being compared. Neither happens now, and a book in progress is prepared
+  under the new policy (#2942).
+- Preparation could stop, and stay stopped after a restart, when a book left
+  its library just after you saved a Metadata policy (#2942).
+- A database could be refused at the next start after you removed a library,
+  added it back during a pause, and then saved a policy, ticked a source or
+  confirmed Automatic (#2938).
+- Scan now and Resume could fail after a change in Settings while a library's
+  finished books were being worked through again, as after a policy save
+  (#2939).
+- A taste profile starts within a minute or two of your 25th pick while a
+  library is being prepared. It waited for every book, for hours after an
+  upgrade that reads them all again, under "Writing your taste profile"
+  (#2979).
+- Covers you had already chosen no longer count as new choices when their books
+  are read again, so an upgrade does not pay for another taste profile made
+  from the same choices (#2979).
 
 ## 0.39.0 — Owner trust (in progress)
 
+- Settings, Policy and field drafts stay in the tab as you browse (#3022).
+- Correct a title starting with its current text (#3022).
+- On phones, a completed run leaves more room for books (#3022).
+- Policy has a section picker and a discard action (#3022).
+- Settings keeps later edits and save results on return, asks before leaving
+  a key save, and protects acknowledged saves from older reads (#3018).
+- When a work is replaced, Library clears its old drafts on your return (#3022).
+- **Derived regeneration required.** Audiobookshelf keeps the capitals it
+  already has for an author, so a write that changed only capitals was never
+  confirmed. Your names entry now records an author the work already has in
+  Audiobookshelf's capitals, and automatic suggestions no longer offer a
+  change of capitals alone, which you can still make in Audiobookshelf itself.
+  On a work whose authors Mechanical Librarian has already written, the value
+  before your change and suggested authors are offered only when
+  Audiobookshelf would store them as shown, and your names entry remains the
+  way back (#2884).
 - You can now pin an advised description after its choice has been asked
   again. When a later change to the cleanup options or the description
   adviser asked your choice again, nothing was waiting to be written, but
   Pin was still refused as if it were (#2873).
+- **Derived regeneration required.** Audiobookshelf keeps the authors a work
+  already has in their order and adds new names after them, so a write of
+  authors in another order was never confirmed. Your names entry and automatic
+  suggestions now arrange authors in that order. For ebooks, the same authors
+  in another order are no longer suggested (#2880).
 - The review page now shows the newer answer when a choice you made on a work
   has since been changed elsewhere. Before, it kept showing your recorded
   choice while you worked on other works, so coming back could still mark
@@ -593,6 +901,10 @@ says.
 - A library whose write was stopped while SQLite was still writing its journal
   now starts again, and a partly written store is rolled back. Before, it
   refused with "database recovery state is unsupported" (#2052).
+- Duplicates shows separate counts for items and files left out. It asks
+  before clearing selections or Keep choices when you leave. A group that
+  disappears on refresh or a choice you undo by restoring the recommended
+  copy no longer triggers the prompt (#3021).
 - In Library, the line saying a work is being checked against a new Book
   matching setting, or could not be checked, now sits above the field tabs
   with the comparison notice, spaced from them, instead of touching the tabs
@@ -601,6 +913,9 @@ says.
 - With enlarged text on a wide window, a work's Evidence, Find this book and
   More now start in line with the cover's left edge, without a stray line and
   indent before them (#2071).
+- File health finds books by title, author or library across every page.
+  Phones show a compact finding picker. Locate book helps you find an item
+  in Audiobookshelf even when it has no page in Works (#3023).
 - A screen reader now hears each cover card's title, its reason line when it
   shows one, and Recommended or Suggested when the card is, as well as the
   action the card's name already gave (#1837).
@@ -656,6 +971,8 @@ says.
   refusal under the button that keeps the typed key. Sign in with ChatGPT
   always ends; on a host whose sandbox cannot run, setup and Settings say so
   and the container log names the failed check (#2011).
+- Genres names the synonyms of a genre and shows more works holding a name,
+  four at a time. Looking through the list leaves Apply unchanged (#3025).
 - The Policy preview reads a field whose sources only repeat its current
   value as No change under both policies. It no longer lists such a field as
   left to you with the sources said to disagree, or counts it as affected
@@ -680,6 +997,10 @@ says.
 - In Preview, a field your earlier answer or a taken-back pin still holds
   reads Decided and says turning on Automatic leaves it as it is. A field
   no longer says no source offered a different value when one did (#2007).
+- Activity separates Events, Write permissions and Progress. Permission review
+  keeps selections between views and shows each library’s checked plan counts.
+  Library keeps routine write status compact and opens source details from a
+  short cue. View stopped changes clears filters that could hide them (#3024).
 - Activity marks an automatic choice your earlier decision keeps unwritten
   "Held by you" until you choose Resume automatic handling (#2007).
 - History and Activity show a description's paragraphs, bold, italics and
@@ -808,6 +1129,9 @@ says.
   its evidence now fails on its own and the run carries on, as an audiobook
   already does, instead of stopping the run. A provider that refused access
   while such an ebook or audiobook was prepared still stops it (#2129).
+- Evidence keeps the pages you have read when the next page fails. Retry
+  Evidence or History in place. History says when the reviewer did not
+  assess a cover’s visual quality (#3026).
 - A work's Recorded evidence reads a performance as Unabridged, Abridged,
   Dramatised or Full cast, and shows rows that read the same once, so an
   audiobook its record marks as a drama twice lists one Dramatised row
@@ -829,6 +1153,8 @@ says.
   after it waited too, until you decided that cover again or the book was read
   again. Activity also no longer says that writes are failing because of such
   a cover (#2862).
+- On Policy, a button pressed just as the page or a chapter opened could lose
+  keyboard focus to the chapter on a slow device. It now keeps it (#2922).
 
 ## 0.38.0 — Owner-directed matching
 
@@ -1007,9 +1333,54 @@ says.
   alone. If the value changes there, the field asks again and shows what you
   pinned. A field with nothing to decide is pinned in the `No change:` panel.
   Covers have no pin. Library counts pinned fields; the guide shows a pin (#1346).
+- **Derived regeneration required.** Genres offered for your choice are read
+  through a shipped list of 62 genres. Each source name becomes the genre it
+  means, or two where it states both ("Romantasy" is Romance and Fantasy). A
+  name the list leaves out or does not know is not offered, Audible's shelves
+  under the top one now count, and two sources that share a genre are offered as
+  one list. A Hardcover genre needs at least three votes from readers, and more
+  than half those of the book's most voted genre; Hardcover is asked about each
+  book again, and books with many tags now get genres. Automatic now reads
+  genres through your genre list under Fill only, Tidy and add (formerly Add
+  missing values) and Replace. Tidy and add tidies a reviewed book's genres even
+  when no source gives it one, once every lookup of the book has answered; a
+  source that returned too many matches has answered, and a later search that
+  clears a failed lookup ends the wait. After the upgrade, a genres answer is
+  asked again where the list reads that book's genres differently from its
+  sources' names (#1347, #2983).
+- **Ledger migration.** Library has a Genres view for each library's genre
+  list. It lists first the names your works hold or your sources send that the
+  list does not know, with how many works use each. Map a name to one or two
+  genres, leave it out or add it as a genre, and rename, add or remove genres.
+  The genres offered for your choice follow your list. A change to the list
+  changes no work's genres by itself (#1347).
+- **Ledger migration.** In Library → Genres, Apply writes your answer for a
+  name to up to 200 works that hold it at a time, in place of the name. Each
+  work gets your own choice for its genres, written and checked like any other.
+  Pinned works, works you changed, works without write permission and works
+  that would hold more than 32 genres are skipped and counted, and Activity
+  shows each apply (#1347).
+- Tooling: two workbench scripts check the genres one library's genre list
+  would write on a random sample of its works. One writes a private sheet,
+  with a new seed each time, where you say Right, Wrong or Not sure for each
+  work. An AI can judge first and leave you the works it cannot settle. The
+  other scores only the works that sheet asked about and says whether the
+  check passes (#1347).
 
 ## 0.35.0 — Library health findings (in progress)
 
+- File health lists the book files in a library folder that Audiobookshelf has
+  not added, and extra files it holds inside another work, reading only names,
+  sizes and modification times. A work with more than one ebook file of a format
+  has the new finding "Several ebook files in one work": nothing is decided or
+  written for it until each book has a folder of its own and the library is
+  scanned again. The first scan after the upgrade reads every work again (#1344).
+- Duplicates proves which copies are the same file, by comparing the content of
+  book files of equal size once a day, read-only. Works that hold one file are
+  one group whatever their titles, and a copy Audiobookshelf has not added, or a
+  second file inside a work, is listed beside the work it matches. A link is
+  never counted as an extra copy, and the page says while comparing has not
+  finished. The library folders are counted again after the upgrade (#1344).
 - **Derived regeneration required.** File health lists a one-file audiobook of
   an hour or more with one chapter or none, and an audiobook whose chapter
   titles say no more than their position. A work's Media health leaves both out
@@ -1460,6 +1831,14 @@ says.
   asking. A title naming an edition still asks. Authors written differently,
   such as `Last, First`, no longer ask, nor does a cover over such a title.
   A "Copyright" or "Contents" heading is never read as the title (#2250).
+- **Derived regeneration required.** More titles, authors and narrators that
+  differ only in how they are written are now settled without asking. A
+  source that lists one book twice no longer counts as naming two books.
+  Authors are compared person by person, in any order, and a surname-first
+  name can be turned round on the book's own ISBN record alone. When two
+  sources agree on a title, a longer form that only the book states no
+  longer keeps the title asking. A narrator tag that joins the names into
+  one line counts as the same list (#2901).
 - **Derived regeneration required.** An empty ebook ISBN can now come from the
   file. It is taken when a source record for the same book states it too. It is
   also taken when the file's package details and copyright page both state it.
@@ -1483,6 +1862,22 @@ says.
   an audiobook's existing publication date, and an empty subtitle only one
   source offers. A value only one source suggests no longer asks while
   Automatic is on either (#2252).
+- **Derived regeneration required.** Automatic fills an empty series,
+  description or genre list when one source record proves the value is about
+  this book and none describes another work. A record that agrees but proves
+  nothing no longer stops the fill. Empty genres now need a proving record,
+  except an audiobook's genres that hold only format words. Four cases are
+  left to you: one book's place in a series for a title naming more than one
+  book, a sample or part of a book, a translation or adaptation, and a series
+  named after an author. A record the book's own ISBN or ASIN lookup found is
+  not taken for another book, "Part 2" at position 2 of a series is not a
+  part, and a translation in the book's own language fills
+  (#1311). A record the book's own ISBN lookup found also proves an ebook
+  whose title adds only a decoration such as a series in brackets,
+  "A Novel" or a blurb after a colon, when the authors are the same people
+  (#2900). Initials with or without full stops are one name, and a library
+  title such as "Culture Book 8" agrees with a record that names that series
+  and position.
 
 ## 0.30.0 — Audiobook matching and editions (in progress)
 
@@ -1679,7 +2074,11 @@ says.
   each provider's lookups ended. Rebuild checks saves it as
   `settled-library-report.json` (#2340). It also counts as still to run a work
   that a written cover or a new book link marked to be prepared again, and a
-  chosen cover the scheduler is about to retire (#2665).
+  chosen cover the scheduler is about to retire (#2665). An item with no file,
+  one that could not be read or was too large, an audiobook of too many files
+  and a chosen cover in a library you have not let it write covers to now
+  count as waiting for you, so the install can still read as finished while
+  any of them is listed (#2913).
 - EPUB files up to the documented 256 MiB limit for one archive
   (`source_archive_bytes`) are now read. Before, a file larger than about
   100 MB was refused with "The file is too complex for Mechanical Librarian

@@ -8,6 +8,7 @@ import type userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 
 import type {
+  AttentionItemView,
   ActivityConsentView,
   ActivityDisplayView,
   ActivityView,
@@ -22,6 +23,7 @@ import type {
   PolicyStateView,
   PreparationView,
   ReviewHttp,
+  ReviewerSpendingView,
   WritePlanView,
   PreviewPostureView,
   PreviewSampleView,
@@ -384,6 +386,22 @@ export const unofferedLinkView: OwnerLinkView = {
   link: null,
   schema_version: 'owner-link-view-v3',
 }
+// No monthly limit and nothing spent this month (ADR-0120).
+export const noLimitSpending: ReviewerSpendingView = {
+  revision: 0,
+  limit: null,
+  month: '2026-12',
+  used: 0,
+  left: null,
+  unconfirmed: { questions: 0, amount: 0 },
+  unpriced_questions: 0,
+  unpriced_tasks: [],
+  reached: null,
+  read: null,
+  waiting: null,
+  estimates: [],
+  taste: { build: null, suggestions_held: false },
+}
 export const createHttp = (): ReviewHttp => ({
   getOwnerLinkView: vi.fn(async () => unofferedLinkView),
   searchOwnerLink: vi.fn(async () => {
@@ -441,6 +459,13 @@ export const createHttp = (): ReviewHttp => ({
   getReviewerLabAccess: vi.fn(async () => {
     throw new Error('not configured')
   }),
+  getReviewerSpending: vi.fn(async () => noLimitSpending),
+  askUntilTheLimit: vi.fn(async () => {
+    throw new Error('not used')
+  }),
+  setMonthlyLimit: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
   configureLab: vi.fn(async () => {
     throw new Error('not configured')
   }),
@@ -465,12 +490,15 @@ export const createHttp = (): ReviewHttp => ({
     view,
   })),
   getDuplicates: vi.fn(async (match: DuplicatesMatch) => ({
-    schema_version: 'review-duplicates-v1' as const,
+    schema_version: 'review-duplicates-v2' as const,
     match,
     groups: [],
     pairs: [],
     resolved: [],
     left_out: 0,
+    no_main_file: 0,
+    comparison: 'none' as const,
+    unread_files: 0,
   })),
   getNameVariants: vi.fn(async () => ({
     schema_version: 'review-name-variants-v1' as const,
@@ -487,7 +515,63 @@ export const createHttp = (): ReviewHttp => ({
       previous_cursor: null,
     }),
   ),
+  getGenreList: vi.fn(async () => ({
+    schema_version: 'review-genre-list-v1' as const,
+    library: null,
+    libraries: [],
+    revision: 0,
+    owner_rows: 0,
+    genres: [],
+    names: [],
+    unknown: { total: 0, names: [], cursor: null },
+  })),
+  getGenreUnknown: vi.fn(async (at: { library: string }) => ({
+    schema_version: 'review-genre-unknown-v1' as const,
+    library: at.library,
+    revision: 0,
+    total: 0,
+    names: [],
+    cursor: null,
+  })),
+  searchGenres: vi.fn(async (at: { library: string }) => ({
+    schema_version: 'review-genre-search-v1' as const,
+    library: at.library,
+    revision: 0,
+    genres: [],
+    names: [],
+    names_total: 0,
+    exact_genre_id: null,
+    exact_token: null,
+  })),
+  getGenreWorks: vi.fn(async (at: { library: string }) => ({
+    schema_version: 'review-genre-works-v2' as const,
+    library: at.library,
+    total: 0,
+    works: [],
+    apply: null,
+  })),
+  changeGenreList: vi.fn(async (change: { library: string; revision: number }) => ({
+    schema_version: 'genre-list-change-v1' as const,
+    library: change.library,
+    revision: change.revision + 1,
+    replayed: false,
+    restarted: 0,
+  })),
+  applyGenreAnswer: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
+  retryGenreApplication: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
   getFileHealth: vi.fn(async () => ({ counts: [], works: 0, total: 0, page: 1, items: [] })),
+  getFileCensus: vi.fn(async () => ({
+    schema_version: 'review-file-census-v1' as const,
+    page: 1,
+    total: 0,
+    listed: 0,
+    mounts: [],
+    files: [],
+  })),
   getNameWorks: vi.fn(
     async (at: { connection: string; library: string; role: 'authors' | 'narrators' }) => ({
       schema_version: 'review-name-variants-v1' as const,
@@ -528,7 +612,7 @@ export const createHttp = (): ReviewHttp => ({
   preparationAction: vi.fn(async (): Promise<PreparationView> => idlePreparation),
   dismissPreparation: vi.fn(async (): Promise<PreparationView> => idlePreparation),
   getUpgradeNotice: vi.fn(async () => ({
-    schema_version: 'upgrade-notice-v5' as const,
+    schema_version: 'upgrade-notice-v6' as const,
     notice: null,
   })),
   dismissUpgradeNotice: vi.fn(async () => undefined),
@@ -676,10 +760,11 @@ export const wholeText = (text: string) => (_: string, element: Element | null) 
  */
 export const loadRouteModules = async () => {
   await Promise.all([
-    import('../src/routes/LibraryPage'),
+    import('../src/routes/LibraryWorkspace'),
     import('../src/routes/CoversView'),
     import('../src/routes/DuplicatesView'),
     import('../src/routes/NamesView'),
+    import('../src/routes/GenresView'),
     import('../src/routes/DetailPage'),
     import('../src/routes/PolicyPage'),
     import('../src/routes/ActivityPage'),
@@ -716,3 +801,18 @@ export const renderRoute = (entry: string, http = createHttp(), updates?: LiveUp
 export const openActivityAuthority = async (user: ReturnType<typeof userEvent.setup>) => {
   await user.click(await screen.findByText('Write controls'))
 }
+
+/** One synthetic outstanding question, shared by queue and navigation proof. */
+export const attentionItem = (overrides: Partial<AttentionItemView> = {}): AttentionItemView => ({
+  id: 'case-1',
+  destination: 'title',
+  title: 'A Book',
+  authors: [],
+  library: 'Books',
+  mediaKind: 'epub',
+  classificationReason: 'Title needs a decision',
+  notices: [],
+  provenance: [],
+  workAttentionCount: 1,
+  ...overrides,
+})

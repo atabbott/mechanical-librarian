@@ -64,13 +64,17 @@ class TargetObservation:
     subtitle_companion: TargetObservation | None = None
     # Whether the target reads this value as the form the service stores the
     # plan's desired value in, when that differs from the value sent (#1424).
-    # Only the desired side consults it; the pre-read stays exact.
+    # Only the desired side consults it.
     desired_landed: bool = False
+    # Whether the target reads this value as the plan's earlier series list in
+    # the service's own order and capitals; any other pre-read stays exact
+    # (#3074).
+    pre_kept: bool = False
 
     def matches(
         self, plan: FieldEffectPlan, *, desired: bool, check_version: bool = False
     ) -> bool:
-        landed = desired and self.desired_landed
+        landed = self.desired_landed if desired else self.pre_kept
         if not landed and self.value != (
             plan.desired_value if desired else plan.pre_value
         ):
@@ -82,7 +86,7 @@ class TargetObservation:
             field_value_version(
                 plan.destination, self.value if landed else plan.desired_value
             )
-            if desired
+            if desired or landed
             else plan.target_version
         ):
             return False

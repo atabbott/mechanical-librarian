@@ -33,9 +33,18 @@ from mechanical_librarian.application.field_effects import (
     GuardedApplicationError,
     GuardedFieldApplication,
 )
+from mechanical_librarian.application.file_census import FileCensus
 from mechanical_librarian.application.file_health import (
     FileHealthStore,
     read_file_health,
+)
+from mechanical_librarian.application.genre_answers import (
+    GenreAnswerRequest,
+    GenreAnswers,
+)
+from mechanical_librarian.application.genre_lists import (
+    GenreListChangeRequest,
+    GenreLists,
 )
 from mechanical_librarian.application.identifier_import import (
     IMPORT_SCHEMA,
@@ -132,7 +141,10 @@ from mechanical_librarian.domain.cover_taste import (
     TasteSection,
 )
 from mechanical_librarian.domain.description_advice import DescriptionAdviceBinding
-from mechanical_librarian.domain.field_effect import SUPPORTED_DESTINATIONS
+from mechanical_librarian.domain.field_effect import (
+    SUPPORTED_DESTINATIONS,
+    FieldEffectError,
+)
 from mechanical_librarian.domain.library_visit import ListingPositions
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
 from mechanical_librarian.domain.metadata_report import MetadataReport
@@ -156,6 +168,7 @@ from mechanical_librarian.domain.upgrade_notice import SetAsideItem, UpgradeNoti
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 if TYPE_CHECKING:
+    from mechanical_librarian.application.configuration import LibraryConfiguration
     from mechanical_librarian.application.cover_consideration import (
         _ObservationRequest,
     )
@@ -512,6 +525,7 @@ def provider_throttling_view(
     generation: int,
     retry: Literal["available", "managed_by_file", "unavailable"],
     answered: Iterable[tuple[str, str]] = (),
+    libraries: Iterable[LibraryConfiguration] | None = None,
 ) -> dict[str, object]:
     """Total deferred provider lookups per library and source, value-free.
 
@@ -526,14 +540,28 @@ def provider_throttling_view(
     ``answered`` names each library and source a provider answered in this
     generation, so Retry now's outcome claims answers only where there were
     some: a source also stops waiting when its lookups went stale (#1494).
+    ``libraries`` names the provider instances each library is saved with. One
+    no longer assigned gets no new lookups, so its limit is left out once
+    nothing waits on it: the entry would read as the remaining instance's.
     """
+    assigned = (
+        None
+        if libraries is None
+        else {
+            (library.name, name)
+            for library in libraries
+            for name in library.provider_connections
+        }
+    )
     groups: dict[tuple[str, str], list[Mapping[str, object]]] = {}
     for row in rows:
         # A throttled source shows while nothing waits, since its next lookups
         # wait too; once its retries are used up with nothing waiting, nothing
         # retries and Retry now has nothing to retry, so it is not shown.
         if cast("int", row["deferred"]) > 0 or (
-            row["reason"] in _THROTTLE_REASONS and row["state"] != "exhausted"
+            row["reason"] in _THROTTLE_REASONS
+            and row["state"] != "exhausted"
+            and (assigned is None or (row["scope"], row["connection"]) in assigned)
         ):
             key = (cast("str", row["scope"]), cast("str", row["adapter"]))
             groups.setdefault(key, []).append(row)
@@ -786,6 +814,9 @@ class ReviewApplication:
         restore_point_lapse: RestorePointLapse | None = None,
         name_variants: NameVariants | None = None,
         file_health: FileHealthStore | None = None,
+        genre_lists: GenreLists | None = None,
+        genre_answers: GenreAnswers | None = None,
+        file_census: FileCensus | None = None,
     ) -> None:
         self._updates = updates
         self._state_owner = state_owner
@@ -838,6 +869,9 @@ class ReviewApplication:
         self._restore_point_lapse = restore_point_lapse
         self._name_variants = name_variants
         self._file_health = file_health
+        self._genre_lists = genre_lists
+        self._genre_answers = genre_answers
+        self._file_census = file_census
 
     @property
     def owner_search(self) -> OwnerSearchService | None:
@@ -1463,6 +1497,8 @@ class ReviewApplication:
             self._operations.start_owner_refresh()
         if self._restore_point_lapse is not None:
             self._restore_point_lapse.start()
+        if self._file_census is not None:
+            self._file_census.start()
 
     def start_dormant(self) -> None:
         """Perform fallible startup while every scheduler latch stays closed."""
@@ -1496,6 +1532,8 @@ class ReviewApplication:
             self._operations.start_owner_refresh()
         if self._restore_point_lapse is not None:
             self._restore_point_lapse.start()
+        if self._file_census is not None:
+            self._file_census.start()
 
     def stop_admission(self) -> None:
         """Suspend only scheduler claims while captured HTTP may finish."""
@@ -1515,6 +1553,8 @@ class ReviewApplication:
         """Stop admitting successor work while captured requests finish."""
         if self._restore_point_lapse is not None:
             self._restore_point_lapse.stop()
+        if self._file_census is not None:
+            self._file_census.stop()
         with self._browse_lifetime:
             self._browse_draining = True
         self._updates.close()
@@ -1533,6 +1573,8 @@ class ReviewApplication:
         deadline = time.monotonic() + self._graceful_shutdown_seconds
         if self._restore_point_lapse is not None:
             self._restore_point_lapse.stop()
+        if self._file_census is not None:
+            self._file_census.stop()
         with self._browse_lifetime:
             self._browse_draining = self._browse_closed = True
         # Every shutdown step below must be attempted even after an earlier one
@@ -1604,6 +1646,11 @@ class ReviewApplication:
         ):
             # So does a refresh of the owner word under way (#2619).
             failures.append(ReviewApplicationError("unavailable"))
+        if self._file_census is not None:
+            # A mount that does not answer is no failure to stop: the thread
+            # holds no store's lock while it asks one, and ends with the
+            # process.
+            self._file_census.join(min(2.0, max(0.0, deadline - time.monotonic())))
         if failures:
             first, *later = failures
             for failure in later:
@@ -1909,6 +1956,8 @@ class ReviewApplication:
         self,
         kind: str | None,
         page: int,
+        query: str | None = None,
+        library: str | None = None,
         *,
         check_active: Callable[[], None] | None = None,
     ) -> dict[str, object]:
@@ -1922,8 +1971,22 @@ class ReviewApplication:
                 None if self._settings is None else self._library_labels(),
                 kind,
                 page,
+                query,
+                library,
             ),
             check_active,
+        )
+
+    def file_census(
+        self, page: int, *, check_active: Callable[[], None] | None = None
+    ) -> dict[str, object]:
+        """The book files on each mount beside those Audiobookshelf has added,
+        read-only (#1344)."""
+        census = self._file_census
+        if census is None:
+            raise ReviewApplicationError("unavailable")
+        return self._browse_serialized(
+            lambda: census.read(self._library_labels(), page), check_active
         )
 
     def _require_name_variants(self) -> NameVariants:
@@ -1974,6 +2037,144 @@ class ReviewApplication:
             ),
             check_active,
         )
+
+    def _require_genre_lists(self) -> GenreLists:
+        if self._genre_lists is None:
+            raise ReviewApplicationError("unavailable")
+        return self._genre_lists
+
+    def genre_list(
+        self, library: str | None, *, check_active: Callable[[], None] | None = None
+    ) -> dict[str, object]:
+        """One library's genre list, its names and its unknown names (#1347)."""
+        genres = self._require_genre_lists()
+        return self._browse_serialized(
+            lambda: genres.summary(self._library_labels(), library), check_active
+        )
+
+    def genre_unknown(
+        self,
+        library: str,
+        cursor: str | None,
+        *,
+        name: str | None = None,
+        check_active: Callable[[], None] | None = None,
+    ) -> dict[str, object]:
+        genres = self._require_genre_lists()
+        return self._browse_serialized(
+            lambda: genres.unknown(self._library_labels(), library, cursor, name),
+            check_active,
+        )
+
+    def genre_search(
+        self,
+        library: str,
+        query: str,
+        *,
+        check_active: Callable[[], None] | None = None,
+    ) -> dict[str, object]:
+        genres = self._require_genre_lists()
+        return self._browse_serialized(
+            lambda: genres.search(self._library_labels(), library, query),
+            check_active,
+        )
+
+    def genre_works(
+        self,
+        library: str,
+        token: str,
+        *,
+        page: int = 1,
+        check_active: Callable[[], None] | None = None,
+    ) -> dict[str, object]:
+        genres = self._require_genre_lists()
+        return self._browse_serialized(
+            lambda: genres.works(self._library_labels(), library, token, page),
+            check_active,
+        )
+
+    def change_genre_list(
+        self, request: GenreListChangeRequest, idempotency_key: str
+    ) -> dict[str, object]:
+        """Keep one change to a library's genre list; no work is written."""
+        genres = self._require_genre_lists()
+        try:
+            result = self.serialized(
+                lambda: genres.change(self._library_labels(), request, idempotency_key)
+            )
+        except MetadataReportError:
+            raise ReviewApplicationError("persistence") from None
+        if not result["replayed"]:
+            self._updates.publish("library")
+        return result
+
+    def _require_genre_answers(self) -> GenreAnswers:
+        if self._genre_answers is None:
+            raise ReviewApplicationError("unavailable")
+        return self._genre_answers
+
+    def apply_genre_answer(
+        self, request: GenreAnswerRequest, idempotency_key: str
+    ) -> dict[str, object]:
+        """Apply the owner's answer for a name to the works one press listed:
+        one ordinary owner decision each, each work its own serialized
+        section, so the applier and other requests run in between (#1347)."""
+        answers = self._require_genre_answers()
+        committed = False
+
+        def announce(review_case_id: str | None) -> None:
+            nonlocal committed
+            committed = True
+            if review_case_id is None:
+                return
+            # As after any recorded decision: the worker reads this case's
+            # pending decision as soon as it has committed (#2115), even if
+            # the press fails at a later work.
+            if isinstance(self._field_application, ContinuousGuardedApplication):
+                self._field_application.case_changed(review_case_id)
+            self._updates.publish("case", review_case_id)
+
+        try:
+            return answers.apply(
+                self._library_labels(),
+                request,
+                idempotency_key,
+                self.serialized,
+                announce,
+            ).response
+        except (MetadataReportError, FieldEffectError):
+            raise ReviewApplicationError("persistence") from None
+        finally:
+            # The press's own row and count change with each work it reaches,
+            # skipped ones too.
+            if committed:
+                self._updates.publish("library")
+                self._updates.publish("activity")
+
+    def retry_genre_answer(self, application_id: str) -> dict[str, object]:
+        """Try once more each write of one application that stopped because
+        Audiobookshelf did not answer, as Activity's Try again does."""
+        answers = self._require_genre_answers()
+
+        def retry(plan_id: str) -> None:
+            application = self._continuous_application()
+            try:
+                application.retry_stopped(plan_id)
+            except FieldEffectError as error:
+                # A plan that is no longer stopped retries on its own: one
+                # stale on its connection is planned again once the worker's
+                # next pass finds the connection answering, so wake it now.
+                if error.code != "not_retryable":
+                    raise
+                application.wake()
+
+        try:
+            return answers.retry(application_id, retry, self.serialized)
+        except (MetadataReportError, FieldEffectError):
+            raise ReviewApplicationError("persistence") from None
+        finally:
+            # A retry that fails part way has still put earlier writes back.
+            self._updates.publish("activity")
 
     def library_progress(
         self, *, check_active: Callable[[], None] | None = None
@@ -2140,6 +2341,7 @@ class ReviewApplication:
         consideration_id: str | None = None,
         cover_confirmation: dict[str, object] | None = None,
         offered_alternatives_digest: str | None = None,
+        pinned_over: tuple[str | None] | None = None,
     ) -> dict[str, object]:
         if destination == "cover" and (
             self._cover_considerations is None or consideration_id is None
@@ -2161,6 +2363,7 @@ class ReviewApplication:
                 consideration_id=consideration_id,
                 cover_confirmation=cover_confirmation,
                 offered_alternatives_digest=offered_alternatives_digest,
+                pinned_over=pinned_over,
             )
             return {
                 **result,
@@ -2296,6 +2499,7 @@ class ReviewApplication:
         self,
         *,
         search: str | None = None,
+        result: Literal["stopped"] | None = None,
         event_type: str = "all",
         range_days: int = 30,
         page: int = 1,
@@ -2304,6 +2508,7 @@ class ReviewApplication:
         def project(application: ContinuousGuardedApplication) -> dict[str, object]:
             return application.activity(
                 search=search,
+                result=result,
                 event_type=event_type,
                 range_days=range_days,
                 page=page,
@@ -2715,6 +2920,7 @@ class ReviewApplication:
             notice.added_destinations,
             restore_point_kept,
             notice.reset,
+            notice.changed_options,
         )
 
     def _preparation_running(self) -> bool:
@@ -2950,6 +3156,7 @@ def prepare_cover_consideration(
                 review_case_id,
                 report_document,
                 reask_failed=reask_failed or retry,
+                owner=retry,
             )
         )
         return (
@@ -3089,6 +3296,7 @@ def compose_review_application(
     owner_search: OwnerSearchService | None = None,
     mount_paths: Mapping[str, str] | None = None,
     restore_point_lapse: bool = False,
+    file_census: FileCensus | None = None,
 ) -> ReviewApplication:
     """Compose every operation before the HTTP adapter is created. Only a
     served generation passes `restore_point_lapse`, which deletes the
@@ -3102,6 +3310,8 @@ def compose_review_application(
 
     timing = operational_timer or StageTimer(operational_timings, clock=clock)
     updates = LiveUpdateChannel()
+    if file_census is not None:
+        file_census.attach_updates(updates.publish)
     if field_application is not None:
         field_application.attach_timing(timing)
     if isinstance(field_application, ContinuousGuardedApplication):
@@ -3166,6 +3376,15 @@ def compose_review_application(
         )
     )
     overrides = {name: value for name, value in policy_libraries if value is not None}
+    decisions = RecordHumanDecision(decision_store, clock, timing)
+
+    def genres_consented(connection: str, library: str) -> bool:
+        """Whether the writer may write genres to this library, now or once
+        paused writes resume (#1347)."""
+        return isinstance(
+            field_application, ContinuousGuardedApplication
+        ) and field_application.destinations_permitted(connection, library, ("genres",))
+
     application = ReviewApplication(
         state_owner=state_owner,
         sessions=OwnerSessionService(
@@ -3178,7 +3397,7 @@ def compose_review_application(
             password_change=owner_password_change,
         ),
         cases=InspectCurrentReviewCase(case_store, cover_considerations),
-        decisions=RecordHumanDecision(decision_store, clock, timing),
+        decisions=decisions,
         browse=BrowseReviewLibrary(
             library_store,
             ValidatedDocumentCache()
@@ -3190,6 +3409,7 @@ def compose_review_application(
             policy_store,
             tuple(name for name, _ in policy_libraries),
             overrides,
+            settings_stored=settings is not None and settings.stored,
         ),
         automatic_safety=AutomaticSafetyControls(policy_store),
         clock=clock,
@@ -3220,10 +3440,23 @@ def compose_review_application(
         align_book_matching=align_book_matching,
         owner_search=owner_search,
         # Each mount's service path, so a copy's path reads as the service
-        # names it (#1342).
-        duplicates=DuplicateWorks(library_store, mount_paths or {}),
+        # names it (#1342), and the files the census proved hold a work's
+        # bytes (#1344).
+        duplicates=DuplicateWorks(
+            library_store,
+            mount_paths or {},
+            None if file_census is None else file_census.same_files,
+        ),
         name_variants=NameVariants(library_store),
+        genre_lists=GenreLists(library_store, clock, genres_consented),
+        genre_answers=GenreAnswers(
+            library_store,
+            decisions.run,
+            genres_consented,
+            clock,
+        ),
         file_health=library_store,
+        file_census=file_census,
         identifier_import=None
         if owner_search is None
         else IdentifierImportService(

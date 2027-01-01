@@ -39,6 +39,12 @@ values, and you can change them. Until a first search has been answered, a line
 above Search says what is sent, for example "Search sends the ISBN to Open
 Library."
 
+An open search keeps your typed query and results while preparation replaces
+this work's review. An ISBN or ASIN that changes during replacement clears
+the results and asks you to search again, keeping what you typed. Linking still checks the current work and link; an expired
+search or changed identity asks you to search again. Refreshing the browser
+itself does not restore a search.
+
 Each search sends what you typed to that one source, in the request it already
 uses for preparation, with the same key or contact email:
 
@@ -179,21 +185,15 @@ Automatic decides again. Your own choice is kept where the same options are
 offered, and asked again where they are not; a cover you chose is kept when
 the same picture is offered and the cover in Audiobookshelf is unchanged.
 
-Evidence that only the link supports never decides a field automatically.
-Such a value is left to you, with "Only the book you linked supports this
-value, so it is left to you." A cover that only the link supports is offered
-for your choice and is never switched automatically. A link never fills an
-ISBN or ASIN and never withdraws a decision you made.
+A record your link brings in counts like any other match. Automatic decides
+the fields your Policy lets it, and the rest are left to you. A link never
+withdraws a decision you made.
 
 Automatic matching accepts a recording whose running time is within 90 seconds
 of your files, or up to 149 seconds shorter where the source states whole
 minutes. A recording you linked outside that is kept because you saw both
 times. The time you saw is Audible's, so such a link may wait until Audible
-answers. Its values are offered for review, and while it is linked nothing on
-that work is decided automatically. A field with a value to choose that
-Automatic would otherwise have settled says "The recording you linked has a
-different running time from your files, so this is left to you." Covers are
-still suggested, for you to choose.
+answers.
 
 ## Linking from a file
 

@@ -6694,7 +6694,7 @@ def test_the_throttling_read_takes_the_snapshot_before_the_answered_sources() ->
         cast("SQLiteProviderRecoveryStore", Recovery()),
         cast(
             "ApplicationConfiguration",
-            SimpleNamespace(providers=(), provider_recovery_generation=2),
+            SimpleNamespace(providers=(), libraries=(), provider_recovery_generation=2),
         ),
         {},
         "available",
@@ -7578,15 +7578,32 @@ def test_an_answer_wakes_only_the_refused_key_that_was_answered(
     store.close()
 
 
+@pytest.mark.parametrize(
+    "answered_at",
+    (
+        pytest.param(9, id="before-both-refusals"),
+        pytest.param(10, id="at-the-first-refusal"),
+        pytest.param(15, id="between-the-refusals"),
+        pytest.param(20, id="at-the-last-refusal"),
+    ),
+)
 def test_an_answer_asked_no_later_than_the_last_refusal_wakes_nothing(
+    tmp_path: Path, answered_at: int
+) -> None:
+    store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
+    _refuse(store, 10)
+    _refuse(store, 20, scope="comics")
+    _answer(store, answered_at, now=50)
+    assert {"dormant"} == {row[1] for row in _scope_health(store)}
+    store.close()
+
+
+def test_an_answer_asked_after_the_last_refusal_wakes_every_library(
     tmp_path: Path,
 ) -> None:
     store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
     _refuse(store, 10)
     _refuse(store, 20, scope="comics")
-    for answered_at in (9, 10, 15, 20):
-        _answer(store, answered_at, now=50)
-        assert {"dormant"} == {row[1] for row in _scope_health(store)}
     _answer(store, 21, now=50)
     assert {"waiting"} == {row[1] for row in _scope_health(store)}
     store.close()
@@ -7744,13 +7761,14 @@ def test_a_later_wait_of_a_refused_library_is_not_brought_forward(
     store.close()
 
 
+@pytest.mark.parametrize("scope", ("books", "comics"), ids=("same", "another"))
 def test_a_refusal_after_the_check_answered_starts_the_day_for_every_library(
-    tmp_path: Path,
+    tmp_path: Path, scope: str
 ) -> None:
-    """The refused lookup was sent while another library owned the check."""
+    """The day runs from the refused lookup, not from the check before it."""
     store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
     # "a" is checked first and answered; "b" is then refused.
-    store.enqueue_jobs((_scoped("a"), _scoped("b", "comics")), enqueued_at=0)
+    store.enqueue_jobs((_scoped("a"), _scoped("b", scope)), enqueued_at=0)
     owner = store.claim_one(generation=1, now=7_200, token="owner")
     assert owner is not None and "books" == owner.scope
     canary = store.claim_job(recovery=owner, token="owner", now=7_200)
@@ -7759,7 +7777,7 @@ def test_a_refusal_after_the_check_answered_starts_the_day_for_every_library(
         job=canary, token="owner", recovery=owner, now=7_200
     )
     sibling = store.claim_job(recovery=fanout, token="owner", now=7_210)
-    assert sibling is not None and "comics" == sibling.scope
+    assert sibling is not None and scope == sibling.scope
     store.interrupt_fanout(
         job=sibling,
         token="owner",
@@ -7768,13 +7786,12 @@ def test_a_refusal_after_the_check_answered_starts_the_day_for_every_library(
         failure="authentication",
         retry_after=None,
     )
-    assert [("books", "recovered", 0, None), ("comics", "dormant", 0, None)] == (
-        _scope_health(store)
-    )
+    recovered = {("books", "recovered", 0, None)} if scope == "comics" else set()
+    assert {*recovered, (scope, "dormant", 0, None)} == set(_scope_health(store))
 
     _answer(store, 7_220)
 
-    assert ("comics", "waiting", 0, 7_210 + _DAY) in _scope_health(store)
+    assert (scope, "waiting", 0, 7_210 + _DAY) in _scope_health(store)
     store.close()
 
 

@@ -25,7 +25,10 @@ from mechanical_librarian.adapters.persistence.review_sessions import (
 from mechanical_librarian.adapters.persistence.reviewer_access import (
     ReviewerAccessStore,
 )
-from mechanical_librarian.adapters.persistence.schema import _create_schema
+from mechanical_librarian.adapters.persistence.schema import (
+    _create_schema,
+    _setup_policy_rows,
+)
 from mechanical_librarian.adapters.persistence.setup_state import SetupStateStore
 from mechanical_librarian.adapters.persistence.transactions import TransactionScope
 from mechanical_librarian.application.review_web import OwnerSessionService
@@ -1059,6 +1062,8 @@ def test_promotion_replaces_incomplete_state_with_normal_owner_authority() -> No
 
     encoded = connection.execute("SELECT document FROM owner_settings").fetchone()[0]
     assert f'"schema_version":"{OWNER_SETTINGS_SCHEMA}"' in encoded
+    # A new install starts at the shipped Book matching level (ADR-0096, #1418).
+    assert '"matching":{"work_identity":"title_and_creator"}' in encoded
     assert connection.execute(
         "SELECT field_id,value FROM owner_setting_secrets ORDER BY field_id"
     ).fetchall() == [
@@ -1250,6 +1255,78 @@ def test_resume_rejects_a_second_valid_seeded_policy_draft() -> None:
         (second.policy_id, second.canonical_json),
     )
 
+    with pytest.raises(SetupStateError):
+        store.read(_BOOTSTRAP)
+
+
+def test_resume_accepts_the_policy_a_store_was_created_with_before_asin() -> None:
+    """An upgrade in the middle of setup keeps the earlier built-in policy (#3059)."""
+    connection, store = _real_store()
+    _connected(store)
+    for table in (
+        "metadata_policy_transitions",
+        "metadata_policy_state",
+        "metadata_policy_drafts",
+    ):
+        for (trigger,) in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name=?",
+            (table,),
+        ).fetchall():
+            connection.execute(f'DROP TRIGGER "{trigger}"')
+        connection.execute(f"DELETE FROM {table}")
+    earlier = _setup_policy_rows(MetadataPolicyProfile.asked_asin_builtin())
+    current = _setup_policy_rows(MetadataPolicyProfile.builtin())
+    assert earlier[0][0] == (
+        "policy_c1280edcaffc78aa739aad98249e425e850797ba513f223af594a97e10f555a9"
+    )
+
+    def seed(draft: tuple, state: tuple, transition: tuple) -> None:
+        connection.execute(
+            "INSERT INTO metadata_policy_drafts(policy_id,document) VALUES(?,?)", draft
+        )
+        connection.execute(
+            "INSERT INTO metadata_policy_state(singleton,active_policy_id,generation,"
+            "activated_at,posture) VALUES(?,?,?,?,?)",
+            state,
+        )
+        connection.execute(
+            "INSERT INTO metadata_policy_transitions(transition_id,from_policy_id,"
+            "to_policy_id,generation,state,total,acknowledged,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            transition,
+        )
+
+    seed(*earlier)
+    assert store.read(_BOOTSTRAP) is not None
+
+    # One row of the current policy beside two of the earlier one is refused.
+    connection.execute("PRAGMA foreign_keys=OFF")
+    connection.execute("DELETE FROM metadata_policy_drafts")
+    connection.execute(
+        "INSERT INTO metadata_policy_drafts(policy_id,document) VALUES(?,?)",
+        current[0],
+    )
+    with pytest.raises(SetupStateError):
+        store.read(_BOOTSTRAP)
+    connection.execute("DELETE FROM metadata_policy_drafts")
+    connection.execute(
+        "INSERT INTO metadata_policy_drafts(policy_id,document) VALUES(?,?)",
+        earlier[0],
+    )
+    assert store.read(_BOOTSTRAP) is not None
+
+    # Rows of two different built-in policies are no store this service made.
+    connection.execute("DELETE FROM metadata_policy_transitions")
+    connection.execute(
+        "INSERT INTO metadata_policy_drafts(policy_id,document) VALUES(?,?)",
+        current[0],
+    )
+    connection.execute(
+        "INSERT INTO metadata_policy_transitions(transition_id,from_policy_id,"
+        "to_policy_id,generation,state,total,acknowledged,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
+        current[2],
+    )
     with pytest.raises(SetupStateError):
         store.read(_BOOTSTRAP)
 

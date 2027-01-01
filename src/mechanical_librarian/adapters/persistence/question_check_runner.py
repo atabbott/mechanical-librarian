@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Mapping, Sequence
-from typing import Final, Literal, Protocol, cast
+from collections.abc import Callable
+from typing import Literal, Protocol, cast
 
 from mechanical_librarian.adapters.persistence.description_advice import (
     chosen_description_value,
@@ -19,6 +19,8 @@ from mechanical_librarian.adapters.persistence.description_advice import (
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     case_level_unreconciled,
     current_level_offer,
+    reconciled_level,
+    stored_level_offer_documents,
 )
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     ANSWER_OWNERS_SQL,
@@ -31,16 +33,28 @@ from mechanical_librarian.adapters.persistence.owner_links import owner_link_bou
 from mechanical_librarian.adapters.persistence.question_check import (
     record_carry_outcome,
 )
+from mechanical_librarian.adapters.persistence.review_sql import (
+    handed_back_sql,
+)
 from mechanical_librarian.application.metadata_report import MetadataReportError
-from mechanical_librarian.domain.decision_question import DecisionQuestion
+from mechanical_librarian.domain.decision_question import (
+    DecisionQuestion,
+    asked_offer_part,
+    target_part,
+    value_target_part,
+)
 from mechanical_librarian.domain.field_effect import (
     FieldEffectError,
     project_decision_value,
+    series_landed,
 )
 from mechanical_librarian.domain.human_decision import (
+    HumanDecision,
     HumanDecisionError,
     case_question,
     case_target_part,
+    offer_digest,
+    offers_choice,
     policy_ignored_proposal,
 )
 from mechanical_librarian.domain.owner_field_answer import ItemKey
@@ -56,6 +70,7 @@ from mechanical_librarian.domain.review_case import (
     ReviewCaseValueError,
     current_offer,
 )
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 # A carried row's recording, as `SQLiteDecisionRepository` forms it inside the
 # check's savepoint: the case, its current offer, the answer, the question it
@@ -72,8 +87,11 @@ class AuthoredCarry(Protocol):
     chosen description (ADR-0108, step 5), as
     `SQLiteDescriptionAdviceRepository` provides it."""
 
-    def carry_question(self, case: ReviewCase) -> tuple[DecisionQuestion | None, bool]:
+    def carry_question(
+        self, case: ReviewCase, held: str | None
+    ) -> tuple[DecisionQuestion | None, bool]:
         """The question a chosen description is given against on ``case``,
+        naming its offer as ``held`` where only a release's wording differs,
         and whether the field offers a choice with advice."""
         ...
 
@@ -116,8 +134,10 @@ _UNCHECKED_SQL = (
     "(SELECT outcome.outcome FROM carry_outcomes outcome "
     "WHERE outcome.answer_id=record.answer_id AND outcome.review_case_id=:case "
     "AND outcome.episode=:episode),"
-    "record.review_case_id=:case AND record.episode=:episode "
-    "FROM owner_field_answers record WHERE record.connection_name=:connection "
+    "record.review_case_id=:case AND record.episode=:episode,"
+    "record.value_document,record.carry_eligible=0 AND "
+    + handed_back_sql("record")
+    + " FROM owner_field_answers record WHERE record.connection_name=:connection "
     "AND record.library_name=:library AND record.item_id=:item "
     "AND record.destination<>'cover' "
     "AND NOT (record.review_case_id=:case AND record.episode=:episode AND NOT "
@@ -312,25 +332,144 @@ def check_case_answers(
         )
 
 
-def _question(
+def _offers_decision(
+    connection: sqlite3.Connection, case: ReviewCase, destination: str
+) -> bool:
+    """Whether ``case`` offers the owner a decision on the field."""
+    return bool(
+        connection.execute(
+            "SELECT has_owner_decision_actions FROM review_case_field_facts "
+            "WHERE review_case_id=? AND destination=?",
+            (case.review_case_id, destination),
+        ).fetchone()
+        == (1,)
+    )
+
+
+_GIVEN_ON_SQL = (
+    "SELECT decision.document,given.document FROM human_decisions decision "
+    "JOIN review_cases given USING(review_case_id) WHERE decision.decision_id="
+)
+
+
+def _asked_offer_part(
     connection: sqlite3.Connection,
     case: ReviewCase,
     offer: tuple[dict[str, object], ...],
-    answer: CheckedAnswer,
-    authored: AuthoredCarry,
-) -> tuple[DecisionQuestion | None, bool]:
-    """The field's question on ``case`` and whether the case offers the
-    owner a decision there. An owner's chosen description is given against
-    the advice request and counts as offered wherever advice can be chosen
-    (`_description_choosable`), a field every source repeats included."""
-    if answer.source == "authored_description":
-        return authored.carry_question(case)
-    actionable = connection.execute(
-        "SELECT has_owner_decision_actions FROM review_case_field_facts "
-        "WHERE review_case_id=? AND destination=?",
-        (case.review_case_id, answer.destination),
-    ).fetchone() == (1,)
-    return case_question(case, offer, answer.destination), actionable
+    destination: str,
+    stored: str | None,
+    answer_id: str,
+    *,
+    offered: bool,
+) -> str | None:
+    """The offer half the answer keeps, as ``case``'s question for the field is
+    compared with it (`asked_offer_part`). A field that offers no choice has
+    nothing to compare, so Book matching asks nothing there."""
+    if stored is None or destination not in LEVEL_COMBINATION_DESTINATIONS:
+        return stored
+    given = _given_offer(connection, answer_id, destination) if offered else None
+    if given is None:
+        return asked_offer_part(stored, offer, destination, None, level_changed=False)
+    asked, level = given
+    return asked_offer_part(
+        stored,
+        offer,
+        destination,
+        asked,
+        level_changed=level is not reconciled_level(connection, case.review_case_id),
+    )
+
+
+def _given_offer(
+    connection: sqlite3.Connection, answer_id: str, destination: str
+) -> tuple[tuple[dict[str, object], ...], WorkIdentityLevel | None] | None:
+    """The offer an owner's answer was given in and its Book matching level,
+    None where Book matching has changed that offer on its own case since.
+    None as a whole where the case is no longer stored.
+
+    A case keeps the offer of every level it was read at, and the answer the
+    digest of the one it answered. An answer carried onto a field that offered
+    no choice was offered nothing there, so the first case still stored that
+    holds the same answer, its root's or a carried one, is read instead."""
+    row = connection.execute(_GIVEN_ON_SQL + "?", (answer_id,)).fetchone()
+    if row is None:
+        return None
+    decision = HumanDecision.from_json(row[0])
+    given = _offer_answered(connection, decision, ReviewCase.from_json(row[1]))
+    if decision.carried_from is not None and not offers_choice(given[0], destination):
+        row = connection.execute(
+            _GIVEN_ON_SQL + "?1 OR decision.carried_from=?1 "
+            "ORDER BY decision.ordinal LIMIT 1",
+            (decision.carried_from,),
+        ).fetchone()
+        given = _offer_answered(
+            connection, HumanDecision.from_json(row[0]), ReviewCase.from_json(row[1])
+        )
+    return given
+
+
+def _offer_answered(
+    connection: sqlite3.Connection, decision: HumanDecision, case: ReviewCase
+) -> tuple[tuple[dict[str, object], ...], WorkIdentityLevel | None]:
+    """The offer of ``case`` that ``decision`` answered, with the level it is
+    current at, None where another offer is current there now."""
+    current = current_offer(case, current_level_offer(connection, case.review_case_id))
+    answered = decision.offered_alternatives_digest
+    if answered == offer_digest(current, decision.destination):
+        return current, reconciled_level(connection, case.review_case_id)
+    earlier = (
+        case.proposals,
+        *(
+            current_offer(case, document)
+            for document in stored_level_offer_documents(
+                connection, case.review_case_id
+            )
+        ),
+    )
+    return next(
+        (
+            value
+            for value in earlier
+            if answered == offer_digest(value, decision.destination)
+        ),
+        current,
+    ), None
+
+
+def _chosen_target(destination: str, document: object) -> str | None:
+    """The target half the library shows once it holds the chosen value of
+    ``document``, or None where the answer chose none or none can be written."""
+    if type(document) is not str:
+        return None
+    try:
+        chosen = project_decision_value(destination, json.loads(document))
+    except (FieldEffectError, ValueError):
+        return None
+    return value_target_part(destination, (chosen,))
+
+
+def _landed_series_target(
+    case: ReviewCase, written: tuple[object] | None
+) -> str | None:
+    """The target half of the series ``case`` read, where they are the ones
+    the answer wrote in Audiobookshelf's own order and capitals (#3074)."""
+    fields = case.target.get("fields")
+    field = next(
+        (
+            value
+            for value in (fields if type(fields) is list else ())
+            if type(value) is dict and value.get("destination") == "series"
+        ),
+        None,
+    )
+    if (
+        written is None
+        or field is None
+        or field.get("state") != "value"
+        or not series_landed(written[0], field.get("value"))
+    ):
+        return None
+    return target_part("series", field)
 
 
 def _check_answer(
@@ -346,6 +485,8 @@ def _check_answer(
     """One field's check in its own savepoint (ADR-0108, steps 0 to 5)."""
     destination, answer_id, existing = str(row[0]), str(row[2]), row[9]
     key: ItemKey = (*item, destination)
+    human = row[1] == "human"
+    offered = not human or _offers_decision(connection, case, destination)
     connection.execute("SAVEPOINT question_check")
     try:
         plan, written = _chain_plan(connection, answer_id, destination)
@@ -362,10 +503,28 @@ def _check_answer(
             plan=plan,
             written=written,
             corrective=bool(row[8]),
-            offer_digest=cast("str | None", row[6]),
+            offer_digest=_asked_offer_part(
+                connection,
+                case,
+                offer,
+                destination,
+                cast("str | None", row[6]),
+                answer_id,
+                offered=offered,
+            ),
             seen_target_digest=cast("str | None", row[7]),
-            unchanged_target=None if unchanged is None else unchanged[0],
+            unchanged_target=(
+                _landed_series_target(case, written)
+                if destination == "series"
+                else None
+                if unchanged is None
+                else unchanged[0]
+            ),
             read_during_write=existing == "deferred",
+            chosen_target_digest=(
+                None if offered else _chosen_target(destination, row[11])
+            ),
+            handed_back=bool(row[12]),
         )
         carry, authored = recorders
         question: DecisionQuestion | None = None
@@ -377,13 +536,15 @@ def _check_answer(
                 return
             step = check_question(answer, None, False)
         else:
-            question, actionable = _question(connection, case, offer, answer, authored)
-            step = check_question(
-                answer,
-                question,
-                actionable,
-                ignored=ignored_field(connection, offer, item, destination),
+            question, actionable = (
+                (case_question(case, offer, destination), offered)
+                if human
+                # Given against the advice request, and offered wherever
+                # advice can be chosen (`_description_choosable`), a field
+                # every source repeats included.
+                else authored.carry_question(case, answer.offer_digest)
             )
+            step = check_question(answer, question, actionable)
         outcome = step.outcome
         if outcome is None or outcome == existing:
             connection.execute("RELEASE question_check")
@@ -441,85 +602,58 @@ def _check_answer(
         connection.execute("RELEASE question_check")
 
 
-# The book's record answers that may still be written: an owner's accept
-# or entry, carry-eligible, unpinned and not yet written, as (field, answer,
-# seen target, selected value), for the work `?`, `?`, `?`.
+# The book's record answers with a value still to write, for the work `?`,
+# `?`, `?`: an owner's choice, or a keep that goes back on an earlier write,
+# unpinned, not yet written and not handed back, as (field, answer, whether
+# it carries, seen target, chosen value, whether it is a keep).
 _WAITING_CHOICES_SQL = (
-    "SELECT record.destination,record.answer_id,record.seen_target_digest,"
-    "decision.selected_value_document FROM owner_field_answers record "
+    "SELECT record.destination,record.answer_id,record.carry_eligible,"
+    "record.seen_target_digest,record.value_document,"
+    "record.outcome='keep_current' FROM owner_field_answers record "
     "JOIN human_decisions decision ON decision.decision_id=record.answer_id "
     "WHERE record.connection_name=? AND record.library_name=? "
     "AND record.item_id=? AND record.source='human' "
-    "AND record.carry_eligible=1 AND record.pin_fingerprint IS NULL "
-    "AND record.outcome IN ('accept','owner_entered') "
-    "AND record.destination<>'cover' "
-    f"AND NOT {answer_written_sql('record.answer_id')}"
+    "AND record.pin_fingerprint IS NULL AND record.destination<>'cover' "
+    "AND (record.outcome IN ('accept','owner_entered') "
+    "OR (record.outcome='keep_current' "
+    "AND json_extract(decision.document,'$.follows') IS NOT NULL)) "
+    "AND (record.carry_eligible=1 OR NOT "
+    + handed_back_sql("record")
+    + f") AND NOT {answer_written_sql('record.answer_id')}"
 )
-_OFFERED_OUTCOMES: Final = frozenset(
-    {"propose_change", "acceptable_choice", "unresolved_choice"}
-)
 
 
-def _waiting_fields(
-    connection: sqlite3.Connection, item: tuple[str, str, str]
-) -> dict[str, tuple[str, str | None, str]]:
-    return {
-        str(destination): (str(answer), seen, str(value))
-        for destination, answer, seen, value in connection.execute(
-            _WAITING_CHOICES_SQL, item
-        )
-    }
-
-
-def ignored_field(
-    connection: sqlite3.Connection,
-    offer: Sequence[Mapping[str, object]],
-    item: tuple[str, str, str],
-    destination: str,
-) -> bool:
-    """Whether ``destination`` is withheld only because it is on Ignore, so a
-    choice there not yet written is written all the same (#2721). Title,
-    subtitle and series share one question: where a member the case still
-    offers a choice on has its own unwritten choice, the ignored member is
-    not written alone either: it waits, whether that other choice is carried
-    or asked again, and is written at a later check."""
-    by_destination = {proposal.get("destination"): proposal for proposal in offer}
-    proposal = by_destination.get(destination)
-    if proposal is None or not policy_ignored_proposal(proposal):
-        return False
-    if destination not in LEVEL_COMBINATION_DESTINATIONS:
-        return True
-    waiting = _waiting_fields(connection, item)
-    return not any(
-        sibling != destination
-        and sibling in waiting
-        and cast(
-            "dict[str, object]", by_destination.get(sibling, {}).get("result", {})
-        ).get("outcome")
-        in _OFFERED_OUTCOMES
-        for sibling in LEVEL_COMBINATION_DESTINATIONS
-    )
-
-
-def ignored_choice_waits(
+def waiting_choice_keeps_case(
     connection: sqlite3.Connection, case: ReviewCase, item: tuple[str, str, str]
 ) -> bool:
-    """Whether ``case``'s question check will write an owner's choice on a
-    field the case withholds only for Ignore (#2721): it is not yet written,
-    its write is not stopped for the owner, its value can be written, and
-    the library still holds the value the owner saw."""
-    for destination, (answer, seen, value) in _waiting_fields(connection, item).items():
-        if not ignored_field(connection, case.proposals, item, destination):
+    """Whether an owner's choice still to be written needs ``case``, which
+    offers nothing to decide: its question check carries the choice, so it is
+    written once writing is allowed, or asks the field again (#3013). A field
+    on Ignore is never asked, so there only a choice the check will write
+    counts (#2721): its write is not stopped for the owner, its value can be
+    written, and the library still holds the value the owner saw."""
+    for destination, answer, carries, seen, value, keeps in connection.execute(
+        _WAITING_CHOICES_SQL, item
+    ).fetchall():
+        field = str(destination)
+        proposal = next(
+            (value for value in case.proposals if value["destination"] == field), None
+        )
+        if proposal is None:
             continue
-        if seen != case_target_part(case, destination):
+        chosen = _chosen_target(field, value)
+        target = case_target_part(case, field)
+        # The library already holds it: nothing to write and nothing to ask.
+        if chosen == target:
             continue
-        if _chain_plan(connection, answer, destination)[0] == "stopped":
-            continue
-        try:
-            project_decision_value(destination, json.loads(value))
-        except (FieldEffectError, ValueError):
-            continue
-        return True
+        if not policy_ignored_proposal(proposal) or (
+            carries
+            and not keeps
+            and chosen is not None
+            and seen == target
+            and _chain_plan(connection, answer, field)[0] != "stopped"
+        ):
+            return True
     return False
 
 

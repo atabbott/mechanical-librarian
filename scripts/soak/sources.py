@@ -385,6 +385,10 @@ class Sources(httpx.BaseTransport):
                 "contributions": credits,
                 "book_series": [],
                 "taggings": [{"id": key, "tag_id": 1}],
+                "users_count": 100,
+                "genre_votes": [
+                    {"tag": work.genres[0], "category": "Genre", "count": 5}
+                ],
             }
             genre = {"id": 1, "category": "Genre"}
             tag = {"id": 1, "tag": work.genres[0], "tag_category": genre}

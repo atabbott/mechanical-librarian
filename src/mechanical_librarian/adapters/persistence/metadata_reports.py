@@ -16,6 +16,7 @@ from threading import Event, Lock
 from typing import Any, cast
 from urllib.parse import quote
 
+from mechanical_librarian.adapters.persistence import genre_answers
 from mechanical_librarian.adapters.persistence.activity_documents import (
     ActivityDocuments,
 )
@@ -60,6 +61,13 @@ from mechanical_librarian.adapters.persistence.field_effects import (
     SQLiteFieldEffectRepository,
 )
 from mechanical_librarian.adapters.persistence.file_health import read_file_health
+from mechanical_librarian.adapters.persistence.genre_lists import (
+    current_genre_list,
+    proposal_genre_list,
+    read_genre_name_uses,
+    read_genre_works,
+    record_genre_list_change,
+)
 from mechanical_librarian.adapters.persistence.identifier_imports import (
     identifier_import_by_preview,
     identifier_import_by_request,
@@ -67,6 +75,9 @@ from mechanical_librarian.adapters.persistence.identifier_imports import (
     library_identifier_candidates,
     record_identifier_import,
     withdraw_identifier_import,
+)
+from mechanical_librarian.adapters.persistence.level_live_set import (
+    level_fills_changed,
 )
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     case_level_unreconciled,
@@ -103,6 +114,7 @@ from mechanical_librarian.adapters.persistence.owner_links import (
 from mechanical_librarian.adapters.persistence.owner_settings import OwnerSettingsStore
 from mechanical_librarian.adapters.persistence.preparation_presentation import (
     dismiss_preparation_presentation,
+    follow_requeued_works,
     preparation_presentation_snapshot,
 )
 from mechanical_librarian.adapters.persistence.proposal_sets import (
@@ -174,6 +186,7 @@ from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
     TransactionScope,
     local_operation,
+    plain_busy_cause,
     released_plain_busy,
 )
 from mechanical_librarian.application.catalogue import (
@@ -188,6 +201,17 @@ from mechanical_librarian.application.cover_consideration import (
 )
 from mechanical_librarian.application.duplicate_works import DuplicateCandidates
 from mechanical_librarian.application.file_health import FileHealthPage
+from mechanical_librarian.application.genre_answers import (
+    GenreAnswerApplicationRow,
+    GenreAnswerWorkState,
+)
+from mechanical_librarian.application.genre_lists import (
+    GenreListChangeOutcome,
+    GenreListChangeRequest,
+    GenreListRefused,
+    GenreNameUse,
+    GenreWork,
+)
 from mechanical_librarian.application.identifier_import import (
     IdentifierImportRecord,
     IdentifierImportRefused,
@@ -198,6 +222,7 @@ from mechanical_librarian.application.metadata_policy import (
     PolicyTransition,
 )
 from mechanical_librarian.application.metadata_report import (
+    DatabaseBusyError,
     MetadataReportError,
     ReportRepository,
 )
@@ -253,6 +278,12 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectError,
     FieldEffectOperation,
     FieldEffectPlan,
+)
+from mechanical_librarian.domain.genre_list import (
+    AppliedGenreAnswer,
+    EffectiveGenreList,
+    GenreList,
+    GenreListError,
 )
 from mechanical_librarian.domain.human_decision import (
     HumanDecision,
@@ -362,6 +393,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             current_resolved_metadata_policy=(
                 lambda library: self.current_resolved_metadata_policy(library)
             ),
+            documents=self._documents,
         )
         self._cover_considerations = SQLiteCoverConsiderationRepository(
             connection,
@@ -392,6 +424,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 lambda work_id, work_stage, report_id, updated_at: (
                     self._restart_metadata_policy_work(
                         work_id, work_stage, report_id, updated_at
+                    )
+                )
+            ),
+            restart_for_changed_reading=(
+                lambda lineage, report_id, updated_at, transition_id: (
+                    self._review_preparation._restart_for_changed_reading(
+                        lineage, report_id, updated_at, transition_id
                     )
                 )
             ),
@@ -432,12 +471,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 )
             ),
             requeue_current_case_projections=(
-                lambda updated_at: (
+                lambda updated_at, libraries: (
                     self._review_preparation._requeue_current_case_projections(
-                        updated_at
+                        updated_at, libraries
                     )
                 )
             ),
+            documents=self._documents,
         )
         self._owner_settings = OwnerSettingsStore(
             connection,
@@ -562,6 +602,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     )
                 )
             ),
+            documents=self._documents,
         )
         self._review_cases = SQLiteReviewCaseRepository(
             connection,
@@ -600,6 +641,11 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             review_case_accepts_authority=(
                 lambda review_case_id: self._review_case_accepts_authority(
                     review_case_id
+                )
+            ),
+            review_case_genre_list_current=(
+                lambda review_case_id: (
+                    self._review_cases.review_case_genre_list_current(review_case_id)
                 )
             ),
             get_review_case=(
@@ -650,6 +696,11 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         self._decisions = SQLiteDecisionRepository(
             connection,
             binding,
+            review_case_genre_list_current=(
+                lambda review_case_id: (
+                    self._review_cases.review_case_genre_list_current(review_case_id)
+                )
+            ),
             requeue_title_projections=(
                 lambda updated_at: self._review_preparation._requeue_title_projections(
                     updated_at
@@ -1354,6 +1405,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         self,
         *,
         search: str | None,
+        stopped_in: tuple[tuple[str, str], ...] | None = None,
         event_type: str,
         occurred_after: int,
         page: int,
@@ -1361,6 +1413,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     ) -> dict[str, object]:
         return self._field_effect_activity.field_effect_activity_page(
             search=search,
+            stopped_in=stopped_in,
             event_type=event_type,
             occurred_after=occurred_after,
             page=page,
@@ -1988,6 +2041,19 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def derived_epoch(self) -> int:
         return self._proposal_sets.derived_epoch()
 
+    def current_genre_list(self, library: str) -> tuple[int, GenreList]:
+        """The library's genre list revision and its reader (#1347)."""
+        try:
+            revision, effective = current_genre_list(
+                self._connection, library, self._documents
+            )
+        except (sqlite3.Error, GenreListError) as error:
+            raise MetadataReportError("genre list is unavailable") from error
+        return revision, effective.reader
+
+    def book_matching_level(self) -> WorkIdentityLevel:
+        return self._proposal_sets.book_matching_level()
+
     def get_proposal(self, proposal_set_id: str) -> str:
         return self._proposal_sets.get_proposal(proposal_set_id)
 
@@ -2068,9 +2134,12 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         except (CatalogueError, OSError, sqlite3.Error) as error:
             raise MetadataReportError("review library is unavailable") from error
 
-    def read_duplicate_candidates(self) -> DuplicateCandidates:
+    def read_duplicate_candidates(
+        self, also: frozenset[tuple[str, str, str]] = frozenset()
+    ) -> DuplicateCandidates:
         """The Duplicates view's copies, over the catalogue attached as
-        `read_review_library` attaches it; none while there is no catalogue."""
+        `read_review_library` attaches it; none while there is no catalogue.
+        `also` names copies compared whatever their title (#1344)."""
         try:
             with (
                 self.browse_observation(),
@@ -2086,17 +2155,19 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 ):
                     return DuplicateCandidates((), (), ())
                 return read_duplicate_candidates(
-                    self._connection, self._library_catalogue.fingerprint
+                    self._connection, self._library_catalogue.fingerprint, also
                 )
         except (CatalogueError, OSError, sqlite3.Error) as error:
             raise MetadataReportError("review library is unavailable") from error
 
     def read_file_health(
         self,
-        libraries: tuple[tuple[str, str], ...] | None,
+        libraries: tuple[tuple[str, str, str], ...] | None,
         kind: str | None,
         limit: int,
         offset: int,
+        search: str | None = None,
+        library: str | None = None,
     ) -> FileHealthPage:
         """A page of the works with something wrong with their files (#1343),
         over the catalogue attached as `read_review_library` attaches it."""
@@ -2119,8 +2190,25 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     kind,
                     limit,
                     offset,
+                    search,
+                    library,
                 )
         except (AudioHealthError, CatalogueError, OSError, sqlite3.Error) as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def read_work_counts(self) -> dict[tuple[str, str], int]:
+        """How many works each library's preparation holds (#1344)."""
+        try:
+            with self.browse_observation():
+                return {
+                    (connection, library): works
+                    for connection, library, works in self._connection.execute(
+                        "SELECT connection_name,library_name,count(*) "
+                        "FROM review_preparation_work "
+                        "GROUP BY connection_name,library_name"
+                    )
+                }
+        except sqlite3.Error as error:
             raise MetadataReportError("review library is unavailable") from error
 
     def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]:
@@ -2130,6 +2218,229 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 return read_name_variant_counts(self._connection)
         except sqlite3.Error as error:
             raise MetadataReportError("review library is unavailable") from error
+
+    def read_genre_list(self, library: str) -> tuple[int, EffectiveGenreList]:
+        """The library's genre list revision and its effective list (#1347)."""
+        try:
+            with self.browse_observation():
+                return current_genre_list(self._connection, library, self._documents)
+        except (sqlite3.Error, GenreListError) as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def read_genre_name_uses(self, library: str) -> tuple[GenreNameUse, ...]:
+        try:
+            with self.browse_observation():
+                return read_genre_name_uses(self._connection, library)
+        except sqlite3.Error as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def read_genre_works(
+        self, library: str, name_token: str, limit: int, offset: int = 0
+    ) -> tuple[int, tuple[GenreWork, ...]]:
+        try:
+            with self.browse_observation():
+                return read_genre_works(
+                    self._connection, library, name_token, limit, offset
+                )
+        except sqlite3.Error as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def read_genre_answer_listing(
+        self,
+        library: str,
+        token: str,
+        name_key: str,
+        genres: tuple[str, ...] | None,
+        limit: int,
+    ) -> tuple[int, tuple[tuple[str, str, str | None], ...]]:
+        """The works a press of Apply reaches, first by title (#1347)."""
+        try:
+            with self.browse_observation():
+                return genre_answers.read_listing(
+                    self._connection, library, token, name_key, genres, limit
+                )
+        except sqlite3.Error as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def read_genre_held_forms(self, library: str, token: str) -> tuple[str, ...]:
+        try:
+            return genre_answers.held_forms(self._connection, library, token)
+        except sqlite3.Error as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def genre_answer_application(
+        self,
+        *,
+        idempotency_digest: str | None = None,
+        application_id: str | None = None,
+    ) -> GenreAnswerApplicationRow | None:
+        try:
+            if idempotency_digest is not None:
+                return genre_answers.application_by_key(
+                    self._connection, idempotency_digest
+                )
+            assert application_id is not None
+            return genre_answers.application_by_id(self._connection, application_id)
+        except sqlite3.Error as error:
+            raise MetadataReportError("genre answer is unavailable") from error
+
+    def latest_genre_answer_application(
+        self, library: str, name_key: str, genres: tuple[str, ...] | None
+    ) -> GenreAnswerApplicationRow | None:
+        try:
+            return genre_answers.latest_application(
+                self._connection, library, name_key, genres
+            )
+        except sqlite3.Error as error:
+            raise MetadataReportError("genre answer is unavailable") from error
+
+    def genre_answer_work_states(
+        self, application_id: str
+    ) -> tuple[GenreAnswerWorkState, ...]:
+        try:
+            return genre_answers.work_states(self._connection, application_id)
+        except sqlite3.Error as error:
+            raise MetadataReportError("genre answer is unavailable") from error
+
+    def genre_answer_work_outcome(
+        self, application_id: str, work: tuple[str, str]
+    ) -> tuple[str, str | None] | None:
+        try:
+            return genre_answers.work_outcome(self._connection, application_id, work)
+        except sqlite3.Error as error:
+            raise MetadataReportError("genre answer is unavailable") from error
+
+    def genre_answer_hold(self, connection: str, library: str, item: str) -> str | None:
+        """What holds a work's genres against an applied answer, read before
+        its value (#1347 contract 3.1); the write transaction reads it again."""
+        try:
+            return genre_answers.genre_hold(self._connection, connection, library, item)
+        except sqlite3.Error as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def current_work_review_case(
+        self, connection: str, library: str, item: str
+    ) -> str | None:
+        """The work's current case in this library; None without one."""
+        try:
+            row = self._connection.execute(
+                "SELECT review_case_id FROM current_review_packages "
+                "WHERE connection_name=? AND library_name=? AND item_id=? "
+                "AND outcome IN ('admitted','superseded')",
+                (connection, library, item),
+            ).fetchone()
+        except sqlite3.Error as error:
+            raise MetadataReportError("review library is unavailable") from error
+        return None if row is None else cast(str, row[0])
+
+    def review_case_genre_list_current(self, review_case_id: str) -> bool:
+        """Whether the case's genres question was read under its library's
+        current list: false in the gap a list change leaves (#1347)."""
+        try:
+            return self._review_cases.review_case_genre_list_current(review_case_id)
+        except sqlite3.Error as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def genres_ignored(self, library: str) -> bool:
+        """Whether the library's policy sets genres to Ignore, which takes
+        no owner entry (#1347)."""
+        policy = self.current_resolved_metadata_policy(library)
+        if policy is None:
+            policy = resolve_policy(
+                MetadataPolicyProfile.from_data(
+                    json.loads(self.active_metadata_policy())
+                ),
+                library,
+            )
+        return dict(policy.destinations).get("genres") == "ignore"
+
+    @local_operation
+    def begin_genre_answer_application(
+        self, application: GenreAnswerApplicationRow
+    ) -> None:
+        """Keep one press's ledger row in its own write transaction."""
+        transaction = self._transaction("begin_genre_answer_application")
+        try:
+            transaction.begin()
+            genre_answers.insert_application(self._connection, application)
+            transaction.commit()
+        except sqlite3.Error as error:
+            transaction.rollback()
+            raise MetadataReportError("genre answer is unavailable") from error
+        except BaseException:
+            transaction.rollback()
+            raise
+
+    @local_operation
+    def record_genre_answer_skip(
+        self,
+        application_id: str,
+        work: tuple[str, str],
+        position: int,
+        review_case_id: str | None,
+        outcome: str,
+        recorded_at: int,
+    ) -> None:
+        """Keep one work a press reached and did not decide, in its own
+        small write transaction."""
+        transaction = self._transaction("record_genre_answer_skip")
+        try:
+            transaction.begin()
+            genre_answers.insert_skip(
+                self._connection,
+                application_id,
+                work,
+                position,
+                review_case_id,
+                outcome,
+                recorded_at,
+            )
+            transaction.commit()
+        except sqlite3.Error as error:
+            transaction.rollback()
+            raise MetadataReportError("genre answer is unavailable") from error
+        except BaseException:
+            transaction.rollback()
+            raise
+
+    @local_operation
+    def record_genre_list_change(
+        self,
+        request: GenreListChangeRequest,
+        idempotency_digest: str,
+        created_at: int,
+    ) -> GenreListChangeOutcome:
+        """Append one genre list change and restart the works it moves, in
+        one write transaction; a refusal writes nothing (#1347)."""
+        transaction = self._transaction("record_genre_list_change")
+        try:
+            transaction.begin()
+            outcome, restarted = record_genre_list_change(
+                self._connection,
+                request,
+                idempotency_digest,
+                created_at,
+                lambda lineage, report_id, at, transition_id: (
+                    self._review_preparation._restart_for_changed_reading(
+                        lineage, report_id, at, transition_id, reread_moved=True
+                    )
+                ),
+                self._documents,
+            )
+            follow_requeued_works(self._connection, restarted, created_at)
+            transaction.commit()
+            return outcome
+        except GenreListRefused:
+            transaction.rollback()
+            raise
+        except (sqlite3.Error, GenreListError) as error:
+            transaction.rollback()
+            raise MetadataReportError("genre list change is unavailable") from error
+        except BaseException:
+            transaction.rollback()
+            raise
+        finally:
+            self._documents.forget_genre_list_contents(self._connection)
 
     def read_name_groups(
         self, connection: str, library: str, role: NameRole, limit: int, offset: int
@@ -2360,8 +2671,10 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def enter_shadow_preview(self, updated_at: int, libraries: tuple[str, ...]) -> str:
         return self._metadata_policy.enter_shadow_preview(updated_at, libraries)
 
-    def activate_qualified_automatic(self, updated_at: int) -> str:
-        return self._metadata_policy.activate_qualified_automatic(updated_at)
+    def activate_qualified_automatic(
+        self, updated_at: int, libraries: tuple[str, ...] | None = None
+    ) -> str:
+        return self._metadata_policy.activate_qualified_automatic(updated_at, libraries)
 
     def _schedule_current_shadow_work(self, case: ReviewCase, updated_at: int) -> None:
         self._review_preparation._schedule_current_shadow_work(case, updated_at)
@@ -2420,7 +2733,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         The projection's first step (#1355, S10), from stored data only: the
         case's level storage is written and each field whose offer changed is
         asked again, in one transaction that moves the case's marker. A case no
-        longer current, or already reconciled, writes nothing. A failure
+        longer current, or already reconciled, writes nothing, and neither does
+        one whose empty fields the level now fills differently: "refill" sends
+        that work back to its proposal, and to a case of its own (#2899). A failure
         leaves the case gated, so its owner writes keep waiting.
         """
         if (
@@ -2449,18 +2764,25 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             library = case.target["library"]
             if type(library) is not str:
                 raise MetadataReportError("level reconciliation source is invalid")
+            policy = self.current_resolved_metadata_policy(library)
+            if level_fills_changed(
+                self._connection, report, policy, proposal, self._documents
+            ):
+                transaction.commit()
+                return "refill"
             reconcile_case_level_in_transaction(
                 self._connection,
                 case,
                 proposal,
                 report,
-                self.current_resolved_metadata_policy(library),
+                policy,
                 lambda decision_id, at: (
                     self._revoke_field_effect_authority_in_transaction(
                         decision_id, at, required=False, failure="matching_changed"
                     )
                 ),
                 reconciled_at,
+                self._documents,
             )
             if self._binding is not None:
                 self._binding.require_current()
@@ -2653,6 +2975,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             report,
             proposal,
             media_kind=case.media_kind,
+            genre_list=proposal_genre_list(
+                self._connection, proposal.proposal_set_id, library
+            )[1],
         )
         if expected.to_json() != row[7]:
             raise MetadataReportError("shadow outcome persistence is invalid")
@@ -2749,6 +3074,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 report,
                 proposal,
                 media_kind=case.media_kind,
+                genre_list=proposal_genre_list(
+                    self._connection, proposal.proposal_set_id, library
+                )[1],
             )
             serialized = outcome.to_json()
             existing = self._connection.execute(
@@ -2900,7 +3228,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         *,
         provisional_only: bool = False,
         settled: Callable[[str, bool], object] = lambda _case, _asked_again: None,
-        at_start: bool = False,
+        busy_contends: bool = False,
     ) -> int:
         """Run the question check again on each published current case that
         still owes an outcome, in one transaction per case under the current
@@ -2909,10 +3237,11 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         deferring plan or a Resume has ended (ADR-0108, contract T12).
         Names to ``settled``, once committed, each case where an answer gained
         its final outcome, and whether one is asked again there. Returns how
-        many cases it checked. ``at_start``, a released plain busy read or
-        case raises ``ReviewPipelineStartContention`` instead, so the start
-        tries again: every case checked before it stays committed, and the
-        cases still owed are read again then (#2466)."""
+        many cases it checked. With ``busy_contends``, a released plain busy
+        read or case raises ``ReviewPipelineStartContention`` instead, so the
+        start or scan tries again: every case checked before it stays
+        committed, and the cases still owed are read again then (#2466,
+        #2963)."""
         if type(retried_at) is not int or retried_at < 0:
             raise MetadataReportError("question check retry is invalid")
         try:
@@ -2925,7 +3254,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             except sqlite3.Error:
                 released = False
             if (
-                at_start
+                busy_contends
                 and released
                 and getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY
             ):
@@ -2969,7 +3298,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 transaction.rollback()
                 if isinstance(error, MetadataReportError):
                     raise
-                if at_start and released_plain_busy(error, transaction):
+                if busy_contends and released_plain_busy(error, transaction):
                     raise ReviewPipelineStartContention() from error
                 raise MetadataReportError("question check retry failed") from error
             except BaseException:
@@ -3043,11 +3372,6 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     ) -> ResolvedMetadataPolicy | None:
         return self._metadata_policy.current_resolved_metadata_policy(library)
 
-    def metadata_policy_resolution_for_preview(
-        self, library: str
-    ) -> ResolvedMetadataPolicy | None:
-        return self._metadata_policy.metadata_policy_resolution_for_preview(library)
-
     def capture_policy_preview(
         self,
         libraries: tuple[str, ...],
@@ -3061,8 +3385,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     ) -> tuple[str, tuple[tuple[str, ResolvedMetadataPolicy | None], ...]]:
         return self._metadata_policy.metadata_policy_preview_baseline(libraries)
 
-    def bind_initial_metadata_policy_resolution(self, document: str) -> str:
-        return self._metadata_policy.bind_initial_metadata_policy_resolution(document)
+    def bind_metadata_policy_resolution(self, document: str) -> str:
+        return self._metadata_policy.bind_metadata_policy_resolution(document)
 
     def _restart_metadata_policy_work(
         self,
@@ -3253,11 +3577,15 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         *,
         cover_consideration_id: str | None = None,
         cover_confirmation: dict[str, object] | None = None,
+        applied: AppliedGenreAnswer | None = None,
+        pinned_over: tuple[str | None] | None = None,
     ) -> str:
         return self._decisions.record_human_decision(
             decision,
             cover_consideration_id=cover_consideration_id,
             cover_confirmation=cover_confirmation,
+            applied=applied,
+            pinned_over=pinned_over,
         )
 
     def automatic_safety_state(self) -> AutomaticSafetyState:
@@ -3935,14 +4263,6 @@ class SQLiteShadowPreviewRepository:
         self._require_current()
         return value
 
-    def metadata_policy_resolution_for_preview(
-        self, library: str
-    ) -> ResolvedMetadataPolicy | None:
-        self._require_current()
-        value = self._reader.metadata_policy_resolution_for_preview(library)
-        self._require_current()
-        return value
-
     def capture_policy_preview(
         self,
         libraries: tuple[str, ...],
@@ -4258,6 +4578,10 @@ def open_repository(
                 binding.close()
             except MetadataReportError:
                 pass
+        if authority is not None and plain_busy_cause(error):
+            # A dependent of a live root only reads here, and its connection
+            # is closed, so the same open can be tried again (#2963).
+            raise DatabaseBusyError() from error
         if not isinstance(error, (OSError, sqlite3.Error)):
             raise
         raise MetadataReportError("database is unavailable or incompatible") from error

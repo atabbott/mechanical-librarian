@@ -185,9 +185,10 @@ def test_tags_edit_compares_both_media_on_the_same_captured_inputs(
     def compile_after_read(*args, **kwargs):
         assert not reader._connection.in_transaction
         compilation_reads.append(args[0].report_id)
-        return evaluate_report(*args, **kwargs)
+        return compiled(*args, **kwargs)
 
-    monkeypatch.setattr(policy_application, "evaluate_report", compile_after_read)
+    compiled = policy_application.live_proposal_set
+    monkeypatch.setattr(policy_application, "live_proposal_set", compile_after_read)
     preview = preview_policy(draft, libraries, {}, reader)
     assert sorted(compilation_reads) == sorted(
         report.report_id for report in reports for _ in range(2)
@@ -224,7 +225,7 @@ def test_tags_edit_compares_both_media_on_the_same_captured_inputs(
         for case in impact.comparisons
         for field in case.fields
     )
-    monkeypatch.setattr(policy_application, "evaluate_report", evaluate_report)
+    monkeypatch.setattr(policy_application, "live_proposal_set", compiled)
     reader.close()
     assert database.read_bytes() == before
 
@@ -878,7 +879,7 @@ def test_work_manual_availability_is_policy_impact(
                     ("A voyage reveals a hidden city.", "Adventure"),
                     (
                         "An explorer crosses the sea and discovers an ancient city.",
-                        "Exploration",
+                        "Travel",
                     ),
                 ),
                 1,
@@ -1051,6 +1052,22 @@ def test_work_manual_availability_is_policy_impact(
         repository.close()
 
 
+def test_an_audiobooks_confirmed_cover_reads_as_a_suggestion(tmp_path) -> None:
+    """The preview reads the state it would replace, as admission does (#1418)."""
+    from tests.support.audiobook_covers import audiobook_cover_environment
+
+    for unknown in (False, True):
+        with audiobook_cover_environment(
+            tmp_path / str(unknown),
+            [(200, 200), (600, 600)],
+            unknown_incumbent=unknown,
+            confirmed_checked=False,
+        ) as state:
+            cover = state.repo._metadata_policy._preview_cover(state.report)
+            assert cover.outcome == "replace"
+            assert cover.replaceable is unknown
+
+
 def test_cover_rows_come_from_each_stored_stage_without_a_write_or_an_identity(
     tmp_path,
 ) -> None:
@@ -1065,7 +1082,7 @@ def test_cover_rows_come_from_each_stored_stage_without_a_write_or_an_identity(
         ({"outcome": "fill"}, PolicyPreviewCover(False, "fill", None, True)),
         (
             {"outcome": "replace", "reason": "below_floor"},
-            PolicyPreviewCover(False, "replace", "below_floor", False),
+            PolicyPreviewCover(False, "replace", "below_floor", False, True),
         ),
         (
             {"outcome": "suggest", "reason": "sharper_copy"},
@@ -1140,7 +1157,7 @@ def test_cover_rows_come_from_each_stored_stage_without_a_write_or_an_identity(
     ]
     assert [
         ("projected", "Fills the empty cover", True),
-        ("suggested", "Suggests a replacement", False),
+        ("projected", "Replaces the current cover", True),
         ("suggested", "Suggests a replacement", False),
         ("no_op", "Current cover kept", False),
         ("no_op", "Current cover kept", False),

@@ -16,6 +16,10 @@ from mechanical_librarian.adapters.persistence import schema
 from mechanical_librarian.adapters.persistence.cover_question_check import (
     cover_answer_owed,
 )
+from mechanical_librarian.adapters.persistence.genre_lists import (
+    GENRE_NAMED_VALUES_SQL,
+    GENRE_TOKEN_FORMS_SQL,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
@@ -39,6 +43,7 @@ from mechanical_librarian.application.review_web import (
 from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
 )
+from mechanical_librarian.domain.genre_list import genre_name_digest, genre_name_key
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_policy import OPTION_CATALOGUE
 from mechanical_librarian.domain.metadata_report import (
@@ -1222,7 +1227,7 @@ def test_document_reads_leave_the_book_matching_counts_to_settings(
         assert file_settings is not None
         document = file_settings.read().document
         # The file's Settings view counts through the same method.
-        assert counted == ["identifier"]
+        assert counted == ["title_and_creator"]
         counted.clear()
         connection = fixture.repository._connection
         connection.execute(
@@ -1268,7 +1273,7 @@ def test_document_reads_leave_the_book_matching_counts_to_settings(
             }
             settings = client.get("/api/v1/settings")
             assert settings.status_code == 200
-            assert counted == ["identifier"]
+            assert counted == ["title_and_creator"]
             assert settings.json()["matching_check"] == {
                 "current_works": len(fixture.cases),
                 "checking": 0,
@@ -1291,7 +1296,7 @@ def test_document_reads_leave_the_book_matching_counts_to_settings(
             connection.commit()
             renamed = client.get(routes["detail"]).json()
             assert renamed["target"]["library_display_name"] == "Renamed room"
-            assert counted == ["identifier"]
+            assert counted == ["title_and_creator"]
     finally:
         fixture.close()
 
@@ -1577,5 +1582,66 @@ def test_name_variant_reads_group_in_sql_within_the_read_budget(
         assert cast(Any, results["narrators"]).groups == ()
         works = cast(Any, results["works"])
         assert (works.form, works.total, len(works.works)) == (narrator, 1, 1)
+    finally:
+        repository.close()
+
+
+def test_genre_reads_join_the_facts_by_key_and_find_a_name_by_its_token(
+    tmp_path: Path,
+) -> None:
+    """The genre list reads (#1347): every use and offered value joins the
+    genre facts by report, and a name's works and forms start from its token's
+    index; each within the read budget, reading no document but a page's and
+    the last written plan of a work an applied answer wrote."""
+    kept_plan = "json_extract(last_plan.document,'$.plan.desired_value')"
+    connection = _representative_database(
+        tmp_path / "application.sqlite3", works=200, genres=True
+    )
+    repository = SQLiteMetadataReportRepository(connection)
+    try:
+        token = genre_name_digest(genre_name_key("Shelf 07"))
+        calls: dict[str, Callable[[], object]] = {
+            "uses": lambda: repository.read_genre_name_uses("books"),
+            "works": lambda: repository.read_genre_works("books", token, 21),
+        }
+        results = {}
+        for name, call in calls.items():
+            result, steps, elapsed = _call_with_step_limit(
+                connection, _READ_VM_STEP_BUDGET, call
+            )
+            assert steps <= _READ_VM_STEP_BUDGET, name
+            assert elapsed < _READ_WALL_BUDGET_SECONDS, name
+            results[name] = result
+            (statement,) = _traced_selects(connection, call)
+            plan = _plan(connection, statement, ())
+            assert not any(re.match(r"SCAN (gn|mr|facts|report|rc)\b", s) for s in plan)
+            if name == "works":
+                assert any(
+                    "SEARCH gn USING COVERING INDEX metadata_report_genre_names_digest "
+                    "(name_digest=?)" in s
+                    for s in plan
+                ), plan
+                sorter, page = statement.split("page AS MATERIALIZED", 1)
+                assert "document" not in sorter.replace(kept_plan, "")
+                assert "report.document" in page
+            else:
+                assert "SEARCH gn USING PRIMARY KEY (report_id=?)" in plan, plan
+                read = statement.replace(kept_plan, "").replace("json_each((", "((")
+                assert "document" not in read and "json_" not in read
+        offered = _plan(connection, GENRE_NAMED_VALUES_SQL, ("books",))
+        assert "SEARCH gn USING PRIMARY KEY (report_id=?)" in offered
+        forms = _plan(connection, GENRE_TOKEN_FORMS_SQL, ("books", token))
+        assert (
+            "SEARCH gn USING INDEX metadata_report_genre_names_digest (name_digest=?)"
+            in forms
+        ), forms
+        for plan in (offered, forms):
+            assert not any(re.match(r"SCAN (gn|mr|facts|report|rc)\b", s) for s in plan)
+        # Every work holds Horror and one of fifty shelves.
+        uses = cast(tuple[Any, ...], results["uses"])
+        assert len(uses) == 400
+        assert sum(use.name == "Horror" for use in uses) == 200
+        total, works = cast(tuple[int, tuple[Any, ...]], results["works"])
+        assert (total, len(works)) == (4, 4)
     finally:
         repository.close()

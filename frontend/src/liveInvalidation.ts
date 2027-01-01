@@ -59,10 +59,11 @@ const caseKey = (subject: string | null) =>
 export const invalidationKeys = (update: LiveUpdate): readonly (readonly unknown[])[] => {
   switch (update.topic) {
     case 'preparation':
-      return [['review-preparation']]
+      // The monthly limit's figures move with preparation (ADR-0120).
+      return [['review-preparation'], ['reviewer-spending']]
     case 'library':
       // The bounded page the owner is looking at, and the attention rail beside
-      // it, or the Covers, Duplicates, Names or File health page in its place. Never
+      // it, or the Covers, Duplicates, Names, Genres or File health page (with its files on disk) in its place. Never
       // a whole-Library rebuild: these refetch the same cursors and limits the surface already
       // asked for. The upgrade notice too: its reviewer count moves with the
       // background work these frames announce, after it stopped polling
@@ -73,22 +74,29 @@ export const invalidationKeys = (update: LiveUpdate): readonly (readonly unknown
         ['covers'],
         ['duplicates'],
         ['name-variants'],
+        ['genres'],
         ['file-health'],
+        ['file-census'],
         ['upgrade-notice'],
       ]
     case 'case':
       return [caseKey(update.subject)]
     case 'activity':
-      return [['activity']]
+      // A genre answer's writes announce themselves here, so an open name in
+      // Genres reads its works and their progress again (#1347).
+      return [['activity'], ['genres', 'works']]
     default:
       return [
         ['review-preparation'],
+        ['reviewer-spending'],
         ['library'],
         ['attention'],
         ['covers'],
         ['duplicates'],
         ['name-variants'],
+        ['genres'],
         ['file-health'],
+        ['file-census'],
         ['upgrade-notice'],
         // Whether a restore point is kept: another browser may have deleted
         // it, and its delete announces nothing (#2155).

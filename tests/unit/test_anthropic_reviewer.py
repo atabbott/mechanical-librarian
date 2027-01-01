@@ -20,6 +20,7 @@ from mechanical_librarian.adapters.reviewers.schema_subset import (
 from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterReviewerError,
 )
+from mechanical_librarian.application.reviewer_spending import LabUsage
 from mechanical_librarian.domain.description_advice import DESCRIPTION_OUTPUT_SCHEMA
 from tests.support.anthropic_answers import ANTHROPIC, _reply
 from tests.support.lab_reviewers import (  # noqa: F401 - shared tests run here
@@ -32,6 +33,7 @@ from tests.support.lab_reviewers import (  # noqa: F401 - shared tests run here
     test_a_call_past_its_deadline_is_timed_out,
     test_a_question_is_counted_once_when_it_is_sent,
     test_a_reply_past_its_bound_is_too_large_declared_or_streamed,
+    test_a_replys_usage_settles_its_charge_once,
     test_a_transport_loss_is_one_closed_failure,
     test_an_unknown_model_or_unusable_key_builds_no_client,
     test_an_unusable_description_reply_is_malformed,
@@ -200,3 +202,38 @@ def test_a_refused_reply_is_malformed_never_a_provider_failure() -> None:
             run_description(reviewer, ANTHROPIC)
     finally:
         reviewer.close()
+
+
+@pytest.mark.parametrize(
+    ("extra", "read"),
+    (
+        ({}, LabUsage(10, 0, 0, 5, regional=False)),
+        (
+            {"cache_read_input_tokens": 4, "cache_creation_input_tokens": 3},
+            LabUsage(10, 4, 3, 5, regional=False),
+        ),
+        ({"cache_read_input_tokens": None}, LabUsage(10, 0, 0, 5, regional=False)),
+        ({"inference_geo": "us"}, LabUsage(10, 0, 0, 5, regional=True)),
+        (
+            {"inference_geo": "global", "service_tier": "standard"},
+            LabUsage(10, 0, 0, 5, regional=False),
+        ),
+        ({"cache_creation": {"ephemeral_1h_input_tokens": 2}}, None),
+        ({"cache_creation": {"ephemeral_1h_input_tokens": "2"}}, None),
+        ({"cache_creation": {"ephemeral_1h_input_tokens": -1}}, None),
+        ({"cache_creation": "unreadable"}, None),
+        ({"cache_creation": None}, LabUsage(10, 0, 0, 5, regional=False)),
+        ({"service_tier": "priority"}, None),
+        ({"speed": "fast"}, None),
+        ({"inference_geo": "eu"}, None),
+        ({"cache_read_input_tokens": -1}, None),
+    ),
+)
+def test_the_usage_reader_reports_only_what_the_table_prices(
+    extra: dict[str, object], read: LabUsage | None
+) -> None:
+    """Ordinary input, cache reads and five-minute writes are priced; an
+    hour's write, another tier or speed, or an unlisted region is no
+    report (ADR-0120)."""
+    usage = {"input_tokens": 10, "output_tokens": 5, **extra}
+    assert AnthropicReviewer.usage({"usage": usage}) == read

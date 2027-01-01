@@ -6,7 +6,7 @@ import tempfile
 import time
 from dataclasses import replace
 from pathlib import Path
-from typing import cast
+from typing import cast, get_args
 
 import pytest
 from argon2 import PasswordHasher
@@ -14,6 +14,8 @@ from starlette.testclient import TestClient
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.configuration import ReviewWebConfiguration
+from mechanical_librarian.application.file_census import FILE_CENSUS_PAGE_SIZE
+from mechanical_librarian.domain.file_census import GapReason
 from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
     TargetFieldState,
@@ -35,6 +37,7 @@ from mechanical_librarian.interfaces.web.app import (
     _TasteProfileResponse,
     _UpgradeNoticeResponse,
 )
+from mechanical_librarian.interfaces.web.file_census import _FileCensusResponse
 from mechanical_librarian.interfaces.web.find_this_book import _OwnerLinkView
 from tests.browser import fidelity_cohort
 from tests.browser.fidelity_cohort import (
@@ -46,7 +49,7 @@ from tests.browser.fidelity_cohort import (
     finished_preparation,
     rich_payload,
 )
-from tests.browser.test_review_browser import _report
+from tests.support.seeded_review_server import _report
 from tests.unit.review_app_fixture import create_transport_test_app
 
 _ORIGIN = "https://testserver"
@@ -536,9 +539,10 @@ def test_the_cohort_duplicates_are_ones_the_server_could_answer() -> None:
             assert (group.recommended is None) == (
                 group.reason in {"unread", "languages", "identical_none", "tie"}
             )
-            # Nothing is recommended exactly when a copy was not read.
+            # Nothing is recommended exactly when a work was not read; a
+            # copy that is not a work is never read (#1344).
             assert (group.reason == "unread") == (
-                not all(member.read for member in group.members)
+                not all(m.read for m in group.members if m.placement == "item")
             )
             assert (group.format_reason is None) == (group.reason != "format")
             assert {
@@ -570,6 +574,33 @@ def test_the_cohort_file_health_is_one_the_server_could_answer() -> None:
         rich_payload("/api/v1/library/file-health?kind=stream_encrypted")
     )
     assert (gone.total, gone.items, gone.works) == (0, [], first.works)
+
+
+def test_the_cohort_files_to_check_are_ones_the_server_could_answer() -> None:
+    """The section's read passes its wire model (#1344): two folders, every
+    reason, and two pages."""
+    first, second = (
+        _FileCensusResponse.model_validate(
+            rich_payload(f"/api/v1/library/file-census?page={page}")
+        )
+        for page in (1, 2)
+    )
+    assert first.total == first.listed == len(first.files) + len(second.files)
+    assert len(first.files) == FILE_CENSUS_PAGE_SIZE and second.files
+    assert {file.reason for file in (*first.files, *second.files)} == set(
+        get_args(GapReason)
+    )
+    for mount in first.mounts:
+        assert mount.files is not None and mount.added is not None
+        # Extra files are in Audiobookshelf, so each counts under both.
+        extra = sum(
+            file.reason == "several_in_item" and file.mount == mount.key
+            for file in first.files
+        )
+        gaps = sum(file.mount == mount.key for file in (*first.files, *second.files))
+        assert mount.files == (
+            mount.added + mount.recent + mount.unknown + gaps - extra
+        )
 
 
 def test_the_cohort_names_are_ones_the_server_could_answer() -> None:

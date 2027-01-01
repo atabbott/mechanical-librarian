@@ -72,9 +72,12 @@ describe('captured wire fixtures', () => {
   // the upgrade notice after a start set work aside (#2155), the three
   // reads of covers beside a close link (#2220), the two reads of covers
   // while a recording is not admitted (#2239), the upgrade notice after a
-  // confirmed reset (#2156) and the three Names reads (#1522).
+  // confirmed reset (#2156), the three Names reads (#1522), the files on
+  // disk (#1344), the four genre list reads and its change, the works read
+  // of an answered name and a press of Apply (#1347), and the monthly
+  // limit's read and save (#2278).
   it('has a capture for every operation 2a-i records', () => {
-    expect(Object.keys(captures)).toHaveLength(46)
+    expect(Object.keys(captures)).toHaveLength(56)
   })
 
   it.each(Object.entries(captures))('%s decodes by operation and status', (_file, wire) => {
@@ -124,6 +127,18 @@ const roots: readonly (readonly [Builder, string, string, number])[] = [
   ['attention', 'GET', '/api/v1/attention', 200],
   ['policyProfile', 'POST', '/api/v1/metadata-policy/validate', 200],
   ['policyPreview', 'POST', '/api/v1/metadata-policy/preview', 200],
+  ['genreList', 'GET', '/api/v1/library/genres', 200],
+  ['genreUnknown', 'GET', '/api/v1/library/genres/unknown?library=ebooks', 200],
+  ['genreSearch', 'GET', '/api/v1/library/genres/search?library=ebooks&q=weird', 200],
+  ['genreWorks', 'GET', `/api/v1/library/genres/works?library=ebooks&name=${'0'.repeat(64)}`, 200],
+  ['genreChange', 'POST', '/api/v1/library/genres/changes', 200],
+  [
+    'genreWorksApply',
+    'GET',
+    `/api/v1/library/genres/works?library=ebooks&name=${'0'.repeat(64)}`,
+    200,
+  ],
+  ['genreApply', 'POST', '/api/v1/library/genres/apply', 200],
 ]
 const components: readonly (readonly [Builder, D<unknown>])[] = [
   ['choiceContext', d__ChoiceContext],

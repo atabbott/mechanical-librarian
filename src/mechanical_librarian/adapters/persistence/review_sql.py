@@ -790,6 +790,41 @@ def _cleared_reason_sql(answer: str) -> str:
     )
 
 
+def handed_back_sql(answer: str) -> str:
+    """Whether the owner gave up the record row `answer`, which no longer
+    carries: they withdrew the later choice over it, or a Resume of its field
+    did not finish. A retired answer, or one Book matching superseded, was not
+    given up (#3013)."""
+    return (
+        "COALESCE("
+        + _cleared_reason_sql(answer)
+        + " IN ('withdrawn','resume_failed'),0)"
+    )
+
+
+def lost_answer_sql(answer: str, case: str) -> str:
+    """Whether the owner's record row `answer` still had a value to write that
+    the question check could not carry to case `case`, on a field that offers
+    no choice there (#3013). With nothing to choose the check writes
+    `question_changed` for an answer that settles its field, and one of the
+    other outcomes only for a lost one (`check_question`)."""
+    return (
+        f"({answer}.source='human' AND {answer}.destination<>'cover' AND "
+        + _carry_outcome_sql(answer, case, "'target_changed','asked_again','invalid'")
+        + ")"
+    )
+
+
+def result_ignored_sql(case_row: str, destination: str) -> str:
+    """Whether the field `destination` of the `review_cases` row `case_row`
+    is on Ignore, which never asks."""
+    return (
+        f"EXISTS (SELECT 1 FROM json_each({case_row}.document,'$.results') on_ignore "
+        f"WHERE json_extract(on_ignore.value,'$.destination')={destination} "
+        "AND json_extract(on_ignore.value,'$.reasons[0]')='policy_ignored')"
+    )
+
+
 def asked_again_reason_sql(answer: str, case: str) -> str:
     """Why case `case` asks again over the record row `answer`, which
     `asked_again_sql` asks (contract #2039 section 3.2): no longer carried,
@@ -875,9 +910,9 @@ def record_asked_again_sql(item: str, case: str, destination: str) -> str:
 
 
 # The record's answer from an earlier case or episode that the question check
-# asks again asks its field only where the case offers the owner a decision
-# on it; with none, the answer settles the field (C2b-15, C2b-18, S16;
-# ADR-0108).
+# asks again asks its field where the case offers the owner a decision on it;
+# with none, the answer settles the field (C2b-15, C2b-18, S16; ADR-0108),
+# unless its write was lost and the field is not on Ignore (#3013).
 def _record_asks_sql(item: str = "c") -> str:
     return (
         "(result.has_owner_decision_actions=1 AND EXISTS (SELECT 1 FROM "
@@ -886,6 +921,59 @@ def _record_asks_sql(item: str = "c") -> str:
         + " AND "
         + asked_again_sql("answered", "rc.review_case_id", "result.destination")
         + "))"
+    )
+
+
+def lost_answer_asks_sql(item: str = "c") -> str:
+    return (
+        "(result.has_owner_decision_actions=0 AND EXISTS (SELECT 1 FROM "
+        "owner_field_answers lost WHERE "
+        + _record_key_sql("lost", item, "result.destination")
+        + " AND "
+        + lost_answer_sql("lost", "rc.review_case_id")
+        + " AND "
+        + asked_again_sql("lost", "rc.review_case_id", "result.destination")
+        + ") AND NOT "
+        + result_ignored_sql("rc", "result.destination")
+        + ")"
+    )
+
+
+def cover_read_again_sql(case: str, decision: str, effect: str) -> str:
+    """Whether the book was read again since the verified cover write row
+    `effect` of cover decision `decision`, so the case's current comparison
+    shows the written cover, or one put there since, as the current one.
+    `case` and `decision` are SQL expressions.
+
+    Until then the comparison still shows the replaced cover, and the owner
+    has nothing to answer; from then on the cover may be kept, put back or
+    replaced (ADR-0093). The comparison reads another report than the one the
+    decision was made on (a regeneration drops that one). Such a report may
+    have been read while the cover was being written: it shows the replaced
+    cover, or none it could read, and counts once the reading the write asks
+    for is complete (`mark_preparation_work_fresh`).
+    """
+    made_on = " UNION ALL ".join(
+        f"SELECT made.consideration_id FROM {kind}_cover_selections made "
+        f"WHERE made.decision_id={decision}"
+        for kind in ("owner", "automatic")
+    )
+    return (
+        "EXISTS (SELECT 1 FROM current_cover_considerations offered "
+        "JOIN cover_considerations compared "
+        "ON compared.consideration_id=offered.consideration_id "
+        f"WHERE offered.review_case_id={case} AND compared.report_id IS NOT ("
+        "SELECT decided.report_id FROM cover_considerations decided "
+        f"WHERE decided.consideration_id IN ({made_on})) "
+        "AND (EXISTS (SELECT 1 FROM json_each(compared.document,'$.candidates') shown "
+        "WHERE json_extract(shown.value,'$.incumbent')=1 "
+        "AND json_extract(shown.value,'$.artifact_id') IS NOT "
+        f"json_extract({effect}.document,'$.plan.pre_value')) "
+        "OR EXISTS (SELECT 1 FROM review_preparation_work reading "
+        f"WHERE reading.connection_name={effect}.connection_name "
+        f"AND reading.library_name={effect}.library_name "
+        f"AND reading.item_id={effect}.work_id "
+        "AND reading.state='complete' AND reading.refresh_requested=0)))"
     )
 
 
@@ -944,8 +1032,11 @@ _ASKED_BESIDE_PROPOSAL_SQL = (
     "(" + _POLICY_ASK_ATTENTION_SQL + " OR EXISTS (SELECT 1 FROM "
     "current_review_case_lineages asked_case WHERE "
     "asked_case.review_case_id=rc.review_case_id AND "
+    + "("
     + _record_asks_sql(item="asked_case")
-    + ") OR "
+    + " OR "
+    + lost_answer_asks_sql(item="asked_case")
+    + ")) OR "
     + _withdrawn_asks_sql(None)
     + " OR "
     + library_edit_hold_sql("rc.review_case_id", "result.destination")
@@ -954,9 +1045,10 @@ _ASKED_BESIDE_PROPOSAL_SQL = (
 
 
 # A changed pin asks with or without alternatives, so it stands outside the
-# owner-action gate (ADR-0085, Amendment 2). An answer the record holds from
-# elsewhere asks only where the case offers a decision (C2b-15, C2b-18, S16),
-# as does a withdrawal beside Automatic's decision on the case.
+# owner-action gate (ADR-0085, Amendment 2), and so does an answer whose write
+# was lost (#3013). Any other answer the record holds from elsewhere asks only
+# where the case offers a decision (C2b-15, C2b-18, S16), as does a withdrawal
+# beside Automatic's decision on the case.
 _REVIEW_FIELD_ATTENTION_REASON_SQL = (
     "(result.has_owner_decision_actions=1 AND ((result.unresolved_choice=1 "
     "AND " + _NO_OFFER_RULE_SQL + " AND NOT " + _COVER_SUGGESTED_SQL + ") "
@@ -984,6 +1076,8 @@ _REVIEW_FIELD_ATTENTION_REASON_SQL = (
     + _PIN_CHANGED_SQL
     + " OR "
     + _record_asks_sql()
+    + " OR "
+    + lost_answer_asks_sql()
     + " OR "
     + _WITHDRAWN_ASKS_SQL
     + ")"
@@ -1356,6 +1450,28 @@ _REDISCOVER_FAILED_LATEST_SCAN_SQL = (
     + _LIBRARY_LATEST_SCAN_SQL
     + " AND discovery_failure IS NOT NULL"
 )
+# A work read again for a transition (ADR-0034) or a genre list change waits
+# for a fresh listing of its library, so the next scan finds its written title
+# and authors already listed and extracts it once. Its library's latest scan, which the restart
+# put it on (#2023), is queued for discovery with the standard reset when
+# idle. A processing scan counts as idle when nothing in it is in flight and
+# every queued work belongs to this transition: an earlier work of the same
+# cohort reopened it. A genre list change names no transition, so for it any
+# other queued work keeps the scan busy. A discovering or busy scan is left as
+# it is. Binds the time twice, the work id twice and the transition id.
+_REQUEUE_SCAN_FOR_DISCOVERY_SQL = (
+    "UPDATE review_preparation_scans SET state='queued',discovery_failure=NULL,"
+    "requested_at=?,updated_at=" + _REOPENED_AT_SQL + ","
+    "catalogue_generation=NULL,catalogue_fingerprint=NULL,total=0,"
+    "qualification_epoch=NULL,refresh_count=0,rescan_requested=0 "
+    "WHERE scan_id=" + _LIBRARY_LATEST_SCAN_SQL + " "
+    "AND (state IN ('completed','completed_with_failures') OR (state='processing' "
+    "AND NOT EXISTS(SELECT 1 FROM review_preparation_work w "
+    "WHERE w.scan_id=review_preparation_scans.scan_id AND w.work_id<>? "
+    "AND (w.state IN ('delayed','running') OR (w.state='queued' AND NOT EXISTS("
+    "SELECT 1 FROM metadata_policy_transition_items i WHERE i.transition_id=? "
+    "AND i.work_id=w.work_id AND i.state='pending'))))))"
+)
 # A closed scan opened again for requeued work starts with none of the three
 # rediscoveries a run may make (#2062): those were the closed run's, so a
 # Scan now made while the scan is open again still rediscovers its library.
@@ -1421,6 +1537,10 @@ __all__ = [
     "asked_again_sql",
     "asked_again_document_sql",
     "asked_again_reason_sql",
+    "handed_back_sql",
+    "lost_answer_asks_sql",
+    "lost_answer_sql",
+    "result_ignored_sql",
     "asked_again_unsettled_sql",
     "record_asked_again_sql",
     "carry_asked_again_sql",
@@ -1556,6 +1676,27 @@ _RETRY_ROOM_SQL = (
     "WHERE room.plan_id=effect.plan_id)<="
     + str(FIELD_EFFECT_HISTORY_LIMIT - FIELD_EFFECT_ROUND_EVENTS)
     + ")"
+)
+# An automatic change of `field_effects` that ended before anything was sent
+# because its work moved off the case, or its field changed, and whose work has
+# since returned to that case (#2944). A return opens an episode, whose
+# `event_floor` is the last write event before it, so a change that ends on the
+# case as it stands is not released. One that may have been sent never is, and
+# a cover waits to be chosen again.
+_RETURNED_CHANGE_SQL = (
+    "(field_effects.state='stale' AND field_effects.destination!='cover' "
+    "AND json_extract(field_effects.document,'$.failure') "
+    "IN ('authority','dependency','target_changed') "
+    "AND json_extract(field_effects.document,'$.plan.authority.origin')"
+    " IS 'automatic_policy' "
+    "AND NOT EXISTS (SELECT 1 FROM field_effect_events sent "
+    "WHERE sent.plan_id=field_effects.plan_id AND sent.kind='applying') "
+    "AND (SELECT max(ended.rowid) FROM field_effect_events ended "
+    "WHERE ended.plan_id=field_effects.plan_id)<=COALESCE((SELECT "
+    "returned.event_floor FROM review_case_episodes returned "
+    "WHERE returned.review_case_id="
+    "json_extract(field_effects.document,'$.plan.authority.review_case_id')),0) "
+    "AND " + _RETRY_ROOM_SQL.replace("effect.plan_id", "field_effects.plan_id") + ")"
 )
 # A cover that stopped: it is never tried again, so it waits to be chosen
 # again (#2245).

@@ -13,6 +13,7 @@ for the December automatic-decisions audit and kept for its proofs (#2357).
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
@@ -46,14 +47,18 @@ from tests.support.prepared_library import current_proposal
 PRODUCER = "f" * 64
 
 
-def profile(name: str, **modes: str) -> MetadataPolicyProfile:
+def profile(
+    name: str, options: dict[str, str] | None = None, **modes: str
+) -> MetadataPolicyProfile:
     base = MetadataPolicyProfile.builtin()
     destinations = {
         key: "unsupported" if key == "explicit" else "ask"
         for key, _ in base.destinations
     }
     destinations.update(modes)
-    return MetadataPolicyProfile.create(name, dict(base.options), destinations)
+    return MetadataPolicyProfile.create(
+        name, dict(base.options) | (options or {}), destinations
+    )
 
 
 @dataclass
@@ -64,6 +69,8 @@ class Reader:
     report: MetadataReport
     now: int = 100
     researched: list[bool] = field(default_factory=list)
+    # What happens to the store while the next reading runs.
+    during: Callable[[SQLiteMetadataReportRepository], object] | None = None
     pipeline: ReviewPreparationPipeline = field(init=False)
 
     def __post_init__(self) -> None:
@@ -96,6 +103,9 @@ class Reader:
         ) -> tuple[str, bool]:
             self.researched.append(action.research)
             concrete = cast(SQLiteMetadataReportRepository, repository)
+            if self.during is not None:
+                during, self.during = self.during, None
+                during(concrete)
             report = self.report
             target = report.target
             current = concrete.current_optional(
@@ -246,13 +256,18 @@ class Reader:
 
 
 def reader(
-    tmp_path: Path, report: MetadataReport, *, posture: str = "automatic", **modes: str
+    tmp_path: Path,
+    report: MetadataReport,
+    *,
+    posture: str = "automatic",
+    options: dict[str, str] | None = None,
+    **modes: str,
 ) -> Reader:
     """Prepare `report` once under a policy with these field modes."""
     store = OwnerStore(tmp_path, None)
     repository = store.repository
     repository.enter_shadow_preview(1, ())
-    first = profile("Audit policy", **modes)
+    first = profile("Audit policy", options, **modes)
     resolved = resolve_policy(first, report.target.library)
     repository.create_metadata_policy_draft(first.canonical_json)
     repository.activate_metadata_policy(
@@ -267,5 +282,9 @@ def reader(
         repository.activate_qualified_automatic(3)
     value = Reader(store, report)
     value.drain()
-    value.load()
+    # A book with nothing left to decide has no case to load.
+    if repository._connection.execute(
+        "SELECT 1 FROM current_review_case_lineages WHERE review_case_id IS NOT NULL"
+    ).fetchone():
+        value.load()
     return value

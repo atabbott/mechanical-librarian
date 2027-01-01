@@ -1,9 +1,9 @@
 """A recording the owner linked up to ten minutes from their files (#2220).
 
 The owner chose the record from a search, where the confirmation shows both
-running times, so the link keeps it past the tight band. Its values reach
-review and decide nothing. Everything the app matches itself, and a link from
-an identifiers file, keep the tight band.
+running times, so the link keeps it past the tight band, and its values count
+as they would inside it (ADR-0104). Everything the app matches itself, and a
+link from an identifiers file, keep the tight band.
 """
 
 from __future__ import annotations
@@ -22,7 +22,6 @@ from unittest import mock
 import httpx
 import pytest
 
-from mechanical_librarian.adapters.persistence import field_effect_validation
 from mechanical_librarian.adapters.persistence.cover_considerations import (
     SQLiteCoverConsiderationRepository,
 )
@@ -80,19 +79,15 @@ from mechanical_librarian.application.provider_retry_successor import (
 )
 from mechanical_librarian.application.review_web import (
     InspectCurrentReviewCase,
-    RecordHumanDecision,
     _review_unselectable_evidence,
 )
 from mechanical_librarian.domain import (
-    audiobook_decision_qualification,
     cover_qualification_policy,
-    shadow_outcome,
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
     admitted_recording_asin,
     owner_band_recordings,
-    recording_identity_decides,
     recording_match_basis,
     recording_runtime_refused,
     recording_unmatched,
@@ -121,14 +116,13 @@ from mechanical_librarian.domain.owner_link import (
     link_state,
     owner_search_cards,
 )
-from mechanical_librarian.domain.proposal_set import evaluate_report, owner_link_reached
+from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support import owner_link_preparation as prep
 from tests.support.audiobook_providers import payload
 from tests.support.audiobook_reports import document_admits
 from tests.support.close_recordings import (
     _EMPTY,
-    _LINK_ALONE,
     _NAMED,
     ASIN,
     CLOSE,
@@ -188,17 +182,6 @@ def _alternatives(report: MetadataReport) -> dict[TargetDestination, list[object
     return {
         result.destination: [value.value.value for value in result.alternatives]
         for result in evaluate_report(report).results
-    }
-
-
-def _linked_references(report: MetadataReport) -> set[str]:
-    band = owner_band_recordings(report)
-    return {
-        claim.reference
-        for provider in report.providers
-        for candidate in provider.candidates
-        if (provider.provider, candidate.identity) in band
-        for claim in candidate.claims
     }
 
 
@@ -499,7 +482,6 @@ def test_a_gap_the_chapters_explain_keeps_either_link(
     band = {provider for provider, _ in owner_band_recordings(report)}
     assert band == ({"audible_catalog"} if listed else set())
     assert admitted_audiobook_identity(report) is named
-    assert recording_identity_decides(report) is (named and not listed)
 
 
 def test_the_band_is_a_recording_links_alone_and_leaves_its_digest() -> None:
@@ -707,7 +689,7 @@ def test_a_tight_link_loses_nothing_to_another_sources_running_time(
         assert "publisher" in decided
 
 
-def test_a_close_link_decides_nothing_beside_a_copy_inside_the_tight_band(
+def test_a_close_link_decides_beside_a_copy_inside_the_tight_band(
     tmp_path: Path,
 ) -> None:
     report = _disagreeing(
@@ -716,19 +698,7 @@ def test_a_close_link_decides_nothing_beside_a_copy_inside_the_tight_band(
     assert _outcome(report) == ("admitted", None)
     assert {name for name, _ in owner_band_recordings(report)} == {"audible_catalog"}
     assert admitted_audiobook_identity(report)
-    assert not recording_identity_decides(report)
-    assert _automatic(tmp_path / "a", report)[0] == set()
-    # Control: Audnexus's copy alone would have decided.
-    alone = _disagreeing(
-        tmp_path / "alone",
-        CLOSE // 60,
-        CLOSE,
-        *_SAME_VALUES,
-        current=_NAMED,
-        audible=_answers_none,
-    )
-    assert recording_identity_decides(alone)
-    assert _automatic(tmp_path / "b", alone)[0]
+    assert {"publisher", "narrators"} <= _automatic(tmp_path / "a", report)[0]
 
 
 @pytest.mark.parametrize(
@@ -747,7 +717,7 @@ def test_without_audibles_product_another_source_keeps_the_tight_band(
 ) -> None:
     for seconds, read in ((CLOSE, outcome), (STATED, ("admitted", None))):
         path = tmp_path / str(seconds)
-        path.mkdir()
+        path.mkdir(mode=0o700)
         searched = _report(path / "s", seconds, *_SAME_VALUES, audible=audible)
         filed = _report(path / "f", seconds, *_SAME_VALUES, audible=audible, link=FILED)
         assert _outcome(searched) == read
@@ -995,20 +965,15 @@ def test_a_close_recordings_values_are_offered_for_review(tmp_path: Path) -> Non
     assert offered[_D.LANGUAGE] == ["English"]
     for destination in (_D.TITLE, _D.AUTHORS, _D.DESCRIPTION, _D.GENRES, _D.TAGS):
         assert offered[destination], destination
-    # A recording's release date is no book's publication date (#1052), and
-    # no link proposes an identifier.
+    assert offered[_D.ASIN] == [ASIN]
+    # A recording's release date is no book's publication date (#1052).
     assert any(
         claim.kind is ClaimKind.PUBLICATION_DATE and claim.value == "2021-05-04"
         for provider in report.providers
         for candidate in provider.candidates
         for claim in candidate.claims
     )
-    for destination in (
-        _D.PUBLISHED_DATE,
-        _D.PUBLISHED_YEAR,
-        _D.ISBN,
-        _D.ASIN,
-    ):
+    for destination in (_D.PUBLISHED_DATE, _D.PUBLISHED_YEAR, _D.ISBN):
         assert offered[destination] == [], destination
     # The same record inside the tight band offers exactly the same values.
     assert offered == _alternatives(_report(tmp_path / "tight", STATED))
@@ -1028,7 +993,7 @@ def test_the_same_reading_without_the_owners_word_offers_no_recording_value(
             assert offered[destination] == []
 
 
-# --- B7: nothing becomes automatic ------------------------------------------
+# --- B7: decided as inside the tight band ------------------------------------
 
 _OWN_VALUES = (
     (ClaimKind.PUBLISHER, "Own Publisher", "embedded_tag", None),
@@ -1048,46 +1013,18 @@ _OWN_VALUES = (
         pytest.param(_SAME_VALUES, id="local-values-agree"),
     ],
 )
-def test_a_close_link_makes_no_field_automatic(
+def test_a_close_link_decides_what_one_inside_the_tight_band_does(
     tmp_path: Path, facts: tuple[tuple[ClaimKind, str, str, str | None], ...]
 ) -> None:
     close = _report(tmp_path / "close", CLOSE, *facts)
     assert _outcome(close) == ("admitted", None)
     decided, outcomes = _automatic(tmp_path / "a", close)
-    without, _ = _automatic(tmp_path / "b", _unconfirmed(close))
-    # The same report without the owner's band decides nothing either, so no
-    # destination gained an automatic outcome.
-    assert decided == without == set()
-    assert outcomes
-    # A value only the link reached keeps its Automatic route and is withheld
-    # for that reason, so review can say why.
-    assert outcomes["description"] == ("abstention", "owner_link_unqualified")
-    assert "candidate" not in {disposition for disposition, _ in outcomes.values()}
-    assert not recording_identity_decides(close)
-    # Control: the same settings decide for a recording its own ASIN admits.
-    control, _ = _automatic(
-        tmp_path / "c",
-        _report(tmp_path / "own", STATED, _OWN_ASIN, link=None, current=_NAMED),
+    assert (decided, outcomes) == _automatic(
+        tmp_path / "b", _report(tmp_path / "tight", STATED, *facts)
     )
-    assert {"publisher", "language", "narrators", "description"} <= control
-
-
-def test_a_record_another_lane_also_holds_counts_as_the_links(tmp_path: Path) -> None:
-    report = _report(tmp_path, CLOSE, _OWN_ASIN)
-    band = owner_band_recordings(report)
-    assert {provider for provider, _ in band} == {"audible_catalog", "audnexus"}
-    for name, identity in band:
-        provider = prep._provider(report, name)
-        (candidate,) = (
-            value for value in provider.candidates if value.identity == identity
-        )
-        assert owner_link_reached(report, provider, candidate) == "owner_link"
-    # The file's own ASIN may be offered; nothing proposes it from the record.
-    linked = _linked_references(report)
-    for result in evaluate_report(report).results:
-        if result.destination in {_D.ASIN, _D.ISBN}:
-            for value in result.alternatives:
-                assert not linked & set(value.evidence_references)
+    assert {"title", "authors", "language", "description"} <= decided
+    # The owner's word on the running time is what admits the recording.
+    assert _automatic(tmp_path / "c", _unconfirmed(close))[0] == set()
 
 
 def test_lanes_that_hold_one_dramatised_listing_still_join(tmp_path: Path) -> None:
@@ -1119,7 +1056,7 @@ def test_lanes_that_hold_one_dramatised_listing_still_join(tmp_path: Path) -> No
         assert len(provider.candidates) == 1
 
 
-def test_another_record_decides_nothing_beside_a_close_link(tmp_path: Path) -> None:
+def test_another_record_decides_beside_a_close_link(tmp_path: Path) -> None:
     report = _beside_another_listing(tmp_path / "r")
     audible = prep._provider(report, "audible_catalog")
     assert {value.identity[-10:] for value in audible.candidates} == {
@@ -1127,23 +1064,81 @@ def test_another_record_decides_nothing_beside_a_close_link(tmp_path: Path) -> N
         "B0SYNE7P2K",
     }
     assert owner_band_recordings(report)
-    assert recording_identity_decides(_unconfirmed(report))
-    assert not recording_identity_decides(report)
     decided, _ = _automatic(tmp_path / "a", report)
-    without, _ = _automatic(tmp_path / "b", _unconfirmed(report))
-    assert decided == set() < without
+    assert {"narrators", "genres", "tags", "description", "language"} <= decided
 
 
-def test_a_value_supported_beyond_the_link_is_still_not_automatic(
-    tmp_path: Path,
+@pytest.mark.parametrize("gap", [180, 600])
+def test_another_books_asin_in_the_file_decides_nothing_beside_a_close_link(
+    tmp_path: Path, gap: int
 ) -> None:
-    report = _report(tmp_path / "r", CLOSE, *_SAME_VALUES)
-    # Read every value as one another source supports too.
-    with mock.patch.object(shadow_outcome, "owner_link_only", lambda *_: False):
-        decided, outcomes = _automatic(tmp_path / "a", report)
-        assert decided == set()
-        for destination in ("subtitle", "description", "tags"):
-            assert outcomes[destination][0] == "manual"
+    """The file's tag holds another book's ASIN, whose recording runs exactly as
+    long as the file. Only that recording states these fields (#2893)."""
+    other = "B0SYNE7P9K"
+    only_the_other_states = {
+        "description",
+        "genres",
+        "isbn",
+        "language",
+        "narrators",
+        "publisher",
+        "tags",
+    }
+    named = {
+        "title": "Harbour of Glass",
+        "authors": [{"name": "Mara Quill"}],
+        "narrators": [{"name": "Olaf Other"}],
+    }
+
+    def audible(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/products"):
+            return prep._json(
+                payload("audible_search") | {"products": [], "total_results": 0}
+            )
+        product = payload("audible_search")["products"][0]
+        return prep._json(
+            {
+                "product": product
+                | named
+                | {"asin": other, "runtime_length_min": (STATED - gap) // 60}
+                if request.url.path.endswith(other)
+                else product
+                | dict.fromkeys(
+                    (
+                        "language",
+                        "merchandising_summary",
+                        "narrators",
+                        "publisher_name",
+                        "publisher_summary",
+                    )
+                )
+            }
+        )
+
+    def audnexus(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/chapters") or other not in request.url.path:
+            return httpx.Response(404, json={})
+        body = json.loads(_audnexus((STATED - gap) // 60)(request).content)
+        return prep._json(body | named)
+
+    report = _report(
+        tmp_path / "r",
+        STATED - gap,
+        (ClaimKind.ASIN, other, "embedded_tag", None),
+        audible=audible,
+        audnexus=audnexus,
+    )
+
+    assert _outcome(report) == ("admitted", None)
+    assert owner_band_recordings(report)
+    for name in ("audible_catalog", "audnexus"):
+        assert any(
+            candidate.identity.endswith(other)
+            for candidate in prep._provider(report, name).candidates
+        ), name
+    decided, _ = _automatic(tmp_path / "a", report)
+    assert "title" in decided
+    assert decided.isdisjoint(only_the_other_states)
 
 
 def test_review_never_lists_a_close_recording_as_one_that_does_not_match(
@@ -1161,107 +1156,6 @@ def test_review_never_lists_a_close_recording_as_one_that_does_not_match(
     assert refused(_unconfirmed(report)) == {"Audible", "Audnexus"}
 
 
-@pytest.mark.parametrize("current", [_EMPTY, _NAMED], ids=["unnamed", "named"])
-def test_a_value_only_the_link_supports_asks_as_it_does_inside_the_tight_band(
-    tmp_path: Path, current: dict[TargetDestination, object]
-) -> None:
-    def page(name: str, seconds: int) -> dict[str, tuple[object, ...]]:
-        report = _report(tmp_path / name, seconds, current=current)
-        _, _, fields = _case(tmp_path / f"{name}-a", report)
-        return {
-            destination: tuple(
-                field[key]
-                for key in (
-                    "classification",
-                    "classification_reason",
-                    "automatic_withheld_reason",
-                )
-            )
-            for destination, field in fields.items()
-        }
-
-    tight, close = page("tight", STATED), page("close", CLOSE)
-    linked = {name for name, value in tight.items() if value[2] == _LINK_ALONE}
-    assert {"publisher", "language", "narrators", "subtitle"} <= linked
-    assert ("authors" in linked) is (current is _EMPTY)
-    for name in linked:
-        assert close[name] == tight[name]
-        assert close[name][:2] == ("manual_fallback", "This field needs your choice.")
-    # No field says both that nothing is asked and that a value is left over.
-    for _, reason, withheld in close.values():
-        assert "Nothing to decide. You can still" not in str(
-            reason
-        ) or "left to you" not in str(withheld)
-
-
-_KEPT = "No change is needed, so the current value stays."
-_NOT_MADE = "This change is not made for you on this book, so it is left to you."
-_RUNNING_TIME = (
-    "The recording you linked has a different running time from your files, "
-    "so this is left to you."
-)
-
-
-def test_a_value_more_than_the_link_supports_names_the_running_time(
-    tmp_path: Path,
-) -> None:
-    report = _beside_another_listing(tmp_path / "r")
-    decided, _, fields = _case(tmp_path / "a", report)
-    said = {
-        destination
-        for destination, field in fields.items()
-        if field["automatic_withheld_reason"] == _RUNNING_TIME
-    }
-    assert said == {"narrators", "genres", "tags", "description", "asin", "language"}
-    assert not decided
-    # With nothing to choose, nothing is left to the owner: a kept field reads
-    # as it does beside a link inside the tight band.
-    kept = {"title", "authors", "explicit"}
-    tight = _case(tmp_path / "t", _report(tmp_path / "q", STATED, current=_NAMED))[2]
-    for destination in kept:
-        assert not fields[destination]["decision_actions"]
-        assert fields[destination]["automatic_withheld_reason"] == _KEPT
-    assert (
-        fields["title"]["classification_reason"]
-        == tight["title"]["classification_reason"]
-    )
-    for destination in ("publisher", "subtitle"):
-        assert fields[destination]["automatic_withheld_reason"] == _LINK_ALONE
-    assert fields["series"]["automatic_withheld_reason"] == (
-        "No source offered a value that can be used here."
-    )
-    for field in fields.values():
-        if "left to you" in str(field["automatic_withheld_reason"]):
-            assert (
-                "Nothing to decide. You can still" not in field["classification_reason"]
-            )
-    # Nothing else held them: the same outcome decides them all where the
-    # recording may.
-    with (
-        mock.patch.object(shadow_outcome, "owner_band_recordings", lambda _: set()),
-        mock.patch.object(shadow_outcome, "recording_identity_decides", lambda _: True),
-        mock.patch.object(
-            field_effect_validation, "recording_identity_decides", lambda _: True
-        ),
-    ):
-        assert _case(tmp_path / "b", report)[0] == said | kept
-
-
-@pytest.mark.parametrize("seconds", [CLOSE, STATED], ids=["close", "tight"])
-def test_an_optional_field_left_for_the_link_does_not_say_no_review_is_needed(
-    tmp_path: Path, seconds: int
-) -> None:
-    current = _NAMED | {_D.PUBLISHER: "Old Press"}
-    publisher = _case(
-        tmp_path / "a", _report(tmp_path / "r", seconds, current=current)
-    )[2]["publisher"]
-    assert publisher["classification"] == "owner_choosable"
-    assert publisher["automatic_withheld_reason"] == _LINK_ALONE
-    assert publisher["classification_reason"] == (
-        "You can keep the current value or choose a proposed one."
-    )
-
-
 def test_an_unmatched_recording_with_no_link_keeps_the_kind_of_change(
     tmp_path: Path,
 ) -> None:
@@ -1276,107 +1170,26 @@ def test_an_unmatched_recording_with_no_link_keeps_the_kind_of_change(
     assert settled, outcomes
 
 
-def test_a_change_automatic_is_not_offered_for_keeps_that_reason(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    passing = audiobook_decision_qualification.F46_PASSING_AUTOMATIC_OPTIONS
-    monkeypatch.setattr(
-        audiobook_decision_qualification,
-        "F46_PASSING_AUTOMATIC_OPTIONS",
-        passing
-        - {
-            "genres:fill_empty:audiobook_genres_fill",
-            "contributor_names:canonical:audiobook_narrators_fill",
-        },
-    )
-    fields = _case(tmp_path / "a", _beside_another_listing(tmp_path / "r"))[2]
-    assert fields["tags"]["automatic_withheld_reason"] == _RUNNING_TIME
-    assert fields["genres"]["automatic_withheld_reason"] == (
-        "Automatic is not offered for this kind of change, so it is left to you."
-    )
-    # What such a field says without a link too.
-    assert fields["narrators"]["automatic_withheld_reason"] == _NOT_MADE
-
-
-@pytest.mark.parametrize("facts", [_SAME_VALUES, _OWN_VALUES], ids=["same", "own"])
-def test_a_reason_the_tight_band_gives_too_is_not_the_running_time(
-    tmp_path: Path, facts: tuple[tuple[ClaimKind, str, str, str | None], ...]
-) -> None:
-    tight, close = (
-        _case(
-            tmp_path / f"{name}-case",
-            _report(tmp_path / name, seconds, *facts),
-        )[2]
-        for name, seconds in (("tight", STATED), ("close", CLOSE))
-    )
-    for destination, field in tight.items():
-        reason = field["automatic_withheld_reason"]
-        assert reason != _RUNNING_TIME, destination
-        if reason is not None:
-            assert close[destination]["automatic_withheld_reason"] == reason
-    # Not settled with its subtitle, so the title keeps its own words (#2326).
-    assert tight["title"]["automatic_withheld_reason"] is None
-
-
-def test_the_policy_preview_writes_nothing_beside_a_close_link(tmp_path: Path) -> None:
-    def cells(report: MetadataReport) -> dict[str, tuple[str, str | None]]:
-        library = report.target.library
-        capture = _Capture((report,), _profile("ask"))
-        preview = preview_policy(_profile("automatic"), (library,), {}, capture)
-        (case,) = preview.libraries[0].comparisons
-        if owner_band_recordings(report):
-            # Automatic is offered for these changes; the link stops it.
-            reasons = {field.draft.reason for field in case.fields}
-            assert "automatic_unqualified" not in reasons
-        return {
-            field.destination: _cell(field.draft, field.draft_destination)
-            for field in case.fields
-        }
-
-    for name, report in (
-        ("linked", _report(tmp_path / "linked", current=_NAMED)),
-        ("beside", _beside_another_listing(tmp_path / "beside")),
-    ):
-        close = cells(report)
-        assert "write" not in {effect for effect, _ in close.values()}, name
-        for destination in ("genres", "tags", "description"):
-            assert close[destination][0] == "ask"
-            assert close[destination][1]
-    # Control: without the link, the other listing's values are written.
-    without = cells(_unconfirmed(report))
-    for destination in ("genres", "tags", "description"):
-        assert without[destination] == ("write", close[destination][1])
-
-
 @pytest.mark.parametrize("runtime", [STATED, CLOSE], ids=["tight", "close"])
-def test_the_policy_preview_names_the_link_where_the_stored_outcome_does(
+def test_the_policy_preview_writes_what_the_stored_outcome_decides(
     tmp_path: Path, runtime: int
 ) -> None:
-    """A value only the link supports is offered, never shown as a write (#2231)."""
     report = _report(tmp_path / "linked", runtime)
     _, outcomes = _automatic(tmp_path / "stored", report)
-    linked = {
-        destination
-        for destination, (_, reason) in outcomes.items()
-        if reason == "owner_link_unqualified"
-    }
-    # Rich fields and the others alike.
-    assert {"description", "genres", "publisher", "narrators"} <= linked
+    decided = {name for name, value in outcomes.items() if value[0] == "candidate"}
+    assert {"description", "genres", "publisher", "narrators"} <= decided
 
     capture = _Capture((report,), _profile("ask"))
     preview = preview_policy(
         _profile("automatic"), (report.target.library,), {}, capture
     )
     (case,) = preview.libraries[0].comparisons
-    rows = {field.destination: field.draft for field in case.fields}
-    assert linked == {
-        destination
-        for destination, row in rows.items()
-        if row.reason == "owner_link_unqualified"
+    written = {
+        field.destination
+        for field in case.fields
+        if _cell(field.draft, "automatic")[0] == "write"
     }
-    for destination in linked:
-        effect, value = _cell(rows[destination], "automatic")
-        assert (effect, value is not None) == ("ask", True), destination
+    assert decided <= written
 
 
 def _comparison(report: MetadataReport) -> dict[str, Any]:
@@ -1409,21 +1222,17 @@ def _comparison(report: MetadataReport) -> dict[str, Any]:
     return projected
 
 
-def test_a_cover_beside_a_close_link_is_the_owners_choice_alone(
+def test_a_cover_beside_a_close_link_may_be_chosen_for_the_owner(
     tmp_path: Path,
 ) -> None:
-    def gallery(report: MetadataReport) -> list[dict[str, object]]:
-        return cast("list[dict[str, object]]", _comparison(report)["candidates"])
-
-    close = (
+    for report in (
         _report(tmp_path / "close", cover_observer=_Covers()),
         _beside_another_listing(tmp_path / "other", cover_observer=_Covers()),
-    )
-    for report in close:
-        candidates = gallery(report)
+    ):
+        candidates = cast("list[dict[str, object]]", _comparison(report)["candidates"])
         assert candidates
         assert all(value["manual_eligible"] is True for value in candidates)
-        assert not any(value["selectable"] for value in candidates)
+        assert any(value["selectable"] for value in candidates)
 
 
 @pytest.fixture
@@ -1451,130 +1260,41 @@ def _selections(library: Any, kind: str) -> int:
         pytest.param((1000, 1000), "keep", id="a-healthy-kept-cover"),
     ],
 )
-def test_the_covers_beside_a_close_link_read_as_without_it_and_only_the_owner_acts(
+def test_a_better_cover_beside_a_close_link_is_switched_to(
     tmp_path: Path, cover_records: None, size: tuple[int, int], stage: str
 ) -> None:
-    def offered(library: Any) -> tuple[object, dict[object, object]]:
-        policy = library.comparison["policy"]
-        return (policy["status"], policy["owner_ready"], policy["stage"]["outcome"]), {
-            row["artifact_id"]: (
-                *(row[key] for key in ("selectable", "state", "deterministic_rank")),
-                row["identity"]["outcome"],
-            )
-            for row in library.comparison["candidates"]
-        }
-
     close = _own_cover_beside(tmp_path / "r", size)
-    assert not recording_identity_decides(close)
-    with cover_library(tmp_path / "without", _unconfirmed(close)) as library:
-        without = offered(library)
-        assert _selections(library, "automatic") == (stage == "replace")
     with cover_library(tmp_path / "close", close) as library:
-        assert offered(library) == without
-        assert without[0] == (
-            "recommended" if stage == "replace" else "abstained",
-            True,
-            stage,
-        )
-        assert _selections(library, "automatic") == 0
-        chosen = next(
-            row for row in library.comparison["candidates"] if row["selectable"]
-        )
-        RecordHumanDecision(library.repository, lambda: 20).run(
-            library.case.review_case_id,
-            proposal_id=library.proposal_id,
-            target_fingerprint=library.case.target_fingerprint,
-            destination="cover",
-            actor="owner",
-            outcome="accept",
-            selected_value={"kind": "cover", "value": chosen["artifact_id"]},
-            idempotency_key="synthetic-close-cover",
-            consideration_id=library.comparison["consideration_id"],
-            cover_confirmation={
-                "expected_selection_id": None,
-                "confirm_unverified_match": False,
-            },
-        )
-        assert _selections(library, "owner") == 1
-        assert _selections(library, "automatic") == 0
+        assert library.comparison["policy"]["stage"]["outcome"] == stage
+        assert _selections(library, "automatic") == (stage == "replace")
+        assert _selections(library, "owner") == 0
 
 
-def test_no_taste_switch_is_made_or_counted_beside_a_close_link(
+def test_a_taste_switch_is_made_and_counted_beside_a_close_link(
     tmp_path: Path, cover_records: None
 ) -> None:
-    def switched(name: str, report: MetadataReport) -> tuple[int, int, int]:
-        with cover_library(tmp_path / name, report) as library:
-            repository = library.repository
-            considered = _Library(repository, cast(Any, None), library.service, {})
-            considered.considerations["item"] = library.comparison
-            _version(repository)
-            repository._connection.commit()
-            _stored_choose(considered, "item")
-            repository.bind_cover_taste_switching("automatic")
-            judge = repository.cover_taste_judge_store()
-            switching = CoverTasteSwitching(lambda: judge)
-            if not switching.retire(NOW + 6):
-                switching.admit(NOW + 6)
-            walk = taste_preview_walk(
-                repository._connection,
-                repository._current_cover_authority,
-                "unprotected",
-                100,
-                5,
-            )
-            return _selections(library, "automatic"), walk.checked, len(walk.switches)
-
     report = _own_cover_beside(tmp_path / "r", (1000, 1000))
-    assert switched("without", _unconfirmed(report)) == (1, 1, 1)
-    assert switched("close", report) == (0, 1, 0)
-
-
-@pytest.mark.parametrize(
-    ("seconds", "stage", "reason"),
-    [
-        pytest.param(CLOSE, "replace", _RUNNING_TIME, id="close-better"),
-        pytest.param(CLOSE, "keep", None, id="close-kept"),
-        pytest.param(CLOSE, "hold", None, id="close-held"),
-        pytest.param(STATED, "replace", None, id="tight-better"),
-    ],
-)
-def test_only_a_better_cover_beside_a_close_link_names_the_running_time(
-    tmp_path: Path, seconds: int, stage: str, reason: str | None
-) -> None:
-    report = _report(tmp_path / "r", seconds, cover_observer=_Covers())
-    comparison = _comparison(report)
-    comparison["policy"] |= {"stage": {"outcome": stage, "issues": []}}
-    covers = mock.Mock(project_for_review=lambda *_: (comparison, "current"))
-    cover = _case(tmp_path / "case", report, covers)[2]["cover"]
-    optional = stage != "hold"
-    assert cover["classification"] == (
-        "owner_choosable" if optional else "needs_attention"
-    )
-    assert cover["automatic_withheld_reason"] == reason
-    assert ("Nothing to decide. You can still" in cover["classification_reason"]) is (
-        optional and reason is None
-    )
-
-
-@pytest.mark.parametrize(
-    ("reads", "reason"),
-    [
-        pytest.param(lambda report: report, _RUNNING_TIME, id="close"),
-        pytest.param(_unconfirmed, None, id="without-the-owners-word"),
-    ],
-)
-def test_a_first_cover_beside_a_close_link_names_the_running_time(
-    tmp_path: Path,
-    reads: Callable[[MetadataReport], MetadataReport],
-    reason: str | None,
-) -> None:
-    report = reads(_own_cover_beside(tmp_path / "r", None))
-    comparison = _comparison(report)
-    assert comparison["policy"]["stage"]["outcome"] == "fill"
-    covers = mock.Mock(project_for_review=lambda *_: (comparison, "current"))
-    cover = _case(tmp_path / "case", report, covers)[2]["cover"]
-    assert "accept" in cover["decision_actions"]
-    assert cover["automatic_withheld_reason"] == reason
+    with cover_library(tmp_path / "case", report) as library:
+        repository = library.repository
+        considered = _Library(repository, cast(Any, None), library.service, {})
+        considered.considerations["item"] = library.comparison
+        _version(repository)
+        repository._connection.commit()
+        _stored_choose(considered, "item")
+        repository.bind_cover_taste_switching("automatic")
+        judge = repository.cover_taste_judge_store()
+        switching = CoverTasteSwitching(lambda: judge)
+        if not switching.retire(NOW + 6):
+            switching.admit(NOW + 6)
+        walk = taste_preview_walk(
+            repository._connection,
+            repository._current_cover_authority,
+            "unprotected",
+            100,
+            5,
+        )
+        assert _selections(library, "automatic") == 1
+        assert (walk.checked, len(walk.switches)) == (1, 1)
 
 
 class _Read(Exception):
@@ -1598,17 +1318,17 @@ def _decide_cover(report: MetadataReport) -> None:
 
 
 @pytest.mark.parametrize("decide", [_decide_field, _decide_cover])
-def test_the_write_path_refuses_an_automatic_decision_beside_a_close_link(
+def test_the_write_path_reads_the_owners_word_on_the_running_time(
     tmp_path: Path, decide: Callable[[MetadataReport], None]
 ) -> None:
-    report = _beside_another_listing(tmp_path)
-    with pytest.raises(FieldEffectError, match="authority_binding"):
-        decide(report)
+    report = _report(tmp_path)
     with pytest.raises(_Read):
+        decide(report)
+    with pytest.raises(FieldEffectError, match="authority_binding"):
         decide(_unconfirmed(report))
 
 
-def test_no_cover_is_elected_beside_a_close_link(tmp_path: Path) -> None:
+def test_a_cover_is_elected_beside_a_close_link(tmp_path: Path) -> None:
     def basis(report: MetadataReport) -> object:
         proposals = evaluate_report(report)
         case = ReviewCase.create(proposals, report)
@@ -1635,13 +1355,13 @@ def test_no_cover_is_elected_beside_a_close_link(tmp_path: Path) -> None:
             ),
         )
 
-    report = _beside_another_listing(tmp_path)
-    assert basis(report) is None
+    report = _report(tmp_path)
     with pytest.raises(_Read):
-        basis(_unconfirmed(report))
+        basis(report)
+    assert basis(_unconfirmed(report)) is None
 
 
-def test_no_description_is_admitted_beside_a_close_link(tmp_path: Path) -> None:
+def test_adviser_text_is_admitted_beside_a_close_link(tmp_path: Path) -> None:
     def reads(report: MetadataReport) -> int:
         repository = _DescriptionRepository(report)
         action = SimpleNamespace(
@@ -1650,11 +1370,10 @@ def test_no_description_is_admitted_beside_a_close_link(tmp_path: Path) -> None:
         admit_staged_description(cast(Any, repository), cast(Any, action))
         return repository.store_reads
 
-    assert reads(_report(tmp_path / "own-asin", CLOSE, _OWN_ASIN)) == 0
-    assert reads(_beside_another_listing(tmp_path / "beside")) == 0
-    # Control: with nothing linked, the files' own listing decides (ADR-0115).
-    unlinked = _beside_another_listing(tmp_path / "unlinked", link=None)
-    assert reads(unlinked) == 1
+    close = _report(tmp_path / "close")
+    assert reads(close) == 1
+    assert reads(_beside_another_listing(tmp_path / "beside")) == 1
+    assert reads(_unconfirmed(close)) == 0
 
 
 # --- B8: the app's own matches keep the tight band --------------------------

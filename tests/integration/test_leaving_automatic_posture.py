@@ -1055,7 +1055,7 @@ def test_returning_to_a_policy_decides_its_case_again_in_the_new_generation(
     (first_policy,) = root._connection.execute(
         "SELECT active_policy_id FROM metadata_policy_state"
     ).fetchone()
-    first_resolution = root._connection.execute(
+    first_resolved_id, first_document = root._connection.execute(
         "SELECT resolved_policy_id,document FROM metadata_policy_resolutions "
         "WHERE generation=2 AND library_name='ebooks'"
     ).fetchone()
@@ -1074,7 +1074,7 @@ def test_returning_to_a_policy_decides_its_case_again_in_the_new_generation(
     root.activate_metadata_policy(
         first_policy,
         other.policy_id,
-        (("ebooks", *first_resolution),),
+        (("ebooks", first_resolved_id, first_document),),
         30,
         expected_active_generation=3,
     )
@@ -1282,7 +1282,8 @@ def test_an_owner_row_on_one_field_of_a_bundle_hides_every_earlier_choice_of_it(
             "FROM automatic_decisions WHERE policy_generation=2"
         ).fetchall()
         assert bundle[0] is not None
-        assert root.enter_shadow_preview(5, ("ebooks",)) == "preview"
+        libraries = (report.target.library,)
+        assert root.enter_shadow_preview(5, libraries) == "preview"
         proposal = evaluate_report(
             report, policy.resolved_id, human_review_destinations(policy)
         )

@@ -14,15 +14,19 @@ would change the report.
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from mechanical_librarian.adapters.persistence.reviewer_answers import (
     SQLiteReviewerAnswerStore,
 )
+from mechanical_librarian.application import cover_observation
 from mechanical_librarian.application.contained_reviewer_contract import (
     admit_cover_review_request,
     canonical_json,
@@ -362,6 +366,42 @@ def test_a_changed_observer_or_reviewer_asks_every_picture(
     assert [len(sent) for sent in asked.sent] == [3]
 
 
+@pytest.mark.parametrize("answered", ("picture", "set"))
+def test_a_family_on_a_newer_model_asks_only_about_new_pictures(
+    store: SQLiteReviewerAnswerStore, answered: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the family's earlier model answered, for a picture or a whole
+    set, is used and stays kept under that model (#2973)."""
+    monkeypatch.setattr(
+        cover_observation,
+        "earlier_reviewers",
+        lambda task, engine, model: (
+            ((_MODEL, _PROFILE),)
+            if (task, engine, model) == ("cover_observation", _ENGINE, "newer/vision")
+            else ()
+        ),
+    )
+    if answered == "picture":
+        _observe(KeptCoverObservations(store), (1, 2), _Reviewer())
+    else:
+        _main_set_answer(store, (1, 2))
+    before = _rows(store)
+    asked = _Reviewer()
+    newer = {"model": "newer/vision", "profile": b"newer-profile"}
+    kept = KeptCoverObservations(store)
+    _observe(kept, (1, 2, 3), asked, **newer)  # type: ignore[arg-type]  # reason: each option is one keyword of its own type
+    assert [len(sent) for sent in asked.sent] == [1]
+    # Only the new picture's answer is kept, under the newer model's key.
+    assert _rows(store) - before == {
+        cover_observation_answer_key(
+            (_digest(3),), _ENGINE, "newer/vision", b"newer-profile"
+        )
+    }
+    silent = _Reviewer()
+    _observe(kept, (1, 2, 3), silent, **newer)  # type: ignore[arg-type]  # reason: each option is one keyword of its own type
+    assert silent.sent == []
+
+
 def test_with_every_picture_new_the_request_is_the_full_packets(
     kept: KeptCoverObservations,
 ) -> None:
@@ -575,8 +615,132 @@ def test_set_answers_are_read_once_per_reviewer(
     _observe(kept, (1, 2), _Reviewer(), model="synthetic/other-vision")
     assert counting.scans == 2
     _observe(kept, (5,), _Reviewer())
-    assert counting.scans == 3
+    assert counting.scans == 2
 
     fresh = _Counting(store)
     _observe(KeptCoverObservations(fresh), (1, 2), _Reviewer())
     assert fresh.scans == 0
+
+
+# Two works prepared at once (#3016).
+
+
+class _Turns(threading.Condition):
+    """The store's turns, saying when a caller starts to wait for one."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.waited = threading.Event()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        self.waited.set()
+        return super().wait(timeout)
+
+
+@pytest.fixture
+def turns(kept: KeptCoverObservations) -> _Turns:
+    kept._asked = _Turns()
+    return kept._asked
+
+
+class _Held(_Reviewer):
+    """A reviewer whose first request is answered only when `release` is set."""
+
+    def __init__(self, *, fails: bool = False) -> None:
+        super().__init__(fails=fails)
+        self.asked = threading.Event()
+        self.release = threading.Event()
+
+    def __call__(self, *request: Any) -> str:
+        self.asked.set()
+        assert self.release.wait(10)
+        return super().__call__(*request)
+
+
+@pytest.mark.parametrize("reviewer", ["same", "other_model"])
+def test_a_picture_being_asked_about_is_not_asked_again(
+    kept: KeptCoverObservations, turns: _Turns, reviewer: str
+) -> None:
+    first, second = _Held(), _Reviewer()
+    model = _MODEL if reviewer == "same" else "synthetic/other-vision"
+    with ThreadPoolExecutor(2) as pool:
+        one = pool.submit(_observe, kept, (1, 2), first)
+        assert first.asked.wait(10)
+        two = pool.submit(_observe, kept, (2, 3), second, title="Other", model=model)
+        if reviewer == "same":
+            assert turns.waited.wait(10)
+            assert second.sent == []
+        else:
+            # Another reviewer's answer would not serve, so it asks at once.
+            two.result(10)
+        first.release.set()
+        assert one.result(10) == _live((1, 2))
+        assert two.result(10)["observations"] == _live((2, 3), "Other")["observations"]
+    assert [set(sent) for sent in first.sent] == [{_digest(1), _digest(2)}]
+    assert [set(sent) for sent in second.sent] == [
+        {_digest(3)} if reviewer == "same" else {_digest(2), _digest(3)}
+    ]
+    assert not kept._asking
+
+
+def test_works_with_other_pictures_are_asked_about_together(
+    store: SQLiteReviewerAnswerStore,
+) -> None:
+    """A work whose pictures are kept waits for nobody either, also where the
+    answer is a whole set's and not yet kept for its picture."""
+    set_key = _main_set_answer(store, (6, 7))
+    kept = KeptCoverObservations(store)
+    _observe(kept, (5,), _Reviewer())
+    first, second, third = _Held(), _Reviewer(), _Reviewer()
+    with ThreadPoolExecutor(1) as pool:
+        # 5 and 6 are kept, so this request holds the turn for 1 and 2 only.
+        one = pool.submit(_observe, kept, (1, 2, 5, 6), first)
+        assert first.asked.wait(10)
+        _observe(kept, (3, 4), second)
+        assert set_key in _rows(store)
+        assert _picture_key(6) not in _rows(store)
+        _observe(kept, (5,), third)
+        _observe(kept, (6,), third)
+        first.release.set()
+        one.result(10)
+    assert [len(sent) for sent in first.sent] == [2]
+    assert [len(sent) for sent in second.sent] == [2]
+    assert third.sent == []
+
+
+@pytest.mark.parametrize("ending", [RuntimeError, SystemExit], ids=["fails", "stops"])
+def test_the_next_work_asks_when_the_first_request_ends_without_an_answer(
+    kept: KeptCoverObservations, turns: _Turns, ending: type[BaseException]
+) -> None:
+    class _Ending(_Held):
+        def __call__(self, *request: Any) -> str:
+            super().__call__(*request)
+            raise ending
+
+    first, second = _Ending(), _Reviewer()
+    with ThreadPoolExecutor(2) as pool:
+        one = pool.submit(_observe, kept, (1, 2), first)
+        assert first.asked.wait(10)
+        two = pool.submit(_observe, kept, (1, 2), second)
+        assert turns.waited.wait(10)
+        first.release.set()
+        with pytest.raises(ending):
+            one.result(10)
+        assert two.result(10) == _live((1, 2))
+    assert [len(sent) for sent in second.sent] == [2]
+    assert not kept._asking
+
+
+def test_a_retry_asks_about_every_picture_without_waiting(
+    kept: KeptCoverObservations,
+) -> None:
+    """Retry visual review keeps nothing, so it takes no turn."""
+    first, retry = _Held(), _Reviewer()
+    packet, images = _packet("A synthetic title", (1, 2))
+    with ThreadPoolExecutor(1) as pool:
+        one = pool.submit(_observe, kept, (1, 2), first)
+        assert first.asked.wait(10)
+        observe_cover_packet(_PROFILE, packet, images, retry)
+        first.release.set()
+        one.result(10)
+    assert [len(sent) for sent in retry.sent] == [2]

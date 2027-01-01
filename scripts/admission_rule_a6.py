@@ -54,6 +54,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 from mechanical_librarian.domain import shadow_decision
+from mechanical_librarian.domain.proposal_set import LANGUAGE_SOURCES_CONTRADICT_REASON
 from mechanical_librarian.domain.shadow_review_actions import PolicyAction, _action_id
 
 # Direct execution puts scripts/ on sys.path and the ledger aliases itself
@@ -102,11 +103,13 @@ _WORK = frozenset({"title", "authors"})
 _PUBLICATION = "publishedDate"
 _PRECISIONS = frozenset({"year", "month", "day"})
 _ENGINE = re.compile(r"^deterministic-shadow-decision-policy-v([1-9][0-9]{0,2})$")
-Table = Literal["v9", "v22", "v23", "v38"]
+Table = Literal["v9", "v22", "v23", "v38", "v40"]
 # v23 is v22 plus the degraded-candidate refusal, and v38 is v23 plus the
-# two-source fill of an empty language (#2251); everything else is shared.
-_V22_FAMILY: frozenset[str] = frozenset({"v22", "v23", "v38"})
-_DEGRADED_TABLES: frozenset[str] = frozenset({"v23", "v38"})
+# two-source fill of an empty language (#2251). v40 is v38 plus a replacement
+# the proposal itself proved on two sources (#2256); everything else is shared.
+_V22_FAMILY: frozenset[str] = frozenset({"v22", "v23", "v38", "v40"})
+_DEGRADED_TABLES: frozenset[str] = frozenset({"v23", "v38", "v40"})
+_TWO_SOURCE_LANGUAGE_TABLES: frozenset[str] = frozenset({"v38", "v40"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -515,9 +518,22 @@ def table_for(version: str) -> Table | None:
     changes. v36 again refuses a chosen name list only (#2824),
     and v37 moves how a title and its subtitle are decided together (#2838).
     v38 lets two independent sources fill an empty language with no local
-    evidence (#2251), which is its own table. The checkout's v39 widens only
+    evidence (#2251), which is its own table. v39 widens only
     the title reason sets the clauses read (#2250), which the replay takes
-    from the engine itself, so it keeps that table.
+    from the engine itself, so it keeps that table. v40 lets the two sources
+    replace an ebook's language that no source names (#2256), which is its own
+    table, and leaves an ebook's several series to the owner (#2932). v41
+    refuses a chosen description only (#2899), v42 only removes the
+    owner-link gate v28 added (#2893), v43, v44 and v45 change only how
+    Automatic reads genres (#1347, #2983), v46 changes only rules outside
+    these clauses (#2992), v47 refuses a chosen description only (#3015), v48
+    refuses only an empty series that two proven records dispute and an ASIN of
+    another book than the linked one, and counts no source of such a book as
+    corroboration (#3014, #2936), v49 and v50 leave an ASIN of another version
+    of a recording to the owner (#3059, #3079), v50 also widens the proof of an
+    ebook's record outside these clauses (#3075), and the checkout's v51 widens
+    only the title reason sets the clauses read (#3076) and changes the series a
+    fill writes and which ones ask (#3074), so all keep the v40 table.
     """
     matched = _ENGINE.match(version)
     if matched is None:
@@ -531,6 +547,8 @@ def table_for(version: str) -> Table | None:
         return "v23"
     if number in {38, 39}:
         return "v38"
+    if 40 <= number <= 51:
+        return "v40"
     return None
 
 
@@ -550,6 +568,14 @@ def source_language_fill(proposal: Proposal, candidate: Candidate) -> bool:
         and len(proposal.candidates) == 1
         and candidate.local == 0
         and candidate.correlations >= 2
+    )
+
+
+def source_language_replacement(proposal: Proposal) -> bool:
+    """v40's exception to local support: the proposal states that its sources
+    contradict the current language (#2256)."""
+    return proposal.destination == "language" and proposal.reasons == (
+        LANGUAGE_SOURCES_CONTRADICT_REASON,
     )
 
 
@@ -614,7 +640,11 @@ def failing_checks(
             and not field_support
             and not proposal.tidy_title
             and not candidate.independent_title
-            and not (table == "v38" and source_language_fill(proposal, candidate))
+            and not (
+                table in _TWO_SOURCE_LANGUAGE_TABLES
+                and source_language_fill(proposal, candidate)
+            )
+            and not (table == "v40" and source_language_replacement(proposal))
             and candidate.local != (0 if proposal.consensus_title else 1)
         ):
             failing.add("support_local")
@@ -771,12 +801,12 @@ def relax(proposal: Proposal) -> tuple[str, Candidate | None]:
     candidates = [
         candidate
         for candidate in proposal.candidates
-        if candidate.action and evaluated(proposal, candidate, "v38", report_only)
+        if candidate.action and evaluated(proposal, candidate, "v40", report_only)
     ]
     failing = {
         candidate.candidate_id: tuple(
             check
-            for check in failing_checks(proposal, candidate, "v38", report_only)
+            for check in failing_checks(proposal, candidate, "v40", report_only)
             if check != "degraded"
         )
         for candidate in candidates

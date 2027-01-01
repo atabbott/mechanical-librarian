@@ -22,10 +22,20 @@ from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.adapters.persistence.level_reconciliation import (
+    case_level_unreconciled,
+)
+from mechanical_librarian.adapters.persistence.metadata_reports import (
+    SQLiteMetadataReportRepository,
+)
 from mechanical_librarian.adapters.persistence.review_preparation import (
     RESEARCH_INTERVAL_SECONDS,
+    SQLiteReviewPreparationRepository,
     _newly_failed,
+    matching_check_counts,
 )
+from mechanical_librarian.application.genre_lists import GenreListChangeRequest
+from mechanical_librarian.domain.genre_list import genre_id_for_starter
 from mechanical_librarian.domain.metadata_report import (
     PROVIDER_RECOVERY_ELIGIBLE_STATUSES,
     MetadataReport,
@@ -34,6 +44,10 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import admitted_source_records
 from tests.support.evidence_led_titles import isbn_title_report
+from tests.support.genre_reports import sourced_genre_report
+from tests.support.level_answers import SYNOPSIS, _refused, _synopsis
+from tests.support.level_answers import _report as _refused_report
+from tests.support.refused_identities import PROVIDER
 from tests.support.rereading_library import Reader, reader
 
 LIBRARY_TITLE = "Example Series 03 - Example Title"
@@ -186,6 +200,118 @@ def test_a_read_with_a_source_down_keeps_the_owners_waiting_choice(
     work.read(_unavailable(report, "open_library"), scheduled=scheduled)
     assert work.carry_outcomes() == [], work.carry_outcomes()
     assert waiting() == [chosen.selected_value]
+
+
+@pytest.mark.parametrize("written", [False, True], ids=["unwritten", "written"])
+@pytest.mark.parametrize("scheduled", [True, False], ids=["scheduled", "ordinary"])
+def test_a_genre_list_change_during_a_kept_read_prepares_the_genres_again(
+    tmp_path: Path, scheduled: bool, written: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner answers for a genre name while the book is read, and a
+    source is down at that read. The report stays, and its genres are read
+    again under the list as it is now, not a week later (#1347). A report
+    from before a write the product verified is never proposed from, so its
+    book waits for the next search, and is not read again and again while the
+    source stays down (`Reader.read` allows one reading)."""
+    report = sourced_genre_report(
+        ("hardcover", "hardcover", ("Werewolves", "Fantasy"), ()),
+        ("open_library", "open_library", (), ()),
+    )
+    work = reader(tmp_path, report, genres="ask", publisher_preference="automatic")
+    case_before, report_before = work.case_id(), work.load().report_id
+    assert work.offered("genres") == [["Fantasy"]]
+
+    def answer(repository: SQLiteMetadataReportRepository) -> None:
+        kept = repository.record_genre_list_change(
+            GenreListChangeRequest(
+                report.target.library,
+                0,
+                "map_name",
+                name="Werewolves",
+                genres=(genre_id_for_starter("Horror"),),
+            ),
+            "a" * 64,
+            work.now,
+        )
+        # The reading runs, so the change leaves its work alone.
+        assert kept.restarted == 0
+
+    work.during = answer
+    if written:
+        monkeypatch.setattr(
+            SQLiteReviewPreparationRepository,
+            "_predates_verified_write",
+            lambda *_: True,
+        )
+    work.read(_unavailable(report, "open_library"), scheduled=scheduled)
+    assert (work.case_id() == case_before) is written
+    assert work.load().report_id == report_before
+    assert work.offered("genres") == [["Fantasy"] if written else ["Fantasy", "Horror"]]
+    assert _mark(work) == work.now + RESEARCH_INTERVAL_SECONDS
+
+
+@pytest.mark.parametrize("scheduled", [True, False], ids=["scheduled", "ordinary"])
+def test_a_book_matching_save_during_a_kept_read_checks_the_book(
+    tmp_path: Path, scheduled: bool
+) -> None:
+    """Book matching is saved while the book is read, and a source is down at
+    that read. The save leaves the running work alone and the reading keeps
+    the case, which was checked at the level before: it is checked at the new
+    one when the reading ends, not at the next start or save, and its
+    automatic writes stop waiting for it (#2991)."""
+    report = _two_sources_disagree()
+    work = _automatic_title_reader(tmp_path, report)
+    connection = work.store.repository._connection
+    case_before = work.case_id()
+    assert matching_check_counts(connection, "identifier") == (1, 0, 0)
+
+    def save(repository: SQLiteMetadataReportRepository) -> None:
+        repository.align_book_matching("title_and_creator", work.now)
+        # The reading runs, so the check waits for it.
+        assert matching_check_counts(repository._connection, "title_and_creator") == (
+            1,
+            1,
+            0,
+        )
+
+    work.during = save
+    work.read(_unavailable(report, "open_library"), scheduled=scheduled)
+    assert work.case_id() == case_before
+    assert matching_check_counts(connection, "title_and_creator") == (1, 0, 0)
+    assert not case_level_unreconciled(connection, case_before)
+    assert connection.execute(
+        "SELECT stage,state FROM review_preparation_work"
+    ).fetchone() == ("complete", "complete")
+    # The check keeps the reading's own mark: the book is still asked again
+    # within the week.
+    assert _mark(work) == work.now + RESEARCH_INTERVAL_SECONDS
+
+
+@pytest.mark.parametrize("scheduled", [True, False], ids=["scheduled", "ordinary"])
+def test_a_book_matching_save_during_a_kept_read_proposes_a_book_with_no_case(
+    tmp_path: Path, scheduled: bool
+) -> None:
+    """The same for a finished book with no case, whose stored report the wider
+    level fills an empty description from (#2927)."""
+    report = _refused_report(_refused(_synopsis()), actionable=False)
+    work = reader(tmp_path, report, description_fill="automatic")
+    connection = work.store.repository._connection
+
+    def state() -> tuple[str, str | None]:
+        return connection.execute(
+            "SELECT outcome,no_case_level FROM review_preparation_work"
+        ).fetchone()
+
+    assert state() == ("no_case", "identifier")
+
+    work.during = lambda repository: repository.align_book_matching(
+        "title_and_creator", work.now
+    )
+    work.read(_unavailable(report, PROVIDER), scheduled=scheduled)
+
+    assert state()[0] == "case"
+    assert work.load().report_id == report.report_id
+    assert work.offered("description") == [SYNOPSIS]
 
 
 # The comparison itself, lane by lane: two ISBNs, so each source asks two

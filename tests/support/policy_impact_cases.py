@@ -58,7 +58,7 @@ def _record_cover_comparison(
     policy_report = {
         "actual_target_state": "known_empty"
         if outcome in {"fill", "empty"}
-        else "known_populated",
+        else "confirmed",
         "owner_ready": True,
         "recommended_candidate_reference": reference if fills else None,
         "schema_version": schema_version or SCHEMA_VERSION,

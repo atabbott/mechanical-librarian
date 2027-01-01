@@ -42,11 +42,19 @@ from mechanical_librarian.application.reviewer_contracts import (
     LAB_OUTPUT_TOKENS,
     OpenRouterFailure,
     OpenRouterReviewerError,
+    QuestionCharge,
     lab_profile,
 )
 from mechanical_librarian.application.reviewer_model_families import (
     ModelFamilyEntry,
     model_entry,
+)
+from mechanical_librarian.application.reviewer_spending import (
+    LabUsage,
+    image_tokens,
+    lab_cost,
+    lab_worst_case,
+    prompt_bytes,
 )
 from mechanical_librarian.domain.description_advice import (
     DESCRIPTION_INSTRUCTION,
@@ -68,6 +76,16 @@ _MAX_REFUSAL = 8_192
 _TASTE_SECONDS = 300.0
 # (media type, bytes) of each image, in packet order.
 Images = tuple[tuple[str, bytes], ...]
+# The most tokens of one kind a reply's usage may report.
+_MAX_TOKENS = 100_000_000
+
+
+def token_count(value: object, *, optional: bool = False) -> int | None:
+    """A bounded token count from a reply's usage; an `optional` one may be
+    absent or null, read as 0. Anything else, a boolean included, is None."""
+    if value is None and optional:
+        return 0
+    return value if type(value) is int and 0 <= value <= _MAX_TOKENS else None
 
 
 class LabReviewer:
@@ -130,6 +148,12 @@ class LabReviewer:
         """The reply's one text, or None when it is unusable."""
         raise NotImplementedError
 
+    @staticmethod
+    def usage(response: dict[str, object]) -> LabUsage | None:
+        """The tokens the reply's usage reports, or None when it reports
+        none the table can price (ADR-0120)."""
+        raise NotImplementedError
+
     # --- The shared boundary --------------------------------------------------
 
     def close(self) -> None:
@@ -139,7 +163,7 @@ class LabReviewer:
         """Confirm the key and that the model is available: one model lookup,
         no book data, not billed."""
         response = self._http.json_request(
-            "GET", self.model_path(), _MAX_MODEL_RESPONSE, self._http.deadline()
+            self.model_path(), _MAX_MODEL_RESPONSE, self._http.deadline()
         )
         if response.get("id") != self._model:
             raise OpenRouterReviewerError("model_unavailable")
@@ -155,27 +179,50 @@ class LabReviewer:
         task: ReviewerTask,
         schema_name: str,
         schema: str,
-    ) -> dict[str, object]:
-        return self.body(
-            text,
-            images,
-            LAB_OUTPUT_TOKENS[task],
-            schema_name,
-            render_schema(json.loads(schema), self.schema_subset),
+    ) -> tuple[dict[str, object], int | None]:
+        """The request body and its worst-case cost."""
+        rendered = render_schema(json.loads(schema), self.schema_subset)
+        output = LAB_OUTPUT_TOKENS[task]
+        return (
+            self.body(text, images, output, schema_name, rendered),
+            self.worst_case(text, images, rendered, output),
         )
 
+    def worst_case(
+        self, text: str, images: Images, schema: object, output: int
+    ) -> int | None:
+        """The most the question may cost: one token for each byte of text
+        and rendered schema, each image's most under the table's rule, and
+        the task's whole output ceiling (ADR-0120)."""
+        return lab_worst_case(
+            self._entry,
+            prompt_bytes(text, schema),
+            sum(image_tokens(self._entry.image_tokens, data) for _, data in images),
+            output,
+        )
+
+    def _cost(self, response: dict[str, object]) -> int | None:
+        usage = self.usage(response)
+        return None if usage is None else lab_cost(self._entry, usage)
+
     def _completion(
-        self, body: dict[str, object], sent: Callable[[], object] | None
+        self,
+        request: tuple[dict[str, object], int | None],
+        charge: QuestionCharge,
+        sent: Callable[[], object] | None,
     ) -> str:
         """One completion whose unusable reply is a malformed response;
         `sent` runs once the question has gone to the lab."""
-        response = self._http.json_request(
-            "POST",
+        body, worst_case = request
+        response = self._http.completion(
             self.completion_path,
             _MAX_REPLY,
             self._http.deadline(),
-            json_body=body,
-            on_sent=sent,
+            body,
+            worst_case=worst_case,
+            charge=charge,
+            usage=self._cost,
+            sent=sent,
         )
         text = self._usable(response)
         if text is None:
@@ -203,6 +250,7 @@ class LabReviewer:
         schema: bytes,
         images: tuple[tuple[str, str, bytes], ...],
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> str:
         self._profile(profile, "cover_observation")
@@ -224,6 +272,7 @@ class LabReviewer:
                 "cover_observation",
                 schema_text,
             ),
+            charge,
             sent,
         )
         try:
@@ -242,6 +291,7 @@ class LabReviewer:
         packet: bytes,
         schema: bytes,
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> str:
         self._profile(profile, "description_rewrite")
@@ -269,6 +319,7 @@ class LabReviewer:
                 "description_rewrite",
                 request.output_schema,
             ),
+            charge,
             sent,
         )
         try:
@@ -282,7 +333,11 @@ class LabReviewer:
         )
 
     def run_taste_build(
-        self, profile: bytes, request: AdmittedTasteBuildRequest
+        self,
+        profile: bytes,
+        request: AdmittedTasteBuildRequest,
+        *,
+        charge: QuestionCharge,
     ) -> TasteBuildReply:
         """One admitted taste build; a reply that is not one JSON object from
         the pinned model has no result (#1372 S7)."""
@@ -296,6 +351,7 @@ class LabReviewer:
             "cover_taste_build",
             "cover_taste_profile",
             request.output_schema,
+            charge=charge,
         )
         try:
             result = (
@@ -312,6 +368,7 @@ class LabReviewer:
         profile: bytes,
         request: AdmittedTasteJudgeRequest,
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
         """One admitted taste judgement and its reply text, admitted by the
@@ -327,6 +384,7 @@ class LabReviewer:
                 "cover_taste_judge",
                 "cover_taste_verdict",
                 request.output_schema,
+                charge=charge,
                 sent=sent,
             )
         )
@@ -340,29 +398,35 @@ class LabReviewer:
         schema_name: str,
         output_schema: str,
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> tuple[str | None, bool]:
         """One taste completion: its text or None, and whether the lab
         reported usage. A completion that may have been charged without a
         readable answer raises `TasteChargeUnknownError`."""
         deadline = time.monotonic() + max(self._http.timeout_seconds, _TASTE_SECONDS)
-        response = self._http.charged_request(
+        body, worst_case = self._request(
+            instruction + "\nSealed packet:\n" + packet_document,
+            images,
+            task,
+            schema_name,
+            output_schema,
+        )
+        response = self._http.completion(
             self.completion_path,
             _MAX_REPLY,
             deadline,
-            self._request(
-                instruction + "\nSealed packet:\n" + packet_document,
-                images,
-                task,
-                schema_name,
-                output_schema,
-            ),
-            _TASTE_SECONDS,
-            on_sent=sent,
+            body,
+            worst_case=worst_case,
+            charge=charge,
+            usage=self._cost,
+            phase_seconds=_TASTE_SECONDS,
+            sent=sent,
+            taste=True,
         )
         # The lab answered: a reply that is not usable is an unusable reply,
         # never a provider failure.
         return self._usable(response), type(response.get("usage")) is dict
 
 
-__all__ = ["Images", "LabReviewer"]
+__all__ = ["Images", "LabReviewer", "token_count"]

@@ -20,9 +20,7 @@ records the decision they support: keep the gate.
   revision lists them itself in `shadow_decision._SUPPORTED_DESTINATIONS`. Its
   rich-preview engine handles every other field, such as series. The ebook-744
   source decides with decision policy v9 and the audiobook-1294 source with
-  v22. Main runs v30. Its scalar eligibility check has v27's clauses and one
-  more, which refuses a value only the owner's link supports and which no case
-  in either snapshot can meet. v30 also selects a title differently: the only
+  v22. Main has moved on since. v30 selects a title differently: the only
   eligible title, when it equals the current one in any letter case, is kept or
   left to the owner, and a supported current title competes with a different
   one a combination selects. The figures here predate those two title rules.
@@ -225,10 +223,14 @@ owner-labelled values, not to identity. ADR-0092 therefore keeps the gate,
 and leaves any later relaxation to the owner labels that #1418 can collect.
 
 The owner has since switched on one relaxation by decision (#2251): a narrowed
-`language_two_correlations_without_local`, for an empty or `und` language
-only. ADR-0092's amendment records it. The tables above were measured before
-that and have not been run again; a new run counts such a field under "Main
-already passes".
+`language_two_correlations_without_local`, for an empty or `und` language only.
+The owner has also decided (#2256) that sources replace an ebook's language
+none of them names, which the tables count as `language_conflict`. ADR-0092's
+amendments record both. The tables above were measured before that and have not
+been run again; a new run counts an empty language two sources fill under "Main
+already passes". A replaced one is no longer abstained once its book is
+prepared again; until then its stored proposal still states the conflict, and a
+new run refuses it as one.
 
 ## Reproduce
 

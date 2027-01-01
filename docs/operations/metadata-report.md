@@ -459,24 +459,25 @@ and rate-limit holds are in
 | iTunes Search | requests 6 rows, keeps 5; more is `candidate_limit_exceeded`; audiobooks keep 5 matches |
 
 - **Hardcover.** An HTTP 200 with a GraphQL `errors` envelope is `unavailable`
-  (`provider_declared_error`). `Genre` maps to genre; `Mood` and
-  `ContentWarning` to tag. An unlabelled creator is never author evidence
+  (`provider_declared_error`). `Genre` names are genres with readers' `votes`,
+  malformed when votes exceed readers; `Mood` and `ContentWarning`, from the
+  first 32 taggings, are tags. An unlabelled creator is never author evidence
   alone.
 - **Hardcover work lanes.** On both media a work lane asks for books, not
-  editions, by exact title and author, so a widely published book is not
-  over the limit for its editions. Each rung sends the title, its capitalised,
-  title-case and lower-case forms, and the stored authors followed by up to two
-  inverted or initials forms of each. These spellings are query-only and never
-  admit a book. A book whose `canonical_id` names another admitted book in the
-  same answer is folded into it, one hop only. An ebook with no target author
-  asks with one to four distinct EPUB package creators that have no role or an
-  author role, and the lane records that basis. A WORK lane keeps no overflow
-  witness ([ADR-0056](../architecture/decisions/0056-edition-overflow-work-witness.md)).
+  editions, by exact title and author, so many editions do not overrun its
+  limit. Each rung sends the title, its capitalised, title-case and lower-case
+  forms, and the stored authors, then up to two inverted or initials forms of
+  each. These never admit a book. A book whose `canonical_id` names another
+  admitted book in the same answer is folded into it, one hop. An ebook with
+  no target author asks with one to four distinct EPUB package creators with
+  no role or an author role, and the lane records it. A WORK lane keeps no
+  overflow witness
+  ([ADR-0056](../architecture/decisions/0056-edition-overflow-work-witness.md)).
 - **Google Books.** The work relation is `unresolved`.
   Descriptions use the inert Google Books visible-text projection. The
   optional API key appears in no report, log or artifact.
-- **Open Library.** A closed allowlist of rich evidence is kept; subjects stay
-  neutral, not genres.
+- **Open Library.** A closed allowlist of rich evidence is kept; subjects are
+  not genres.
 - **AudioSilo.** A 404 is `empty_no_match`.
 - **Audnexus.** A product missing from one region is diagnosed
   `region_unavailable`, not `unknown`, while the walk tries the next region.
@@ -587,32 +588,31 @@ boundary is in [security](../architecture/security.md#parsers-and-hostile-input)
 ## Book matching levels for other fields
 
 At a wider Book matching level a review case keeps its live proposals, its
-live decision set and every automatic decision exactly as at `identifier`.
-Beside them, from the same stored report and with no request, a level set is
-derived in which the level's admissions count as describing the work for the
-title, subtitle, authors, description, genres, tags, series and cover.
-Narrators, dates, publisher, identifiers, language and the explicit flag
-never read the level.
+live decision set and every automatic decision as at `identifier`, except an
+empty automatic description, genre list or agreed series the level fills (`level_fills`). Beside them, a level set
+is derived from the same stored report, in which the level's admissions count as
+describing the work for the title, subtitle, authors, description, genres,
+tags, series and cover.
+Narrators, dates, publisher, identifiers, language and explicit never read it.
 
 Where a field is left to the owner and the level would offer other
-alternatives, review shows them under the
-live proposal, each naming the rule that admitted it
+alternatives, review shows them under the live proposal, each with its rule
 (`work_identity:<level>`). Title, subtitle and series are offered together or
 not at all. Where the level would have decided a field the live set leaves to
 the owner, a would-admit note records the rule and the alternative beside the
-live decision set, with the decision engine and proposal policy that wrote it;
-a note from another engine is refused on readback.
+live decision set, with the engine and proposal policy that wrote it; a note
+from another engine is refused.
 
 A case is written with its level set, notes, offer and the level it was
 reconciled at, in one transaction. Level storage is read by no automatic
 decision, consent, planning or write path.
 
-A saved level change re-derives every current case from its stored report.
-Until a case is reconciled at the saved level, owner choices on it are refused
-and its owner work-scope effects wait. A choice whose field offer changed gets
-a valueless `matching_changed` decision, so the field asks again. A case whose
-check fails stays unreconciled and is counted on Policy; saving again, or in
-file mode a restart, retries it
+A saved level change re-derives every current case from its stored report,
+proposing it again when its filled fields change (after a new reading if since
+written to). Until then its owner choices are refused, and
+its owner work-scope and automatic description, genre and series effects wait. A
+choice whose field offer changed no longer counts. A case whose check fails is
+counted on Policy; saving again, or a file-mode restart, retries it
 ([configuration](../reference/configuration.md#book-matching)).
 
 ## After the report

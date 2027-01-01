@@ -1,26 +1,41 @@
 import { Link, Navigate, useNavigate } from '@tanstack/react-router'
-import { useEffect, useId, useRef } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 
-import type { FileHealthKind, FileHealthWork, LibrarySearch } from '../api/http'
+import type {
+  FileHealthKind,
+  FileHealthView as FileHealthData,
+  FileHealthWork,
+  LibrarySearch,
+  PreparationView,
+} from '../api/http'
+import { useAudiobookshelfPage } from '../audiobookshelfPage'
+import { AudiobookshelfLink } from '../components/AudiobookshelfLink'
+import { Dropdown } from '../components/Dropdown'
+import { FilesOnDisk, FilesToCheckLink } from '../components/FilesOnDisk'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
-import { ListPager } from '../components/ListControls'
+import { ListPager, ListSearch } from '../components/ListControls'
 import { MediaHealthRows } from '../components/MediaHealth'
 import { SettingsPathText } from '../components/SettingsPathText'
 import { bookSearch } from '../coverDecision'
+import { useFileCensus } from '../fileCensus'
 import {
   ebookEncryptedGuidance,
   excludedGuidance,
   excludedLabels,
   fileHealthLabels,
+  isFileHealthKind,
 } from '../labels'
+import { useLibraryName, useSettingsRead } from '../libraryNames'
+import { librarySearchIdentity } from '../libraryPreparation'
+import { useLibrarySearchNavigation } from '../librarySearchNavigation'
 import { boundedSearchName, workCount } from '../libraryWork'
 import { queryWorkClass, useRetainedQuery } from '../queryWork'
 import { routeFailureCopy } from '../routeFailure'
 import { libraryRoute, usePreparation, useReviewContext } from '../router'
 
 // Library's File health view (#1343): every work with a finding about its
-// files, under the number of works for each kind. Read only, and never a path
-// or a file name.
+// files, under the number of works for each kind, then the files in the library
+// folder (#1344). Read only; the works carry no path or file name.
 
 const copy = {
   heading: 'File health',
@@ -54,29 +69,95 @@ function Finding({ label, reason, recovery }: { label: string; reason: string; r
   )
 }
 
+// The browser address is optional. A catalogue id belongs in the encoded
+// link only. Empty and dot segments cannot name an item on a browser path.
+function LocateBook({ work }: { work: FileHealthWork }) {
+  const { http } = useReviewContext()
+  const { item } = work.address
+  const supported = item.trim() !== '' && item !== '.' && item !== '..'
+  // Until Settings is read, whether an address is missing is not known.
+  const settingsRead = useSettingsRead(http, supported).data !== undefined
+  const page = useAudiobookshelfPage(supported ? work.address : undefined)
+  const unreadable = work.excluded?.reason === 'title_unreadable'
+  const term = unreadable || work.title === 'Preparation unavailable' ? work.authors[0] : work.title
+  const format = work.excluded?.format?.toUpperCase()
+  return (
+    <div className="file-health-locate">
+      {page ? (
+        <>
+          <AudiobookshelfLink page={page} className="button-primary" />
+          <span>Opens this item in a new tab.</span>
+        </>
+      ) : (
+        <>
+          <p>
+            In Audiobookshelf, open <bdi>{work.libraryName}</bdi>.{' '}
+            {term ? (
+              <>
+                Search for “<bdi>{term}</bdi>”.{' '}
+              </>
+            ) : null}
+            {unreadable ? 'Look for a work with a missing or unreadable title. ' : null}
+            {format ? (
+              <>
+                Check for <bdi>{format}</bdi> files.
+              </>
+            ) : null}
+          </p>
+          {!supported ? (
+            <p>No direct link is available for this item.</p>
+          ) : settingsRead ? (
+            <p>
+              Check the Browser address in{' '}
+              <Link to="/settings" search={{ group: 'connection' }}>
+                Settings
+              </Link>{' '}
+              to open this item directly.
+            </p>
+          ) : null}
+        </>
+      )}
+    </div>
+  )
+}
+
 function Work({ work }: { work: FileHealthWork }) {
   const { preparation, excluded } = work
+  const [locating, setLocating] = useState(false)
   return (
     <li>
-      <h3>
-        {work.link ? (
-          <Link to="/library" search={workSearch(work.link, work.title)}>
-            <bdi>{work.title}</bdi>
-          </Link>
-        ) : (
-          <bdi>{work.title}</bdi>
-        )}
-      </h3>
-      <ul className="names-work-authors">
-        {work.authors.map((author, i) => (
-          <li key={`${author}-${String(i)}`}>
-            <bdi>{author}</bdi>
-          </li>
-        ))}
-        <li>
-          <bdi>{work.libraryName}</bdi>
-        </li>
-      </ul>
+      <div className="file-health-identity">
+        <div>
+          <h3>
+            {work.link ? (
+              <Link to="/library" search={workSearch(work.link, work.title)}>
+                <bdi>{work.title}</bdi>
+              </Link>
+            ) : (
+              <bdi>{work.title}</bdi>
+            )}
+          </h3>
+          <ul className="names-work-authors">
+            {work.authors.map((author, i) => (
+              <li key={`${author}-${String(i)}`}>
+                <bdi>{author}</bdi>
+              </li>
+            ))}
+            <li>
+              <bdi>{work.libraryName}</bdi>
+            </li>
+          </ul>
+        </div>
+        <button
+          type="button"
+          className="work-action"
+          aria-expanded={locating}
+          aria-label={`${locating ? 'Close' : 'Locate book'}, ${work.title}`}
+          onClick={() => setLocating(!locating)}
+        >
+          {locating ? 'Close' : 'Locate book'}
+        </button>
+      </div>
       <div className="library-work-media-health">
         <ul>
           <MediaHealthRows observations={work.mediaHealth} rules={false} />
@@ -95,7 +176,112 @@ function Work({ work }: { work: FileHealthWork }) {
           ) : null}
         </ul>
       </div>
+      {locating ? <LocateBook work={work} /> : null}
     </li>
+  )
+}
+
+// The finding list and the phone picker share the same selection and counts.
+function Filters({
+  shown,
+  search,
+  libraries,
+  navigation,
+  onChange,
+  onClear,
+}: {
+  shown: FileHealthData
+  search: LibrarySearch
+  libraries: PreparationView['libraries'] | undefined
+  navigation: ReturnType<typeof useLibrarySearchNavigation>
+  onChange: (kind: FileHealthKind | undefined, library: string | undefined) => void
+  onClear: () => void
+}) {
+  const { http } = useReviewContext()
+  const libraryName = useLibraryName(http, (libraries?.length ?? 0) > 1).name
+  const { kind, q, library } = search
+  const id = useId()
+  const input = useRef<HTMLInputElement>(null)
+  const { queryText, runSearch, submitSearch } = navigation
+  const choose = (next: FileHealthKind | undefined) => {
+    if (next !== kind) onChange(next, library)
+  }
+  const kinds = [
+    ...shown.counts,
+    ...(kind && !shown.counts.some((count) => count.kind === kind) ? [{ kind, works: 0 }] : []),
+  ]
+  const libraryOptions = (libraries ?? []).map((item) => ({
+    value: item.library,
+    label: libraryName(item.library),
+  }))
+  if (library && !libraryOptions.some((option) => option.value === library)) {
+    libraryOptions.push({ value: library, label: libraryName(library) })
+  }
+  const kindRow = (value: FileHealthKind | undefined, count: number) => (
+    <li key={value ?? ''} className={value === kind ? 'is-current' : undefined}>
+      <button type="button" aria-pressed={value === kind} onClick={() => choose(value)}>
+        <span className="file-health-kind">{value ? fileHealthLabels[value] : copy.all}</span>{' '}
+        <span className="names-row-works">{workCount(count)}</span>
+      </button>
+    </li>
+  )
+  return (
+    <>
+      <ListSearch
+        id={`${id}-search`}
+        label="Search file health"
+        placeholder="Title, author or library"
+        value={queryText}
+        onChange={runSearch}
+        onSubmit={submitSearch}
+        inputRef={input}
+      />
+      <div className="file-health-filters">
+        <div className="file-health-picker">
+          <Dropdown
+            compact
+            ariaLabel="Finding"
+            value={kind ?? ''}
+            options={[
+              { value: '', label: `All findings (${String(shown.works)})` },
+              ...kinds.map((count) => ({
+                value: count.kind,
+                label: `${fileHealthLabels[count.kind]} (${String(count.works)})`,
+              })),
+            ]}
+            onChange={(value) => choose(isFileHealthKind(value) ? value : undefined)}
+          />
+        </div>
+        {libraryOptions.length > 1 || library ? (
+          <Dropdown
+            compact
+            ariaLabel="Library"
+            value={library ?? ''}
+            options={[{ value: '', label: 'All libraries' }, ...libraryOptions]}
+            onChange={(value) => {
+              if (value === (library ?? '')) return
+              onChange(kind, value || undefined)
+            }}
+          />
+        ) : null}
+      </div>
+      {q || kind || library ? (
+        <button
+          className="work-action"
+          type="button"
+          onClick={() => {
+            onClear()
+            input.current?.focus()
+          }}
+        >
+          Clear filters
+        </button>
+      ) : null}
+      <ul className="names-list file-health-kinds" aria-label={copy.kinds}>
+        {kindRow(undefined, shown.works)}
+        {kinds.map((count) => kindRow(count.kind, count.works))}
+      </ul>
+    </>
   )
 }
 
@@ -103,29 +289,48 @@ export default function FileHealthView() {
   const search = libraryRoute.useSearch()
   const navigate = useNavigate({ from: '/library' })
   const { http } = useReviewContext()
-  const noLibraryConnected = usePreparation().data?.libraries.length === 0
+  const libraries = usePreparation().data?.libraries
+  const noLibraryConnected = libraries?.length === 0
   const id = useId()
-  const { kind, page = 1 } = search
+  const { kind, page = 1, q, library } = search
+  const preserveScroll = useRef(true)
+  const navigation = useLibrarySearchNavigation({
+    urlQuery: q ?? '',
+    searchIdentity: librarySearchIdentity(search),
+    navigate,
+    revealWorkspace: preserveScroll,
+  })
   // The page on screen stays while another kind or page reads, under the kind
   // it was read for.
   const read = useRetainedQuery({
-    queryKey: ['file-health', kind ?? '', page] as const,
+    queryKey: ['file-health', kind ?? '', page, q ?? '', library ?? ''] as const,
     queryFn: async (context) => ({
       kind,
       page,
-      ...(await http.getFileHealth(kind, page, context.signal, queryWorkClass(context))),
+      q,
+      library,
+      ...(await http.getFileHealth(kind, page, search, context.signal, queryWorkClass(context))),
     }),
     retry: false,
   })
-  const go = (next: { kind?: FileHealthKind | undefined; page?: number }, resetScroll: boolean) =>
+  const census = useFileCensus(http)
+  const files = useRef<HTMLHeadingElement>(null)
+  const go = (next: {
+    kind?: FileHealthKind | undefined
+    page?: number
+    library?: string | undefined
+    q?: string
+  }) =>
     navigate({
       search: {
         lens: search.lens,
         view: 'file_health',
         ...(next.kind ? { kind: next.kind } : {}),
+        ...(next.q ? { q: next.q } : {}),
+        ...(next.library ? { library: next.library } : {}),
         ...(next.page && next.page > 1 ? { page: next.page } : {}),
       },
-      resetScroll,
+      resetScroll: false,
     })
   // A page move, and on a phone a choice of kind, puts focus on the works'
   // heading once they are on screen: the button that moved is far from them,
@@ -137,15 +342,14 @@ export default function FileHealthView() {
     if (!moving.current || !settled) return
     moving.current = false
     works.current?.focus()
-  }, [kind, page, settled])
+  }, [kind, library, page, settled])
   const turn = (to: number) => {
     moving.current = true
-    void go({ kind, page: to }, false)
+    void go({ kind, page: to, library, q: q ?? '' })
   }
-  const choose = (next: FileHealthKind | undefined) => {
-    if (next === kind) return
+  const choose = (next: FileHealthKind | undefined, selected: string | undefined) => {
     moving.current = isPhone()
-    void go({ kind: next }, !moving.current)
+    void go({ kind: next, library: selected, q: navigation.queryText.trim() })
   }
 
   const heading = (
@@ -176,12 +380,15 @@ export default function FileHealthView() {
       <div className="library-page variant-m-workspace">
         {heading}
         {read.isError ? (
-          <div className="covers-failure" role="alert">
-            <p>{routeFailureCopy(read.error).message}</p>
-            <button type="button" onClick={() => void read.refetch()}>
-              Reload
-            </button>
-          </div>
+          <>
+            <div className="covers-failure" role="alert">
+              <p>{routeFailureCopy(read.error).message}</p>
+              <button type="button" onClick={() => void read.refetch()}>
+                Reload
+              </button>
+            </div>
+            <FilesOnDisk census={census} heading={files} />
+          </>
         ) : (
           <p role="status">{copy.loading}</p>
         )}
@@ -199,24 +406,15 @@ export default function FileHealthView() {
           lens: search.lens,
           view: 'file_health',
           ...(kind ? { kind } : {}),
+          ...(q ? { q } : {}),
+          ...(library ? { library } : {}),
           ...(pages > 1 ? { page: pages } : {}),
         }}
         replace
       />
     )
   const empty = shown.works === 0
-  const kinds = [
-    ...shown.counts,
-    ...(kind && !shown.counts.some((count) => count.kind === kind) ? [{ kind, works: 0 }] : []),
-  ]
-  const kindRow = (value: FileHealthKind | undefined, count: number) => (
-    <li key={value ?? ''} className={value === kind ? 'is-current' : undefined}>
-      <button type="button" aria-pressed={value === kind} onClick={() => choose(value)}>
-        <span className="file-health-kind">{value ? fileHealthLabels[value] : copy.all}</span>{' '}
-        <span className="names-row-works">{workCount(count)}</span>
-      </button>
-    </li>
-  )
+  const busy = read.isPlaceholderData || navigation.searchPending
   return (
     <div className="library-page variant-m-workspace">
       {heading}
@@ -227,25 +425,33 @@ export default function FileHealthView() {
           <div className="library-works-heading">
             <h2 id={`${id}-title`}>{copy.heading}</h2>
             {empty ? null : <span>{workCount(shown.works)}</span>}
+            <FilesToCheckLink census={census} heading={files} />
           </div>
           {empty ? (
             <p className="covers-empty">{copy.empty}</p>
           ) : (
-            <ul className="names-list file-health-kinds" aria-label={copy.kinds}>
-              {kindRow(undefined, shown.works)}
-              {kinds.map((count) => kindRow(count.kind, count.works))}
-            </ul>
+            <Filters
+              shown={shown}
+              search={search}
+              libraries={libraries}
+              navigation={navigation}
+              onChange={choose}
+              onClear={() => void go({})}
+            />
           )}
         </section>
         {empty ? null : (
           <section
             className="workspace-detail file-health-works"
             aria-labelledby={`${id}-works`}
-            aria-busy={read.isPlaceholderData || undefined}
+            aria-busy={busy || undefined}
           >
             <h2 id={`${id}-works`} ref={works} tabIndex={-1}>
               {shown.kind ? fileHealthLabels[shown.kind] : copy.all}
             </h2>
+            <p className="file-health-results" role="status">
+              {workCount(shown.total)}
+            </p>
             {shown.items.length ? (
               <ol>
                 {shown.items.map((work) => (
@@ -253,19 +459,24 @@ export default function FileHealthView() {
                 ))}
               </ol>
             ) : (
-              <p className="covers-empty">{copy.gone}</p>
+              <p className="covers-empty">
+                {shown.q || shown.library
+                  ? 'No matching works. Try another search or clear the filters.'
+                  : copy.gone}
+              </p>
             )}
             {pages > 1 ? (
               <ListPager
                 page={shown.page}
                 previous={shown.page > 1 ? { go: () => turn(shown.page - 1) } : undefined}
                 next={shown.page < pages ? { go: () => turn(shown.page + 1) } : undefined}
-                busy={read.isPlaceholderData}
+                busy={busy}
               />
             ) : null}
           </section>
         )}
       </div>
+      <FilesOnDisk census={census} heading={files} />
     </div>
   )
 }

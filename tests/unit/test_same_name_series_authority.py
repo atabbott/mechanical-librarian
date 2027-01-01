@@ -2,6 +2,7 @@
 
 import json
 from contextlib import closing
+from typing import Any
 
 import pytest
 
@@ -12,6 +13,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import open_repo
 from mechanical_librarian.application.metadata_report import admitted_audiobook_identity
 from mechanical_librarian.application.review_web import InspectCurrentReviewCase
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_policy import human_review_destinations
 from mechanical_librarian.domain.metadata_report import TargetFieldState, TargetSeries
 from mechanical_librarian.domain.proposal_set import POLICY_VERSION, evaluate_report
@@ -74,14 +76,19 @@ def test_same_name_series_keeps_title_and_persists_exact_series_authority(
         assert decisions["title"].policy_option == "preserve" + suffix
         assert (
             _automatic_decision_value(
-                decisions["title"], case, report, proposal, outcomes
+                decisions["title"],
+                case,
+                report,
+                proposal,
+                outcomes,
+                starter_genre_list(),
             )
             is None
         )
         suffix = ":audiobook_series_fill" if media == "audiobook" else ""
         assert decisions["series"].policy_option == "primary_narrative" + suffix
         assert _automatic_decision_value(
-            decisions["series"], case, report, proposal, outcomes
+            decisions["series"], case, report, proposal, outcomes, starter_genre_list()
         ) == {
             "kind": "series",
             "value": [{"name": report.target.current_title, "sequence": "1"}],
@@ -188,6 +195,7 @@ def test_real_series_association_and_title_witness_remain_authoritative(
                 report,
                 proposal,
                 outcomes,
+                starter_genre_list(),
             ) == {"kind": "series", "value": [{"name": name, "sequence": "1"}]}
 
 
@@ -437,7 +445,7 @@ def test_series_owner_reachability_ignore_and_finality(tmp_path, media, mode, ch
             return
         assert field["editable"]
         assert field["decision_actions"]
-        args = dict(
+        args: dict[str, Any] = dict(
             proposal_id=field["proposal_id"],
             target_fingerprint=field["target_fingerprint"],
             destination="series",
@@ -462,10 +470,10 @@ def test_series_owner_reachability_ignore_and_finality(tmp_path, media, mode, ch
             case_id,
             **(
                 args
-                | {
-                    "outcome": choice,
-                    "selected_value": expected if choice == "accept" else None,
-                }
+                | dict[str, Any](
+                    outcome=choice,
+                    selected_value=expected if choice == "accept" else None,
+                )
             ),
         )
         assert (
@@ -473,10 +481,10 @@ def test_series_owner_reachability_ignore_and_finality(tmp_path, media, mode, ch
                 case_id,
                 **(
                     args
-                    | {
-                        "outcome": choice,
-                        "selected_value": expected if choice == "accept" else None,
-                    }
+                    | dict[str, Any](
+                        outcome=choice,
+                        selected_value=expected if choice == "accept" else None,
+                    )
                 ),
             )
             == result

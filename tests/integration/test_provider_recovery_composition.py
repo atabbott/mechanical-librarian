@@ -37,7 +37,11 @@ from mechanical_librarian.adapters.providers.inventaire_metadata import (
 )
 from mechanical_librarian.adapters.providers.retry_safety import ProviderRequestPacer
 from mechanical_librarian.application import provider_retry_successor
-from mechanical_librarian.application.catalogue import CatalogueEntry, CatalogueReader
+from mechanical_librarian.application.catalogue import (
+    CatalogueEntry,
+    CatalogueReader,
+    LibraryRead,
+)
 from mechanical_librarian.application.configuration import (
     ApplicationConfiguration,
     LibraryConfiguration,
@@ -127,6 +131,9 @@ class _ReviewerAccess:
         return None
 
     def current_taste_judge_model(self):
+        return None
+
+    def no_suggestions_due(self) -> None:
         return None
 
     def revision_is_current(self, _revision: int) -> bool:
@@ -354,8 +361,8 @@ def test_stopping_the_supervisor_closes_the_taste_lane_repository() -> None:
             before = len(opened)
             wake = supervisor._background_wake
             assert wake is not None
-            wake(7_200, lambda: None)
-            wake(7_201, lambda: None)
+            wake(7_200, lambda: None, False)
+            wake(7_201, lambda: None, False)
             taste = opened[before:]
             assert len(taste) == 1
             taste[0]._connection.execute("SELECT 1")
@@ -2335,25 +2342,27 @@ def test_a_real_first_throttle_names_its_reason_and_remedy(
         def probe_connection(self, *_args) -> None:
             return None
 
-        def read_library(self, *_args, **_keywords) -> tuple[CatalogueEntry, ...]:
-            return tuple(
-                CatalogueEntry(
-                    "primary",
-                    "ebooks",
-                    "library-1",
-                    item,
-                    1,
-                    f"Title {index}",
-                    (),
-                    True,
-                    False,
-                    "singular-supported",
-                    f"{index + 10:064x}",
-                    f"/{item}.epub",
-                    "epub",
-                    "books",
+        def read_library(self, *_args, **_keywords) -> LibraryRead:
+            return LibraryRead(
+                tuple(
+                    CatalogueEntry(
+                        "primary",
+                        "ebooks",
+                        "library-1",
+                        item,
+                        1,
+                        f"Title {index}",
+                        (),
+                        True,
+                        False,
+                        "singular-supported",
+                        f"{index + 10:064x}",
+                        f"/{item}.epub",
+                        "epub",
+                        "books",
+                    )
+                    for index, item in enumerate(items)
                 )
-                for index, item in enumerate(items)
             )
 
     class Reader:
@@ -2544,24 +2553,26 @@ def test_a_first_ebook_failure_waits_as_long_as_its_source_asked(
         def probe_connection(self, *_args) -> None:
             return None
 
-        def read_library(self, *_args, **_keywords) -> tuple[CatalogueEntry, ...]:
-            return (
-                CatalogueEntry(
-                    "primary",
-                    "ebooks",
-                    "library-1",
-                    "item-1",
-                    1,
-                    "Title 0",
-                    (),
-                    True,
-                    False,
-                    "singular-supported",
-                    f"{10:064x}",
-                    "/item-1.epub",
-                    "epub",
-                    "books",
-                ),
+        def read_library(self, *_args, **_keywords) -> LibraryRead:
+            return LibraryRead(
+                (
+                    CatalogueEntry(
+                        "primary",
+                        "ebooks",
+                        "library-1",
+                        "item-1",
+                        1,
+                        "Title 0",
+                        (),
+                        True,
+                        False,
+                        "singular-supported",
+                        f"{10:064x}",
+                        "/item-1.epub",
+                        "epub",
+                        "books",
+                    ),
+                )
             )
 
     class Reader:
@@ -2666,7 +2677,8 @@ class _EbookSource:
     """The real pipeline over ebooks, with a Google Books that refuses on request.
 
     ``books`` names every book as its library and ISBN; a book is listed when it
-    is first prepared. ``refuses`` says which ISBNs answer 401.
+    is first prepared. ``refuses`` says which ISBNs answer 401; any other
+    lookup finds ``results`` volumes of its book.
     """
 
     def __init__(
@@ -2712,7 +2724,10 @@ class _EbookSource:
 
 @contextmanager
 def _ebook_source(
-    books: Mapping[str, tuple[str, str]], refuses: Callable[[str], bool]
+    books: Mapping[str, tuple[str, str]],
+    refuses: Callable[[str], bool],
+    *,
+    results: int = 0,
 ) -> Iterator[_EbookSource]:
     libraries = tuple(sorted({library for library, _ in books.values()}))
     identities = {item: f"{index + 10:064x}" for index, item in enumerate(books)}
@@ -2727,26 +2742,28 @@ def _ebook_source(
 
         def read_library(
             self, _connection: str, library: LibraryConfiguration, *_args, **_keywords
-        ) -> tuple[CatalogueEntry, ...]:
-            return tuple(
-                CatalogueEntry(
-                    "primary",
-                    library.name,
-                    library.library_id,
-                    item,
-                    1,
-                    f"Title {books[item][1]}",
-                    (),
-                    True,
-                    False,
-                    "singular-supported",
-                    identities[item],
-                    f"/{item}.epub",
-                    "epub",
-                    "books",
+        ) -> LibraryRead:
+            return LibraryRead(
+                tuple(
+                    CatalogueEntry(
+                        "primary",
+                        library.name,
+                        library.library_id,
+                        item,
+                        1,
+                        f"Title {books[item][1]}",
+                        (),
+                        True,
+                        False,
+                        "singular-supported",
+                        identities[item],
+                        f"/{item}.epub",
+                        "epub",
+                        "books",
+                    )
+                    for item in listed
+                    if books[item][0] == library.name
                 )
-                for item in listed
-                if books[item][0] == library.name
             )
 
     class Reader:
@@ -2783,17 +2800,24 @@ def _ebook_source(
 
     def answer(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
-        status = (
-            401
-            if any(isbn in url and refuses(isbn) for _, isbn in books.values())
-            else 200
-        )
+        asked = next((isbn for _, isbn in books.values() if isbn in url), "")
+        status = 401 if asked and refuses(asked) else 200
         sent.append(status)
+        volumes = [
+            {
+                "id": f"volume-{asked}-{index}",
+                "volumeInfo": {
+                    "title": f"Title {asked}",
+                    "industryIdentifiers": [{"type": "ISBN_13", "identifier": asked}],
+                },
+            }
+            for index in range(results)
+        ]
         return httpx.Response(
             status,
             json={"error": {"code": status}}
             if status == 401
-            else {"totalItems": 0, "items": []},
+            else {"totalItems": results, "items": volumes},
         )
 
     def google(name, _client, maximum_bytes, timeout_seconds, **kwargs):
@@ -2860,12 +2884,14 @@ def _ebook_source(
                 held.close()
 
 
-def test_a_refused_source_is_retried_once_it_answers_another_book() -> None:
+@pytest.mark.parametrize("results", (0, 6), ids=("no-match", "too-many-results"))
+def test_a_refused_source_is_retried_once_it_answers_another_book(results: int) -> None:
     """A Google Books 401 stops its lookup until Google answers a live one (#2676).
 
     An answer served from the held ones was asked before the refusal, so it
     wakes nothing. A live one does, with no Retry now and no generation change,
-    and the owner signal's incident goes with it.
+    and the owner signal's incident goes with it. Both hold for an answer with
+    too many results, which is kept too (#2879).
     """
     books = {
         "held": ("ebooks", "9780306406157"),
@@ -2875,7 +2901,7 @@ def test_a_refused_source_is_retried_once_it_answers_another_book() -> None:
         "live": ("ebooks", "9780131103627"),
     }
     key_refused = [False]
-    with _ebook_source(books, lambda _isbn: key_refused[0]) as source:
+    with _ebook_source(books, lambda _isbn: key_refused[0], results=results) as source:
         assert {200} == set(source.prepare("held", 10_000))
         assert [] == source.health()
         key_refused[0] = True

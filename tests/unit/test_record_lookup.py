@@ -133,6 +133,9 @@ def _same(path: Path, prior: MetadataReport, new: MetadataReport) -> bool:
         store = SimpleNamespace(
             _current_resolved_metadata_policy=lambda library: None,
             _connection=connection,
+            # The genre list is read through the store's documents; with none
+            # each read folds the library's rows itself (#1347).
+            _documents=None,
         )
         return SQLiteReviewPreparationRepository._proposes_the_same(
             store,  # type: ignore[arg-type]

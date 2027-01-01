@@ -4,7 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { ApiError, UncertainMutationError } from '../src/api/http'
 import { picksNotReady } from '../src/coverPicks'
-import { formatClock } from '../src/dates'
+import { formatClock, formatWhen } from '../src/dates'
 import type { TasteSection } from '../src/tasteSections'
 import { savedDocument, view as settingsView } from './settingsFixtures'
 import { coalesceMilliseconds, ownerIdleMilliseconds } from '../src/liveInvalidation'
@@ -25,6 +25,7 @@ import {
   recordedAcknowledgement,
   renderRoute,
   loadRouteModules,
+  noLimitSpending,
 } from './fixtures'
 
 beforeAll(loadRouteModules)
@@ -1749,11 +1750,11 @@ describe('Measured cover rules (#1363)', () => {
     expect(show).toHaveTextContent('All')
     await user.click(show)
     // Only the faults present, in the copy table's order; a fill has none.
-    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
-      'All',
-      'Sharper copy available',
-      'Under 300 px',
-    ])
+    expect(
+      within(screen.getByRole('listbox', { name: 'Show' }))
+        .getAllByRole('option')
+        .map((option) => option.textContent),
+    ).toEqual(['All', 'Sharper copy available', 'Under 300 px'])
     await user.click(screen.getByRole('option', { name: 'Sharper copy available' }))
     await waitFor(() => expect(list()).toHaveLength(1))
     expect(list()[0]).toHaveTextContent(/^Third Book/u)
@@ -1830,11 +1831,11 @@ describe('Measured cover rules (#1363)', () => {
     expect(screen.getByRole('button', { name: /Next/u })).toBeVisible()
     await user.click(screen.getByRole('combobox', { name: 'Show' }))
     // A fault on no row of this page is listed: the options are the tab's.
-    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
-      'All',
-      'Sharper copy available',
-      'Under 300 px',
-    ])
+    expect(
+      within(screen.getByRole('listbox', { name: 'Show' }))
+        .getAllByRole('option')
+        .map((option) => option.textContent),
+    ).toEqual(['All', 'Sharper copy available', 'Under 300 px'])
     await user.click(screen.getByRole('option', { name: 'Sharper copy available' }))
     // A new Show keeps the search and starts at the first page.
     await waitFor(() =>
@@ -1882,7 +1883,9 @@ describe('Measured cover rules (#1363)', () => {
     await waitFor(() => expect(router.state.location.search.show).toBe('sharper_copy'))
     expect(router.state.location.search.cover).toBe('case-2')
     await user.click(screen.getByRole('combobox', { name: 'Show' }))
-    await user.click(screen.getByRole('option', { name: 'All' }))
+    await user.click(
+      within(screen.getByRole('listbox', { name: 'Show' })).getByRole('option', { name: 'All' }),
+    )
     await waitFor(() => expect(router.state.location.search.show).toBeUndefined())
     expect(router.state.location.search.cover).toBe('case-2')
   })
@@ -2350,11 +2353,11 @@ describe('Measured cover rules (#1363)', () => {
       within(first).getByText('Mechanical Librarian could not read the previous cover.'),
     ).toBeVisible()
     await user.click(screen.getByRole('combobox', { name: 'Show' }))
-    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
-      'All',
-      'Under 300 px',
-      'Unreadable image',
-    ])
+    expect(
+      within(screen.getByRole('listbox', { name: 'Show' }))
+        .getAllByRole('option')
+        .map((option) => option.textContent),
+    ).toEqual(['All', 'Under 300 px', 'Unreadable image'])
   })
 
   it('says a filled unreadable cover had no image (#1866)', async () => {
@@ -2710,6 +2713,147 @@ describe('Covers → Taste profile (#1372)', () => {
     expect(await screen.findByText('The taste profile could not be updated.')).toBeVisible()
     expect(screen.queryByText('The taste profile could not be written.')).toBeNull()
     expect(screen.getByRole('heading', { name: 'What you’re drawn to' })).toBeVisible()
+  })
+
+  it.each([
+    ['reached', { at: 1_798_400_000, too_large: null }],
+    ['too large', { at: null, too_large: 2_000_000_000 }],
+  ] as const)(
+    'says a build that failed while the monthly limit was %s waits for it',
+    async (_name, reached) => {
+      const resumes = Date.UTC(2027, 0, 1) / 1000
+      const unavailable = {
+        build_id: `taste_build_${'c'.repeat(32)}`,
+        state: 'failed' as const,
+        failure: 'unavailable' as const,
+        retry_after: null,
+      }
+      renderRoute(tasteRoute, {
+        ...tasteHttp({ ...ready, build: unavailable }),
+        getReviewerSpending: vi.fn(async () => ({
+          ...noLimitSpending,
+          revision: 1,
+          limit: 1,
+          used: 930_000_000,
+          left: 70_000_000,
+          reached: { ...reached, resumes_at: resumes, left_out: 3 },
+        })),
+      })
+      const alert = await screen.findByRole('alert')
+      await waitFor(() =>
+        expect(alert).toHaveTextContent(
+          `Mechanical Librarian reached your monthly limit. Try again after ${formatWhen(resumes, new Date())}, or raise the limit in Settings.`,
+        ),
+      )
+      expect(within(alert).getByRole('link', { name: 'Settings' })).toHaveAttribute(
+        'href',
+        '/settings?group=reviewer',
+      )
+      expect(screen.queryByText('The taste profile could not be updated.')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    },
+  )
+
+  it('says the suggestions line without the limit sentence the build line says', async () => {
+    const resumes = Date.UTC(2027, 0, 1) / 1000
+    renderRoute(tasteRoute, {
+      ...tasteHttp({
+        ...ready,
+        judge: { ...ready.judge, configured: true },
+        build: {
+          build_id: `taste_build_${'c'.repeat(32)}`,
+          state: 'failed',
+          failure: 'unavailable',
+          retry_after: null,
+        },
+      }),
+      getReviewerSpending: vi.fn(async () => ({
+        ...noLimitSpending,
+        revision: 1,
+        limit: 1,
+        used: 930_000_000,
+        left: 70_000_000,
+        reached: { at: 1_798_400_000, too_large: null, resumes_at: resumes, left_out: 3 },
+      })),
+    })
+    expect(
+      await screen.findByText(
+        `Suggestions resume on ${formatWhen(resumes, new Date())}, or sooner if you raise the limit.`,
+      ),
+    ).toBeVisible()
+    expect(screen.getAllByText(/reached your monthly limit/u)).toHaveLength(1)
+  })
+
+  it('says the whole suggestions line when no build line says the limit', async () => {
+    const resumes = Date.UTC(2027, 0, 1) / 1000
+    renderRoute(tasteRoute, {
+      ...tasteHttp({
+        ...ready,
+        configured: false,
+        judge: { ...ready.judge, configured: true },
+        build: {
+          build_id: `taste_build_${'c'.repeat(32)}`,
+          state: 'failed',
+          failure: 'unavailable',
+          retry_after: null,
+        },
+      }),
+      getReviewerSpending: vi.fn(async () => ({
+        ...noLimitSpending,
+        revision: 1,
+        limit: 1,
+        used: 930_000_000,
+        left: 70_000_000,
+        reached: { at: 1_798_400_000, too_large: null, resumes_at: resumes, left_out: 3 },
+      })),
+    })
+    expect(
+      await screen.findByText(
+        `Mechanical Librarian reached your monthly limit. Suggestions resume on ${formatWhen(resumes, new Date())}, or sooner if you raise the limit.`,
+      ),
+    ).toBeVisible()
+  })
+
+  it('says suggestions wait for the monthly limit and links Activity to ask for them', async () => {
+    renderRoute(tasteRoute, {
+      ...tasteHttp({ ...ready, judge: { ...ready.judge, configured: true } }),
+      getReviewerSpending: vi.fn(async () => ({
+        ...noLimitSpending,
+        revision: 1,
+        limit: 30,
+        used: 28_400_000_000,
+        left: 1_600_000_000,
+        taste: { build: null, suggestions_held: true },
+      })),
+    })
+    const line = await screen.findByText(
+      (_text, element) =>
+        element?.tagName === 'P' &&
+        element.textContent ===
+          'Suggestions are waiting because of your monthly limit. Ask for them in Activity.',
+    )
+    expect(within(line).getByRole('link', { name: 'Activity' })).toHaveAttribute(
+      'href',
+      expect.stringMatching(/^\/activity/u),
+    )
+  })
+
+  it('keeps Try again for a build that failed while the limit was not reached', async () => {
+    const http = tasteHttp({
+      ...ready,
+      build: {
+        build_id: `taste_build_${'b'.repeat(32)}`,
+        state: 'failed',
+        failure: 'unavailable',
+        retry_after: null,
+      },
+    })
+    renderRoute(tasteRoute, {
+      ...http,
+      getReviewerSpending: vi.fn(async () => ({ ...noLimitSpending, revision: 1, limit: 30 })),
+    })
+    expect(await screen.findByText('The taste profile could not be updated.')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeVisible()
   })
 
   it.each(['ceiling', 'unknown_charge'] as const)(
@@ -4910,6 +5054,54 @@ describe('Switching by taste (#1372 part 5)', () => {
     expect(within(group).queryByText(/Until your check passes/u)).toBeNull()
   })
 
+  const switchingHint = 'Your taste profile suggests covers. It can switch them for you too.'
+
+  it('points out that the profile can switch covers, and opens the preview from there', async () => {
+    const user = userEvent.setup()
+    const http = switchingHttp({ automatic_available: true })
+    renderRoute(tasteRoute, http)
+    expect(await screen.findByText(switchingHint)).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Preview switches' }))
+    await waitFor(() => expect(screen.getByText('Found 1 switch in 40 covers.')).toHaveFocus())
+    expect(http.writeSettings).not.toHaveBeenCalled()
+    // The preview says it all while it is open.
+    expect(screen.queryByText(switchingHint)).toBeNull()
+  })
+
+  it('hides the switching pointer for good, and moves focus to Switching', async () => {
+    try {
+      const user = userEvent.setup()
+      renderRoute(tasteRoute, switchingHttp({ automatic_available: true }))
+      const hint = (await screen.findByText(switchingHint)).closest<HTMLElement>('.option-hint')
+      if (!hint) throw new Error('the pointer is required')
+      await user.click(within(hint).getByRole('button', { name: 'Hide' }))
+      expect(screen.queryByText(switchingHint)).toBeNull()
+      await waitFor(() => expect(screen.getByRole('group', { name: 'Switching' })).toHaveFocus())
+      expect(document.cookie).toMatch(/ml_taste_switching_hint=hidden/u)
+      cleanup()
+      renderRoute(tasteRoute, switchingHttp({ automatic_available: true }))
+      const group = await switchingGroup()
+      await within(group).findByRole('radio', { name: 'Suggest only', checked: true })
+      expect(screen.queryByText(switchingHint)).toBeNull()
+    } finally {
+      document.cookie = 'ml_taste_switching_hint=; Path=/; Max-Age=0'
+    }
+  })
+
+  it.each([
+    ['the check has not passed', false, settingsWith({})],
+    ['Switching is Automatic already', true, settingsWith({ taste_switching: 'automatic' })],
+    ['Current covers is Never', true, settingsWith({ current_protection: 'proposals_only' })],
+    ['a settings file is in force', true, settingsWith({}, 'file')],
+  ])('leaves the switching pointer out while %s', async (_state, available, settings) => {
+    renderRoute(tasteRoute, switchingHttp({ automatic_available: available }, settings))
+    const group = await switchingGroup()
+    await waitFor(() =>
+      expect(within(group).getAllByRole('radio', { checked: true })).toHaveLength(1),
+    )
+    expect(screen.queryByText(switchingHint)).toBeNull()
+  })
+
   it('opens the preview on Automatic, saves nothing, and Not now goes back', async () => {
     const user = userEvent.setup()
     const http = switchingHttp()
@@ -5554,7 +5746,11 @@ describe('Switching by taste (#1372 part 5)', () => {
     expect(within(rule).queryByRole('list')).toBeNull()
     const show = screen.getByRole('combobox', { name: 'Show' })
     await user.click(show)
-    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
+    expect(
+      within(screen.getByRole('listbox', { name: 'Show' }))
+        .getAllByRole('option')
+        .map((option) => option.textContent),
+    ).toEqual([
       'All',
       'Taste profile version\u00a02',
       'Taste profile version\u00a01',

@@ -714,7 +714,9 @@ def test_the_owners_retry_does_not_reuse_a_failed_answer(case: _Case) -> None:
             retry=True,
             snapshot=lambda: (report, "proposal", False),
         )
-    cover.prepare_observation.assert_called_once_with(ANY, report, reask_failed=True)
+    cover.prepare_observation.assert_called_once_with(
+        ANY, report, reask_failed=True, owner=True
+    )
 
 
 def test_a_save_that_keeps_the_cover_observer_keeps_its_comparison_current(
@@ -1426,7 +1428,7 @@ def test_absent_mismatch_binding_preserves_existing_replays_and_decisions(
         clock=lambda: case.now + 1,
     )
     assert model_free.replay_reference == (
-        "cover_replay_0d4f427089e11885dff301150650c7620a22dea3f6a1b410313ebe21155c864d"
+        "cover_replay_513fa6b3fff3067583e430cb570799231307c5921da9aabfc05d75f3e34721e3"
     )
     assert (
         model_free.ensure(case_id, case.report.to_json(), case.proposal)[
@@ -1469,7 +1471,7 @@ def test_absent_mismatch_binding_preserves_existing_replays_and_decisions(
     assert len(dispatches) == 1
     replayed_qualified = qualified()
     assert replayed_qualified.replay_reference == (
-        "cover_replay_0039ba60c4bab2d9ac50b2c05774023d946e59f50a13e3a19d8edaa59d91074a"
+        "cover_replay_deab125cf85a3501c6321c4669053f7d70a2f23e14080ab4ee114016ca212a0e"
     )
     assert (
         replayed_qualified.ensure(
@@ -3537,17 +3539,29 @@ def test_a_larger_copy_of_an_unconfirmed_current_cover_is_not_offered(
         ("quota_exhausted", "quota_exhausted"),
         ("spend_limit_reached", "spend_limit_reached"),
         ("daily_limit", "daily_limit"),
+        ("unconfirmed_charges", "unconfirmed_charges"),
+        ("spending_limit", "spending_limit"),
+        ("spending_held", "spending_held"),
         ("not_configured", None),
         ("credential_unavailable", None),
     ),
-    ids=("out-of-credit", "spending-limit", "daily-limit", "not-configured", "no-key"),
+    ids=(
+        "out-of-credit",
+        "spending-limit",
+        "daily-limit",
+        "unconfirmed",
+        "monthly-limit",
+        "held",
+        "not-configured",
+        "no-key",
+    ),
 )
 def test_a_cover_refused_unsent_while_its_service_is_paused_says_why(
     case: _Case, code: str, exposed: str | None
 ) -> None:
     """A question the paused service was never sent is unavailable, and only
-    a credit refusal names its code; a stored code that is no string reads
-    as none (#2279)."""
+    a credit refusal, a pause for unconfirmed charges or a limit names its
+    code; a stored code that is no string reads as none (#2279, ADR-0120)."""
     from mechanical_librarian.application.reviewer_access import (
         ReviewerAccessApplicationError,
     )

@@ -9,8 +9,12 @@ from dataclasses import dataclass
 from typing import Any, TypedDict, cast
 
 from mechanical_librarian.domain.field_value_comparison import (
+    CATALOGUE_NOTE_LENGTH,
+    CATALOGUE_NOTE_OPENINGS,
     PRAISE_OPENING,
     PRAISE_QUOTED_SHARE,
+    SEQUEL_NOTE_LENGTH,
+    SEQUEL_NOTE_OPENINGS,
     contributor_credit_prefixed,
     one_text_form,
     promotional_announcement,
@@ -23,6 +27,7 @@ from mechanical_librarian.domain.proposal_set import (
     _TITLE_PART_BOUNDARY,
     DECORATION_TIDY_TITLE_REASONS,
     EVIDENCE_LED_TITLE_REASON,
+    LANGUAGE_SOURCES_CONTRADICT_REASON,
     PROVIDER_CONSENSUS_TITLE_REASONS,
     mark_stripped_letters,
     mark_stripped_title,
@@ -43,7 +48,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
 )
 
 DECISION_SET_SCHEMA = "shadow-decision-set-v1"
-DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v39"
+DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v51"
 MAX_DECISION_SET_BYTES = 1_048_576
 
 _SUPPORTED_DESTINATIONS = frozenset(
@@ -67,15 +72,20 @@ _REASON_CODES = frozenset(
         "insufficient_support",
         "isbn_title_material_conflict",
         "no_eligible_action",
-        "owner_link_unqualified",
         "target_only_preservation",
         "unique_supported_candidate",
         "unique_supported_preservation",
         "unsupported_destination",
     }
 )
-# Both media's synopsis rules refuse the same praise shape (#1283).
-_PRAISE_RULE = {
+# Both media's synopsis rules refuse the same praise shape (#1283) and the same
+# short catalogue note (#2899).
+_NOT_A_SYNOPSIS_RULE = {
+    "catalogue_note_refused": True,
+    "catalogue_note_openings": list(CATALOGUE_NOTE_OPENINGS),
+    "catalogue_note_shorter_than": CATALOGUE_NOTE_LENGTH,
+    "sequel_note_openings": list(SEQUEL_NOTE_OPENINGS),
+    "sequel_note_shorter_than": SEQUEL_NOTE_LENGTH,
     "mostly_quoted_praise_refused": True,
     "praise_quote_block": "balanced_double_quoted_span_and_dash_attribution",
     "praise_attribution_ends": ["line_end", "next_quote", "full_stop_after_word"],
@@ -84,18 +94,6 @@ _PRAISE_RULE = {
     "praise_opening": PRAISE_OPENING,
 }
 _RULE_TABLE = {
-    # Shadow-first for the owner's link (#1477, S26): a value every cited
-    # record of which only the link or its anchor admitted is never decided
-    # automatically; the decision notes what the ungated engine would admit.
-    # The rich metadata fields' Automatic outcome abstains the same way, its
-    # note naming the value the preview projected.
-    "owner_link_unqualified": {
-        "ineligible": "every_cited_provider_record_owner_link_or_anchor_admitted",
-        "reason": "owner_link_unqualified",
-        "would_admit": "sole_ungated_candidate",
-        "decision_unchanged": "manual",
-        "rich_metadata_automatic": "abstention_would_admit_projected_candidate",
-    },
     "scalar_incumbent_title": {
         "sole_eligible_candidate_equals_current": True,
         "compiled_keep_has_identical_citations": True,
@@ -112,13 +110,18 @@ _RULE_TABLE = {
         "placeholders": [
             "(duplicate)",
             "ascii_integer_pages_semicolon_ascii_integer_cm",
+            # A source's own placeholder is no description (#3015).
+            "audiobook_synopsis_placeholders",
         ],
-        "empty_target_only": True,
+        # A placeholder, or a cut-off text its extension completes, is
+        # treated as empty; other text a book has is kept (#2992).
+        "empty_target_only": False,
+        "empty_equivalent_incumbent": "synopsis_missing",
         "minimum_length": None,
         "source_record_tiebreak": ["provider", "candidate_identity"],
         "safety_identity_and_source_conflict_precede_fitness": True,
         "explicit_owner_choice_unchanged": True,
-        **_PRAISE_RULE,
+        **_NOT_A_SYNOPSIS_RULE,
     },
     "audiobook_synopsis": {
         "execution": "rich_metadata_preview",
@@ -166,12 +169,14 @@ _RULE_TABLE = {
             "synopsis",
         ],
         "header_led_incumbent_replaceable_under": "replace_safe_plain_text",
-        "cut_off_source_vetoes_unless_another_safe_source_extends_it": True,
+        # An unsafe or cut-off source is left out rather than refusing the
+        # field, so another safe source still fills it (#2992).
+        "unsafe_or_cut_off_source_left_out": True,
         "cut_off_incumbent_replaceable_only_by_its_extension": True,
         "language_gate": "stated_source_language_else_marketplace",
         "preserve_other_safe_plain_incumbents": True,
         "safety_and_identity_precede_comparison": True,
-        **_PRAISE_RULE,
+        **_NOT_A_SYNOPSIS_RULE,
     },
     "audiobook_genres": {
         "execution": "rich_metadata_preview",
@@ -194,6 +199,38 @@ _RULE_TABLE = {
         "language_gate_refusal": "candidate_language_differs",
         "ebook_unchanged": True,
     },
+    # Automatic reads genres through the library's genre list under every
+    # option, as the owner's question does (#1347, ADR-0118 decision 9).
+    "genres_list_reading": {
+        "execution": "rich_metadata_preview",
+        "media": ["audiobook", "ebook"],
+        "list": "the_list_the_proposal_set_was_read_under",
+        "source_genres": "the_elected_genres_alternative",
+        "fill_empty": "source_genres",
+        "add": "tidy_then_source_genres_not_held",
+        "replace": "source_genres",
+        "tidy_unknown_name": "kept_in_place",
+        "tidy_left_out_name": "removed",
+        "tidy_listed_name": "its_genres_in_place_in_list_order",
+        "tidy_same_key_name_keeps_its_spelling": True,
+        "tidy_reorders": False,
+        "replace_keeps_unknown_names": False,
+        "empty_result_keeps_present": True,
+        "most_genres": 32,
+        "oversized_refusal": "target_projection_oversized",
+        "sources_sharing_no_genre_refusal": "ambiguous_evidence",
+        "no_source_genre_refusal": "no_candidate",
+        # Tidy and add also acts where the set offers the book no genres: it
+        # reads the held names alone and cites nothing.
+        "add_without_offered_genres": {
+            "value": "tidy",
+            "citations": "none",
+            "candidate": "derived_from_the_set_the_held_and_the_written_names",
+            "waits_for": "every_failed_lookup_of_the_book_but_a_candidate_limit",
+            "failed_lookup_refusal": "provider_failure_by_kind",
+            "outside": ["offered_genres", "unaccepted_recording", "kindle_formats"],
+        },
+    },
     "audiobook_language_gate": {
         "known_language": [
             "local_language_claims",
@@ -207,6 +244,8 @@ _RULE_TABLE = {
         "gated_alternative_stays_choosable": True,
     },
     "audiobook_subtitle": {
+        # Marketing copy is refused as an ebook subtitle too (#2992).
+        "media": ["audiobook", "ebook"],
         "marketing_copy_refused": True,
         "marketing_copy": [
             "whole_value_announcement",
@@ -221,6 +260,35 @@ _RULE_TABLE = {
             "million_copies",
             "number_one",
         ],
+    },
+    # An ebook with no series takes every series of the one list on offer; an
+    # audiobook takes the first (ADR-0119, #3074).
+    "ebook_several_series": {
+        "execution": "rich_metadata_preview",
+        "options": ["primary_narrative", "source_order", "all_qualified"],
+        "target": "empty",
+        "chosen_list_minimum": 2,
+        "writes": "whole_list_in_source_order",
+        "proof": "every_record_strict",
+        "asks": [
+            "another_list_holds_a_series_this_one_lacks",
+            "title_gives_a_series_another_number",
+            "author_grouping_among_them",
+            "dramatised_adapted_or_split_edition_named",
+            "number_one_of_a_series_named_as_the_book",
+            "source_says_several_books_in_one_volume",
+            "one_name_with_two_numbers_across_sources",
+            "two_names_audiobookshelf_keeps_as_one",
+        ],
+        "whole_list_stays_choosable": True,
+        "audiobook_writes": "first",
+    },
+    "series_author_grouping": {
+        "names": [
+            "whole_author_name_anywhere",
+            "author_name_or_word_then_verse_or_universe",
+        ],
+        "second_name_needs_one_source_alone": True,
     },
     "subtitle_series_restatement": {
         "execution": "rich_metadata_preview",
@@ -260,6 +328,9 @@ _RULE_TABLE = {
         "selected_manifestation_binding": "associated_work_only",
     },
     "audiobook_title_series_strip": {
+        # An ebook title loses its series label only where the series is kept
+        # too (#2992). Only an audiobook's split writes the subtitle.
+        "media": ["audiobook", "ebook"],
         "identity": "audiobook_title_replace",
         "label_carried_by": "elected_automatic_subtitle_split",
         "removed_segment": "either_side_of_one_contiguous_kept_run",
@@ -289,6 +360,9 @@ _RULE_TABLE = {
         "compiler_admission_required": True,
         "local_evidence_required_except": ["authors"],
         "language_fill_without_local_evidence": "sole_candidate_and_two_independent_providers",
+        # An audiobook's witnesses are the sources confirmed for its
+        # recording, Audible and Audnexus counting once (#2992).
+        "language_replacement_without_local_evidence": "every_source_names_it_and_two_independent_providers_on_the_book_isbn_or_its_recording",
         "proposal_evidence_sufficiency_required_for": ["authors", "title"],
         "same_candidate_provider_correlation_required_for": ["title"],
         "source_evidence_report_only_destinations": sorted(
@@ -406,7 +480,6 @@ class _CandidateSummary(TypedDict):
     creator_roles: dict[str, object]
     evidence_scope: str
     independent_title: bool
-    owner_link_only: bool
     recording_support: bool
     narrator_agreement: bool
     publication: dict[str, object] | None
@@ -477,16 +550,12 @@ class ShadowDecision:
     citation_ids: tuple[str, ...]
     combination_ids: tuple[str, ...]
     reason_code: str
-    # ADR-0092's would-admit note: the alternative the ungated engine selects
-    # where the owner-link gate abstained (#1477). It grants nothing.
-    would_admit: str | None = None
 
     @classmethod
     def create(
         cls,
         action: PolicyAction,
         reason_code: str,
-        would_admit: str | None = None,
     ) -> ShadowDecision:
         if type(action) is not PolicyAction or reason_code not in _REASON_CODES:
             raise ShadowDecisionError("shadow decision action is invalid")
@@ -499,7 +568,6 @@ class ShadowDecision:
             "proposal_id": action.proposal_id,
             "reason_code": reason_code,
             "recommendation": action.recommendation,
-            **({} if would_admit is None else {"would_admit": would_admit}),
         }
         # The mapping below restates the dataclass fields key by key, so it is
         # exactly a _DecisionFields; the cast lets mypy check the ** unpack.
@@ -518,7 +586,6 @@ class ShadowDecision:
                     "reason_code": reason_code,
                 },
             ),
-            would_admit=would_admit,
         )
 
     def __post_init__(self) -> None:
@@ -549,17 +616,6 @@ class ShadowDecision:
                 type(value) is not str or not value for value in self.combination_ids
             )
             or self.reason_code not in _REASON_CODES
-            or (self.would_admit is not None)
-            != (self.reason_code == "owner_link_unqualified")
-            or (
-                self.would_admit is not None
-                and (
-                    type(self.would_admit) is not str
-                    or re.fullmatch(r"alternative_[0-9a-f]{64}", self.would_admit)
-                    is None
-                    or self.recommendation != "manual"
-                )
-            )
             or self.decision_id != _decision_identity(data)
         ):
             raise ShadowDecisionError("shadow decision is invalid")
@@ -574,7 +630,6 @@ class ShadowDecision:
             "proposal_id": self.proposal_id,
             "reason_code": self.reason_code,
             "recommendation": self.recommendation,
-            **({} if self.would_admit is None else {"would_admit": self.would_admit}),
         }
 
     def to_data(self) -> dict[str, object]:
@@ -713,7 +768,7 @@ class ShadowDecisionSet:
             for value in data["decisions"]:
                 if (
                     type(value) is not dict
-                    or set(value) - {"would_admit"} != decision_fields
+                    or set(value) != decision_fields
                     or type(value["citation_ids"]) is not list
                     or type(value["combination_ids"]) is not list
                 ):
@@ -729,7 +784,6 @@ class ShadowDecisionSet:
                         tuple(value["citation_ids"]),
                         tuple(value["combination_ids"]),
                         value["reason_code"],
-                        value.get("would_admit"),
                     )
                 )
             result = cls(
@@ -980,8 +1034,6 @@ def _candidate_is_eligible(
     proposal: dict[str, object],
     candidate: dict[str, object],
     action: PolicyAction,
-    *,
-    gated: bool = True,
 ) -> bool:
     # validate_candidate_decision_summary and validate_proposal_decision_summary
     # ran over every packet summary in ShadowReviewPacket.__post_init__, so
@@ -1016,8 +1068,6 @@ def _candidate_is_eligible(
     )
     if _degraded_candidate_reason(proposal, candidate) is not None:
         return False
-    if gated and summary["owner_link_only"]:
-        return False
     recording_support = summary["recording_support"]
     narrator_agreement = destination == "narrators" and summary["narrator_agreement"]
     field_support = recording_support or narrator_agreement or work_publication
@@ -1045,6 +1095,11 @@ def _candidate_is_eligible(
         and support["local_evidence"] == 0
         and support["independent_provider_correlations"] >= 2
     )
+    # The proposal already proved the sources: two, independent, on the book's
+    # own ISBN, with none naming the current language or a third (#2256).
+    source_language_replacement = destination == "language" and reasons == [
+        LANGUAGE_SOURCES_CONTRADICT_REASON
+    ]
     if (
         (
             not source_evidence_report_only
@@ -1066,6 +1121,7 @@ def _candidate_is_eligible(
             and not decoration_tidy_title
             and not independent_title
             and not source_language_fill
+            and not source_language_replacement
             and support["local_evidence"] != (0 if provider_consensus_title else 1)
         )
         or (
@@ -1139,8 +1195,6 @@ def _eligible_actions(
     packet: ShadowReviewPacket,
     catalogue: PolicyActionCatalogue,
     proposal: dict[str, object],
-    *,
-    gated: bool = True,
 ) -> tuple[PolicyAction, ...]:
     # Packet entry validated the proposal summary and the candidate list.
     # A language conflict is the owner's; respelling a current language as
@@ -1173,7 +1227,7 @@ def _eligible_actions(
                     candidate["assessment"] == "preserves_target"
                     and candidate_action is not None
                     and _candidate_is_eligible(
-                        packet, proposal, candidate, candidate_action, gated=gated
+                        packet, proposal, candidate, candidate_action
                     )
                 ):
                     preservation.append(candidate)
@@ -1197,7 +1251,7 @@ def _eligible_actions(
                 continue
             candidate = _candidate_for_action(proposal, action)
             if candidate is not None and _candidate_is_eligible(
-                packet, proposal, candidate, action, gated=gated
+                packet, proposal, candidate, action
             ):
                 actions.append(action)
     if (
@@ -1452,27 +1506,6 @@ def _compatible_audiobook_publisher(
     )
 
 
-def _owner_link_would_admit(
-    packet: ShadowReviewPacket,
-    catalogue: PolicyActionCatalogue,
-    proposal: dict[str, object],
-) -> str | None:
-    """The candidate only the owner-link gate kept from deciding (#1477, S26).
-
-    Ungated, the engine would select exactly this candidate; gated, it
-    abstained. The decision stays manual and names it as ADR-0092's note.
-    """
-    if not any(
-        cast("_CandidateSummary", value["decision_summary"])["owner_link_only"]
-        for value in cast("list[dict[str, object]]", proposal["candidates"])
-    ):
-        return None
-    ungated = _eligible_actions(packet, catalogue, proposal, gated=False)
-    if len(ungated) != 1 or ungated[0].recommendation != "recommend_candidate":
-        return None
-    return ungated[0].candidate_id
-
-
 def decide_shadow_packet(packet: ShadowReviewPacket) -> ShadowDecisionSet:
     """Select one closed action per proposal without provider execution or writes."""
     if type(packet) is not ShadowReviewPacket:
@@ -1566,12 +1599,6 @@ def decide_shadow_packet(packet: ShadowReviewPacket) -> ShadowDecisionSet:
         else:
             action = _manual_action(catalogue, proposal_id)
             reason = _base_reason(proposal, eligible)
-            would_admit = _owner_link_would_admit(packet, catalogue, proposal)
-            if would_admit is not None:
-                decisions.append(
-                    ShadowDecision.create(action, "owner_link_unqualified", would_admit)
-                )
-                continue
         withheld = _name_rival_withheld(proposal, action)
         if withheld is not None:
             action = _manual_action(catalogue, proposal_id)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,7 +21,13 @@ from mechanical_librarian.application.cover_taste_contract import (
     AdmittedTasteBuildRequest,
     TasteBuildReply,
 )
+from mechanical_librarian.application.cover_taste_judge_contract import (
+    AdmittedTasteJudgeRequest,
+    TasteJudgeReply,
+)
 from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
+from mechanical_librarian.application.reviewer_contracts import QuestionCharge
+from tests.support.question_charges import charged
 from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
     create_transport_test_app,
@@ -44,6 +50,11 @@ class _TasteOpenRouter:
     model: str
     requests: list[AdmittedTasteBuildRequest] = field(default_factory=list)
     answer: object = None
+    # Where a client joins once it writes a profile, so the questions that
+    # check a new one on the owner's picks stay out of it.
+    opened: list[_TasteOpenRouter] | None = None
+    # Which of a pick's two covers each check ends on; abstains by default.
+    verdict: Callable[[AdmittedTasteJudgeRequest], TasteJudgeReply] | None = None
 
     def probe(self) -> OpenRouterAccountStatus:
         return OpenRouterAccountStatus(
@@ -59,9 +70,18 @@ class _TasteOpenRouter:
         )
 
     def run_taste_build(
-        self, _profile: bytes, request: AdmittedTasteBuildRequest
+        self,
+        _profile: bytes,
+        request: AdmittedTasteBuildRequest,
+        *,
+        charge: QuestionCharge,
     ) -> TasteBuildReply:
+        return charged(charge, lambda: self._answer(request))
+
+    def _answer(self, request: AdmittedTasteBuildRequest) -> TasteBuildReply:
         self.requests.append(request)
+        if self.opened is not None and not any(one is self for one in self.opened):
+            self.opened.append(self)
         if isinstance(self.answer, Exception):
             raise self.answer
         return TasteBuildReply(
@@ -76,8 +96,24 @@ class _TasteOpenRouter:
             True,
         )
 
+    def run_taste_judge(
+        self,
+        _profile: bytes,
+        request: AdmittedTasteJudgeRequest,
+        *,
+        charge: QuestionCharge,
+        sent: Callable[[], object] | None = None,
+    ) -> TasteJudgeReply:
+        return charged(charge, lambda: (self.verdict or _abstains)(request))
+
     def close(self) -> None:
         return None
+
+
+def _abstains(_request: AdmittedTasteJudgeRequest) -> TasteJudgeReply:
+    return TasteJudgeReply(
+        '{"decision":"abstain","candidate":null,"confidence":50,"rules":[1]}', True
+    )
 
 
 @dataclass

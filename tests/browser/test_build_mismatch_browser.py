@@ -24,14 +24,14 @@ import pytest
 from argon2 import PasswordHasher
 from playwright.sync_api import Page, Route, ViewportSize, expect, sync_playwright
 
-from tests.browser.test_review_browser import (
+from tests.support.browser_session import (
     _PASSWORD,
     _certificate,
     _closing_context,
     _login,
-    _server,
 )
 from tests.support.ports import ReservedPort
+from tests.support.seeded_review_server import _server
 
 _NEXT_BUILD = "0" * 64
 
@@ -419,7 +419,7 @@ def test_the_reload_a_confirm_re_read_focuses_is_scrolled_into_view(
             "Backup checked.",
             exact=True,
         ).wait_for()
-        readiness = review.locator(":scope > p[role='status']")
+        readiness = review.locator(".activity-permission-check > p[role='status']")
         expect(readiness).to_have_text("Backup checked.")
         shown = readiness.bounding_box()
         assert shown is not None and shown["height"] > 1, shown

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from dataclasses import replace
 
@@ -14,10 +13,10 @@ from mechanical_librarian.application.metadata_policy import (
     PolicyPreviewCover,
     preview_policy,
 )
-from mechanical_librarian.domain import shadow_outcome
 from mechanical_librarian.domain.automatic_decision import (
     audiobook_title_subtitle_bundle,
 )
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
     resolve_policy,
@@ -144,9 +143,8 @@ def test_a_date_precision_option_fills_an_empty_date() -> None:
     assert {"publishedDate"} == set(rows)
     date = rows["publishedDate"]
     assert date.changed
-    assert ("suggested", None, "2025-02-03", "automatic_unqualified") == _result(
-        date.active
-    )
+    # Year fills an empty audiobook date with the year alone (#2992).
+    assert ("projected", None, "2025", None) == _result(date.active)
     # Filled: Automatic writes a value where none is set.
     assert ("projected", None, "2025-02-03", None) == _result(date.draft)
 
@@ -245,7 +243,14 @@ def test_the_preview_shows_a_title_and_subtitle_pair_that_no_longer_binds() -> N
             )
         )
         outcomes = ShadowOutcomeSet.create(
-            case, decisions, policy, 2, report, proposal, media_kind="audiobook"
+            case,
+            decisions,
+            policy,
+            2,
+            report,
+            proposal,
+            media_kind="audiobook",
+            genre_list=starter_genre_list(),
         ).outcomes
         return audiobook_title_subtitle_bundle(
             tuple(
@@ -350,7 +355,14 @@ _FILLABLE = PolicyPreviewCover(False, "fill", None, True)
             ("suggested", "Suggests a confirmed cover", None),
             False,
         ),
-        # No replacement is automatic in this release.
+        # Replaced: Automatic makes a checked replacement; Ask me suggests it.
+        (
+            PolicyPreviewCover(False, "replace", "below_floor", False, True),
+            ("suggested", "Suggests a replacement", "below_floor"),
+            ("projected", "Replaces the current cover", "below_floor"),
+            True,
+        ),
+        # An audiobook's confirmed cover is only ever given a suggestion.
         (
             PolicyPreviewCover(False, "replace", "below_floor", False),
             ("suggested", "Suggests a replacement", "below_floor"),
@@ -422,7 +434,7 @@ def test_a_cover_row_is_words_from_the_stored_stage(
     assert row.draft.current_value in {None, "Has a cover"}
 
 
-def test_ignore_leaves_a_suggested_cover_alone_and_an_audiobook_fill_is_suggested() -> (
+def test_ignore_leaves_a_suggested_cover_alone_and_an_audiobook_cover_is_filled() -> (
     None
 ):
     ignored = _rows(
@@ -443,15 +455,19 @@ def test_ignore_leaves_a_suggested_cover_alone_and_an_audiobook_fill_is_suggeste
         ignored.draft.reason,
     )
 
-    # An audiobook fill is not qualified, so Automatic suggests it as Ask me does.
+    # An admitted recording's empty cover is filled as an ebook's is (#2992).
     audiobook = _rows(
         BUILTIN,
         corroborated_audiobook_report(),
         active=_draft(destinations={"cover_order": "ask"}),
         covers=(_FILLABLE,),
     )["cover"]
-    assert not audiobook.changed
-    assert "Suggests a confirmed cover" == audiobook.draft.desired_value
+    assert audiobook.changed
+    assert "Suggests a confirmed cover" == audiobook.active.desired_value
+    assert ("projected", "Fills the empty cover") == (
+        audiobook.draft.outcome,
+        audiobook.draft.desired_value,
+    )
 
 
 @pytest.mark.parametrize("stage", ("keep", "hold"))
@@ -705,13 +721,13 @@ def _preview_and_stored(
         report,
         proposal,
         media_kind=review.media_kind,
+        genre_list=starter_genre_list(),
     )
     return row.draft, next(
         outcome for outcome in stored.outcomes if outcome.destination == destination
     )
 
 
-@pytest.mark.parametrize("close_link", [False, True], ids=["no_link", "close_link"])
 @pytest.mark.parametrize(
     ("option", "current", "sources", "left_to_owner"),
     (
@@ -747,21 +763,8 @@ def test_the_preview_leaves_a_series_to_the_owner_where_the_stored_outcome_does(
     current: tuple[tuple[str, str], ...],
     sources: tuple[tuple[tuple[str, str], ...], ...],
     left_to_owner: bool,
-    close_link: bool,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Replace never only reorders a recording's series or adds to it (#2230).
-
-    Beside a recording only the owner's link keeps, that stays the reason, and
-    a change Automatic is offered for is left to the owner too (#2220).
-    """
-    if close_link:
-        monkeypatch.setattr(
-            shadow_outcome, "recording_identity_decides", lambda _: False
-        )
-        monkeypatch.setattr(
-            shadow_outcome, "owner_band_recordings", lambda _: {"linked"}
-        )
+    """Replace never only reorders a recording's series or adds to it (#2230)."""
     report = _series_recording(current, *sources)
     row, stored = _preview_and_stored(
         report, _draft({"series": option}, {"series": "automatic"}), "series"
@@ -770,14 +773,10 @@ def test_the_preview_leaves_a_series_to_the_owner_where_the_stored_outcome_does(
     assert row.desired_value
     assert row.desired_value != row.current_value
     assert (row.outcome, row.reason) == (
-        ("suggested", "automatic_unqualified")
-        if left_to_owner
-        else ("suggested" if close_link else "projected", None)
+        ("suggested", "automatic_unqualified") if left_to_owner else ("projected", None)
     )
     assert (stored.disposition, stored.reason_code == "automatic_unqualified") == (
-        ("manual", True)
-        if left_to_owner
-        else ("manual" if close_link else "candidate", False)
+        ("manual", True) if left_to_owner else ("candidate", False)
     )
 
 
@@ -975,52 +974,19 @@ def test_the_preview_leaves_a_field_to_the_owner_where_its_stored_outcome_does(
         assert ("projected", "candidate") == (row.outcome, stored.disposition)
 
 
-@pytest.mark.parametrize(
-    ("case", "held", "sentence"),
-    (
-        (
-            "source",
-            "file_isbn_unqualified",
-            "The file and a source agree on this ISBN, but this way of choosing is not checked yet, so it is left to you.",
-        ),
-        (
-            "page",
-            "file_page_isbn_unqualified",
-            "The file gives this ISBN in its details and on its copyright page, but this way of choosing is not checked yet, so it is left to you.",
-        ),
-    ),
-)
-def test_the_preview_leaves_a_file_stated_isbn_to_the_owner_with_its_value(
-    case: str, held: str, sentence: str
-) -> None:
-    """A held file-stated ISBN reads as the owner's, value and reason shown (#2253)."""
+@pytest.mark.parametrize("case", ("source", "page"))
+def test_the_preview_shows_a_file_stated_isbn_as_written(case: str) -> None:
+    """Preview and stored outcome agree that Automatic fills it (#2898)."""
     from tests.support.proposal_evidence import (
         FILE_STATED_ISBN,
         file_stated_isbn_report,
     )
 
-    report = file_stated_isbn_report(case)
     draft = _draft({"isbn_form": "preserve_exact"}, {"isbn_form": "automatic"})
-    library = report.target.library
-    preview = preview_policy(draft, (library,), {}, _Capture((report,)))
-    (comparison,) = preview.libraries[0].comparisons
-    row = next(field for field in comparison.fields if field.destination == "isbn")
-    _, stored = _preview_and_stored(report, draft, "isbn")
+    row, stored = _preview_and_stored(file_stated_isbn_report(case), draft, "isbn")
 
-    assert ("suggested", FILE_STATED_ISBN, held) == (
-        row.draft.outcome,
-        row.draft.desired_value,
-        row.draft.reason,
-    )
-    assert ("ask", json.dumps(FILE_STATED_ISBN)) == policy_application._cell(
-        row.draft, "automatic"
-    )
-    assert sentence == row.to_data()["draft"]["refusal"]
-    assert ("abstention", held, None) == (
-        stored.disposition,
-        stored.reason_code,
-        stored.candidate_id,
-    )
+    assert ("projected", FILE_STATED_ISBN) == (row.outcome, row.desired_value)
+    assert "candidate" == stored.disposition
 
 
 def test_the_preview_leaves_replacing_an_invalid_isbn_to_the_owner_with_its_value() -> (

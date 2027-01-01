@@ -17,7 +17,6 @@ from typing import Any, cast
 
 import pytest
 import scripts.correctness_sample as correctness
-import scripts.file_isbn_sample as isbn_sample
 import scripts.hardcover_series_sample as series_sample
 import scripts.relaxation_label_sample as relaxation
 
@@ -33,6 +32,7 @@ from tests.support.correctness_stores import (
     SOURCE_TITLE,
     audiobook_tags_store,
     decision_store,
+    one_series_store,
     plain_store,
     tags_add_store,
     title_report,
@@ -112,7 +112,8 @@ def test_a_changed_field_shows_the_decided_value(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("build", "destination", "written"),
     [
-        (two_series_store, "series", ("Slough House #3",)),
+        (one_series_store, "series", ("Slough House #3",)),
+        (two_series_store, "series", ("Slough House #3", "Second Cycle #7")),
         (tags_add_store, "tags", ("Existing", "Espionage")),
         (audiobook_tags_store, "tags", ("First", "Shared", "Second")),
         (
@@ -122,7 +123,8 @@ def test_a_changed_field_shows_the_decided_value(tmp_path: Path) -> None:
         ),
     ],
     ids=[
-        "series-first-membership",
+        "series-one-membership",
+        "series-whole-list",
         "tags-add-keeps-current",
         "audiobook-tags-union",
         "audiobook-tags-add-union",
@@ -134,10 +136,9 @@ def test_a_changed_field_shows_the_value_automatic_writes(
     destination: str,
     written: tuple[str, ...],
 ) -> None:
-    """Not the candidate as proposed: a series candidate writes its first
-    membership, an add keeps the values already there, and an audiobook's
-    tags are the union of its products' tags, an alternative the proposal
-    set does not hold."""
+    """Not the candidate as proposed: an add keeps the values already there,
+    and an audiobook's tags are the union of its products' tags, an
+    alternative the proposal set does not hold."""
     database = tmp_path / "application.sqlite3"
     build(database)
 
@@ -367,7 +368,7 @@ def test_an_output_inside_the_checkout_or_already_present_is_refused(
         correctness.main(
             ["--database", str(database), "--output", str(inside)], io.StringIO()
         )
-    assert checkout.value.code == isbn_sample._INSIDE_CHECKOUT
+    assert checkout.value.code == correctness._INSIDE_CHECKOUT
     assert not inside.exists()
     present = tmp_path / "present.html"
     present.write_text("kept", encoding="utf-8")
@@ -375,7 +376,7 @@ def test_an_output_inside_the_checkout_or_already_present_is_refused(
         correctness.main(
             ["--database", str(database), "--output", str(present)], io.StringIO()
         )
-    assert existing.value.code == isbn_sample._EXISTS
+    assert existing.value.code == correctness._EXISTS
     assert present.read_text(encoding="utf-8") == "kept"
 
 

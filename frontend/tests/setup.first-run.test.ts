@@ -2001,9 +2001,9 @@ describe('shipped first-run setup script', () => {
     const guide = within(remedy).getByRole('link', {
       name: 'Media mounts in the deployment guide',
     })
-    expect(guide).toHaveAttribute(
-      'href',
-      'https://github.com/atabbott/mechanical-librarian/blob/main/docs/operations/deployment.md#media-mounts',
+    // The running build's tag, or main for a build with no tag (#2904).
+    expect(guide.getAttribute('href')).toMatch(
+      /^https:\/\/github\.com\/atabbott\/mechanical-librarian\/blob\/[^/]+\/docs\/operations\/deployment\.md#media-mounts$/,
     )
     expect(guide).toHaveAttribute('rel', 'noreferrer')
     expect(document.querySelectorAll('#setup-main a')).toHaveLength(1)
@@ -2532,6 +2532,128 @@ describe('shipped first-run setup script', () => {
     ).toBe(true)
     return `${target.pathname}${target.search}`
   }
+
+  it.each([
+    [
+      'expired session',
+      () => response({ schema_version: 'review-error-v1', error: { code: 'unauthorized' } }, 401),
+      'Your sign-in expired',
+    ],
+    ['proxy challenge', () => response({}, 401), 'That step was not saved'],
+    ['unavailable workspace', () => response({}, 503), 'That step was not saved'],
+    ['missing workspace', () => response({}, 404), 'That step was not saved'],
+    ['unrelated JSON', () => response({ libraries: [] }), 'That step was not saved'],
+    ['sign-in page', () => new Response('<html>Sign in</html>'), 'That step was not saved'],
+    [
+      'network outage',
+      () => {
+        throw new TypeError('offline')
+      },
+      'That step was not saved',
+    ],
+  ] as const)('keeps the draft on a missing Change route with %s', async (_, answer, message) => {
+    const requests: string[] = []
+    let probe: RequestInit | undefined
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(request)
+        requests.push((init?.method ?? 'GET') + ' ' + url)
+        if (url === '/api/setup/change') return response({ detail: 'Not Found' }, 404)
+        if (url === '/api/v1/review-preparation') {
+          probe = init
+          return answer()
+        }
+        return response(setupState('providers'))
+      }),
+    )
+    const place = stubLocation()
+    runSetup(place)
+    await untickSources()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Hardcover' }))
+    const key = screen.getByLabelText('Hardcover API key')
+    fireEvent.input(key, { target: { value: 'unsaved' } })
+    requests.length = 0
+    fireEvent.click(screen.getByRole('button', { name: 'Change Connect Audiobookshelf' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(message)
+    expect(alert).toBeVisible()
+    expect(probe).toMatchObject({
+      credentials: 'same-origin',
+      redirect: 'error',
+      cache: 'no-store',
+    })
+    expect(probe?.signal).toBeDefined()
+    expect(probe?.body).toBeUndefined()
+    expect(probe?.headers).toBeUndefined()
+    expect(requests).toEqual(['POST /api/setup/change', 'GET /api/v1/review-preparation'])
+    expect(key).toBeInTheDocument()
+    expect(key).toHaveValue('unsaved')
+    expect(place.replace).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['Start', '/api/setup/kick-off'],
+    ['Change Connect Audiobookshelf', '/api/setup/change'],
+  ] as const)('opens Library from %s once another tab finished setup', async (name, route) => {
+    const requests: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(request)
+        requests.push((init?.method ?? 'GET') + ' ' + url)
+        if (url === route) return response({ detail: 'Not Found' }, 404)
+        if (url === '/api/v1/review-preparation')
+          return response({ schema_version: 'review-preparation-v3', libraries: [] })
+        return response(startState())
+      }),
+    )
+    const place = stubLocation()
+    runSetup(place)
+    const control = await screen.findByRole('button', { name })
+    requests.length = 0
+    fireEvent.click(control)
+    await waitFor(() => expect(place.replace).toHaveBeenCalled())
+    expect(landedAt(place)).toBe('/library?lens=all')
+    expect(requests).toEqual(['POST ' + route, 'GET /api/v1/review-preparation'])
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it.each([
+    [404, { detail: 'Not Found' }, 1],
+    [404, { detail: { error: 'invalid_change' } }, 0],
+    [503, { detail: { error: 'unavailable' } }, 0],
+  ] as const)(
+    'keeps Start usable for %i %j without resubmitting',
+    async (status, body, expectedReads) => {
+      let reads = 0
+      const writes: string[] = []
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+          const url = requestUrl(request)
+          if (init?.method === 'POST') {
+            writes.push(url)
+            return response(body, status)
+          }
+          if (url === '/api/v1/review-preparation') {
+            reads += 1
+            return response({}, 503)
+          }
+          return response(startState())
+        }),
+      )
+      const place = stubLocation()
+      runSetup(place)
+      const submit = await screen.findByRole('button', { name: 'Start' })
+      fireEvent.click(submit)
+      expect(await screen.findByRole('alert')).toBeVisible()
+      expect(reads).toBe(expectedReads)
+      expect(submit).not.toHaveAttribute('aria-disabled')
+      expect(writes).toEqual(['/api/setup/kick-off'])
+      expect(place.replace).not.toHaveBeenCalled()
+    },
+  )
 
   it('lands in the library with the preparation run once it is known', async () => {
     const run = `preparation_run_${'a'.repeat(64)}`

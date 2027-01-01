@@ -1,0 +1,21 @@
+{
+  "body": {
+    "apply": null,
+    "library": "ebooks",
+    "schema_version": "review-genre-works-v2",
+    "total": 1,
+    "works": [
+      {
+        "authors": ["Mick Herron"],
+        "connection": "primary",
+        "item_id": "item-0",
+        "review_case_id": "review_case_84fcb83312eacc9056074d3a6427870aaa5d5b857232826706ae427b92bb3664",
+        "title": "Real Tigers",
+        "work_id": "library_work_81cab7f15346040b8e8fa45c8cdb7b651257b497bf404664a7a0e30cbc9c6cff"
+      }
+    ]
+  },
+  "method": "GET",
+  "path": "/api/v1/library/genres/works?library=ebooks&name=f05393f1e46094571a44bcf7b503ff345863cc5d6741add6ddb01da24cd61ed4",
+  "status": 200
+}

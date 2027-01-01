@@ -1172,6 +1172,27 @@ def test_an_imports_rows_project_its_own_entry_and_never_their_links() -> None:
     assert {"identifier_imports", "identifier_import_events"} <= set(_TABLES)
 
 
+def test_a_genre_answer_press_is_one_row_its_works_project_again() -> None:
+    """#1347: a press is one Activity row; each work row it adds names that
+    row again, since the row counts the works reached so far."""
+    key = activity_facts._key
+    connection = sqlite3.connect(":memory:")
+    _, _, pressed = activity_facts._bindings(
+        "genre_answer_applications", {"application_id": "a" * 64}, connection
+    )
+    assert pressed == {("genre_answer_application", "a" * 64)}
+    dependencies, _, candidates = activity_facts._bindings(
+        "genre_answer_application_works",
+        {"application_id": "a" * 64, "connection_name": "abs", "item_id": "i"},
+        connection,
+    )
+    assert dependencies == {key("genre_answer_applications", "a" * 64)}
+    assert candidates == {("genre_answer_application", "a" * 64)}
+    assert {"genre_answer_applications", "genre_answer_application_works"} <= set(
+        _TABLES
+    )
+
+
 # --- Change numbers (#2108) ---------------------------------------------------
 # Each table that changes in place is read from its change numbers: the rows
 # stamped since its last read, with a count check. Every oracle below compares

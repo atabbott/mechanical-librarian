@@ -40,6 +40,16 @@ from mechanical_librarian.application.continuous_field_effects import (
 )
 from mechanical_librarian.application.duplicate_works import DuplicateCandidates
 from mechanical_librarian.application.file_health import FileHealthPage
+from mechanical_librarian.application.genre_answers import (
+    GenreAnswerApplicationRow,
+    GenreAnswerWorkState,
+)
+from mechanical_librarian.application.genre_lists import (
+    GenreListChangeOutcome,
+    GenreListChangeRequest,
+    GenreNameUse,
+    GenreWork,
+)
 from mechanical_librarian.application.identifier_import import IdentifierImportRefused
 from mechanical_librarian.application.metadata_policy import (
     PolicyContentionError,
@@ -88,6 +98,10 @@ from mechanical_librarian.domain.automatic_decision import AutomaticSafetyState
 from mechanical_librarian.domain.description_advice import DescriptionAdviceBinding
 from mechanical_librarian.domain.failure_diagnostics import FailureCategory
 from mechanical_librarian.domain.field_effect import LIST_DESTINATIONS
+from mechanical_librarian.domain.genre_list import (
+    EffectiveGenreList,
+    starter_effective_list,
+)
 from mechanical_librarian.domain.human_decision import (
     HUMAN_DECISION_EVENT_SCHEMA,
     HumanDecision,
@@ -123,6 +137,7 @@ from mechanical_librarian.domain.review_field_classification import (
     ReviewFieldCause,
 )
 from mechanical_librarian.domain.value_flags import report_source_titles, value_flags
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from mechanical_librarian.interfaces.web import StoreOwnerPassword
 from tests.support.activity_seed import seed_activity  # noqa: E402
 from tests.support.owner_verifier import owner_verifier
@@ -326,7 +341,9 @@ class FakeReviewRepository:
         )
         return self.automatic_safety
 
-    def activate_qualified_automatic(self, _updated_at: int) -> str:
+    def activate_qualified_automatic(
+        self, _updated_at: int, _libraries: tuple[str, ...] | None
+    ) -> str:
         # Deliberately refused: the double seals no qualification, so it can
         # never confirm Automatic. Qualified confirmation is proved against
         # the real persisted store.
@@ -487,7 +504,11 @@ class FakeReviewRepository:
             1 if self.policy_transition is None else self.policy_transition.generation,
             tuple(
                 PolicyPreviewLibraryCapture(
-                    library, None, self.current_unapplied_count(library), ()
+                    library,
+                    None,
+                    self.current_unapplied_count(library),
+                    (),
+                    WorkIdentityLevel.IDENTIFIER,
                 )
                 for library in libraries
             ),
@@ -750,8 +771,12 @@ class FakeReviewRepository:
         *,
         cover_consideration_id: str | None = None,
         cover_confirmation: dict[str, object] | None = None,
+        applied: object | None = None,
+        pinned_over: object | None = None,
     ) -> str:
-        del cover_consideration_id
+        del cover_consideration_id, pinned_over
+        # A press's applied answer is the real store's to bind (#1347).
+        assert applied is None
         existing = self.decisions.get(decision.destination)
         if existing is not None:
             return existing
@@ -1282,19 +1307,24 @@ class FakeReviewRepository:
         del review_case_id, consideration_id, decision_id
         return None
 
-    def read_duplicate_candidates(self) -> DuplicateCandidates:
+    def read_duplicate_candidates(
+        self, also: frozenset[tuple[str, str, str]] = frozenset()
+    ) -> DuplicateCandidates:
         # The copies a test sets; a fresh double holds none (#1342).
+        del also
         return self.duplicate_candidates
 
     def read_file_health(
         self,
-        libraries: tuple[tuple[str, str], ...] | None,
+        libraries: tuple[tuple[str, str, str], ...] | None,
         kind: str | None,
         limit: int,
         offset: int,
+        search: str | None = None,
+        library: str | None = None,
     ) -> FileHealthPage:
         # The page a test sets; a fresh double holds none (#1343).
-        self.file_health_reads.append((libraries, kind, limit, offset))
+        self.file_health_reads.append((libraries, kind, limit, offset, search, library))
         return self.file_health
 
     def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]:
@@ -1320,6 +1350,97 @@ class FakeReviewRepository:
             ("works", connection, library, role, form_digest, limit, offset)
         )
         return self.name_works
+
+    # No library holds a genre value and no owner has changed a list (#1347).
+    def read_genre_list(self, library: str) -> tuple[int, EffectiveGenreList]:
+        return 0, starter_effective_list()
+
+    def read_genre_name_uses(self, library: str) -> tuple[GenreNameUse, ...]:
+        return ()
+
+    def read_genre_works(
+        self, library: str, name_token: str, limit: int, offset: int = 0
+    ) -> tuple[int, tuple[GenreWork, ...]]:
+        return 0, ()
+
+    def record_genre_list_change(
+        self,
+        request: GenreListChangeRequest,
+        idempotency_digest: str,
+        created_at: int,
+    ) -> GenreListChangeOutcome:
+        return GenreListChangeOutcome(request.revision + 1, False, 0)
+
+    # With no genre value held, no work is offered to a genre answer press
+    # and none has been pressed (#1347 PR C).
+    def read_genre_answer_listing(
+        self,
+        library: str,
+        token: str,
+        name_key: str,
+        genres: tuple[str, ...] | None,
+        limit: int,
+    ) -> tuple[int, tuple[tuple[str, str, str | None], ...]]:
+        return 0, ()
+
+    def read_genre_held_forms(self, library: str, token: str) -> tuple[str, ...]:
+        return ()
+
+    def genre_answer_application(
+        self,
+        *,
+        idempotency_digest: str | None = None,
+        application_id: str | None = None,
+    ) -> GenreAnswerApplicationRow | None:
+        return None
+
+    def latest_genre_answer_application(
+        self, library: str, name_key: str, genres: tuple[str, ...] | None
+    ) -> GenreAnswerApplicationRow | None:
+        return None
+
+    def begin_genre_answer_application(
+        self, application: GenreAnswerApplicationRow
+    ) -> None:
+        raise AssertionError("no work is offered to a genre answer press here")
+
+    def record_genre_answer_skip(
+        self,
+        application_id: str,
+        work: tuple[str, str],
+        position: int,
+        review_case_id: str | None,
+        outcome: str,
+        recorded_at: int,
+    ) -> None:
+        raise AssertionError("no work is offered to a genre answer press here")
+
+    def genre_answer_work_states(
+        self, application_id: str
+    ) -> tuple[GenreAnswerWorkState, ...]:
+        return ()
+
+    def genre_answer_work_outcome(
+        self, application_id: str, work: tuple[str, str]
+    ) -> tuple[str, str | None] | None:
+        return None
+
+    def genre_answer_hold(self, connection: str, library: str, item: str) -> None:
+        return None
+
+    def current_work_review_case(
+        self, connection: str, library: str, item: str
+    ) -> str | None:
+        return None
+
+    def review_case_genre_list_current(self, review_case_id: str) -> bool:
+        return True
+
+    def genres_ignored(self, library: str) -> bool:
+        return False
+
+    def field_effect_paused(self) -> bool:
+        return False
 
 
 class FakePreparation:

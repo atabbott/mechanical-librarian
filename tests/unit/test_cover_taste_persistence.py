@@ -11,6 +11,7 @@ import hashlib
 import json
 import sqlite3
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -44,6 +45,7 @@ from mechanical_librarian.application.cover_taste_inputs import (
 from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessApplicationError,
 )
+from mechanical_librarian.application.reviewer_contracts import QuestionCharge
 from mechanical_librarian.domain.cover_automatic_decision import (
     SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
 )
@@ -58,6 +60,7 @@ from mechanical_librarian.domain.human_decision import COVER_SELECTION_AUTHORITY
 from tests.support.cover_selections import ALL_COVER_POINTERS, ALL_COVER_SELECTIONS
 from tests.support.cover_taste import canonical, stored_preview
 from tests.support.ledger_copies import assert_ledger_copies
+from tests.support.question_charges import LedgerCharge, RecordingCharge, charged
 
 DAY = 86_400
 NOW = 10 * DAY + 100
@@ -415,6 +418,9 @@ def test_ceiling_counts_before_dispatch_including_failures(repository) -> None:
     requests = lambda: repository._connection.execute(  # noqa: E731
         "SELECT requests,stopped FROM reviewer_task_requests"
     ).fetchall()
+    # A claim counts nothing; its question's charge does as it is sent.
+    assert requests() == []
+    _send(repository)
     assert requests() == [(1, None)]
     store.fail(first, NOW, "unavailable")
     retry = store.request_retry(first, NOW, 2)
@@ -422,6 +428,7 @@ def test_ceiling_counts_before_dispatch_including_failures(repository) -> None:
     # Idempotent on the failed build.
     assert store.request_retry(first, NOW, 2) == retry
     assert store.claim(retry, NOW, "m/x", 2) is None
+    _send(repository)
     assert requests() == [(2, None)]
     store.fail(retry, NOW, "invalid_output")
     third = store.request_retry(retry, NOW, 2)
@@ -430,6 +437,15 @@ def test_ceiling_counts_before_dispatch_including_failures(repository) -> None:
     build = store.read()["build"]
     assert build == {"build_id": third, "failure": "ceiling", "retry_after": 11 * DAY}
     assert requests() == [(2, None)]
+
+
+def _send(repository) -> None:
+    """One build question sent: its charge opened and settled."""
+    charge = LedgerCharge(
+        repository.reviewer_access_store(), "cover_taste_build", lambda: NOW, 2
+    )
+    charge.open(None)
+    charge.settle(None)
 
 
 def test_a_retry_names_only_the_latest_failed_build(repository) -> None:
@@ -490,21 +506,25 @@ class _Access:
 
 
 class _Client:
+    """One taste build question; its charge, from `charging`, opens just
+    before it is sent (ADR-0120)."""
+
     def __init__(self, answer: object, check=lambda: None) -> None:
         self.answer = answer
         self.check = check
         self.closed = False
         self.calls = 0
+        self.charging: Callable[[], QuestionCharge] = RecordingCharge
 
     def run_taste_build(self, _profile: bytes, _request: object) -> TasteBuildReply:
+        return charged(self.charging(), self._answer)
+
+    def _answer(self) -> TasteBuildReply:
         self.calls += 1
         self.check()
         if isinstance(self.answer, Exception):
             raise self.answer
         return self.answer  # type: ignore[return-value]
-
-    def take_check(self) -> None:
-        pass
 
     def close(self) -> None:
         self.closed = True
@@ -534,9 +554,18 @@ def _sources() -> tuple[TasteDecisionSource, ...]:
     )
 
 
+def _ledger(repository, client: object, now: int) -> None:
+    """Charge the client's questions in the library's own ledger."""
+    if isinstance(client, _Client):
+        client.charging = lambda: LedgerCharge(
+            repository.reviewer_access_store(), "cover_taste_build", lambda: now, LIMIT
+        )
+
+
 def _service(repository, client: object, now: int = NOW) -> CoverTasteBuildService:
     store = _store(repository)
     store.decisions = _sources  # type: ignore[method-assign]
+    _ledger(repository, client, now)
     return CoverTasteBuildService(
         lambda: store,
         _Access(client),  # type: ignore[arg-type]
@@ -608,20 +637,44 @@ def test_a_build_that_raises_still_announces_its_end(repository) -> None:
 
 def test_a_build_whose_check_another_question_took_is_never_counted(repository) -> None:
     """While its service is out of credit, a build whose turn another question
-    took ends unsent and uncounted, and can be tried again (#2817)."""
+    took is refused unsent as its charge opens, uncounted, and can be tried
+    again (#2817, ADR-0120)."""
     _Seed(repository).many(25)
     client = _Client(_VALID, lambda: pytest.fail("nothing is sent"))
-
-    def taken() -> None:
-        raise ReviewerAccessApplicationError("quota_exhausted")
-
-    client.take_check = taken  # type: ignore[method-assign]
-    _service(repository, client).wake(NOW)
+    service = _service(repository, client)
+    client.charging = lambda: RecordingCharge(
+        refuse=ReviewerAccessApplicationError("quota_exhausted")
+    )
+    service.wake(NOW)
     assert _state(repository) == [("cadence", "failed", "unavailable")]
     assert client.closed
     assert (
         repository._connection.execute(
             "SELECT requests FROM reviewer_task_requests WHERE task='cover_taste_build'"
+        ).fetchall()
+        == []
+    )
+
+
+def test_a_build_refused_at_its_daily_limit_as_its_charge_opens_ends_ceiling(
+    repository,
+) -> None:
+    """A build that passed its claim but is refused at its daily limit as its
+    charge opens was never sent: it ends `ceiling`, not `unknown_charge`,
+    the day is not stopped and nothing more is counted (ADR-0120)."""
+    _Seed(repository).many(25)
+    client = _Client(_VALID, lambda: pytest.fail("nothing is sent"))
+    service = _service(repository, client)
+    client.charging = lambda: RecordingCharge(
+        refuse=ReviewerAccessApplicationError("daily_limit")
+    )
+    service.wake(NOW)
+    assert _state(repository) == [("cadence", "failed", "ceiling")]
+    assert client.closed
+    assert (
+        repository._connection.execute(
+            "SELECT requests,stopped FROM reviewer_task_requests "
+            "WHERE task='cover_taste_build'"
         ).fetchall()
         == []
     )
@@ -635,11 +688,12 @@ def test_a_build_its_own_ceiling_refuses_leaves_the_services_check(repository) -
     store.schedule(NOW, True, LIMIT)
     first = store.pending()
     assert first is not None and store.claim(first, NOW, "m/x", LIMIT) is None
+    _send(repository)
     store.fail(first, NOW, "unavailable")
     store.request_retry(first, NOW, LIMIT)
     client = _Client(_VALID, lambda: pytest.fail("nothing is sent"))
-    client.take_check = lambda: pytest.fail("the check is spent")  # type: ignore[method-assign]
     service = _service(repository, client)
+    client.charging = lambda: pytest.fail("the check is spent")
     service._daily_limit = 1
     service.wake(NOW)
     assert _state(repository)[-1] == ("retry", "failed", "ceiling")
@@ -787,9 +841,13 @@ def test_the_first_wake_after_a_restart_ends_a_left_running_build(repository) ->
     service.wake(NOW + 30)
     assert _state(repository) == [("cadence", "failed", "interrupted")]
     assert client.closed is False
-    assert repository._connection.execute(
-        "SELECT requests FROM reviewer_task_requests"
-    ).fetchall() == [(1,)]
+    # The interrupted build was never sent, so nothing counts (ADR-0120).
+    assert (
+        repository._connection.execute(
+            "SELECT requests FROM reviewer_task_requests"
+        ).fetchall()
+        == []
+    )
 
 
 def _real_sources(digests: list[str]) -> tuple[TasteDecisionSource, ...]:
@@ -942,14 +1000,17 @@ class _FailingWrites:
 def test_a_lost_write_after_claim_never_leaves_the_build_running(
     repository, answer, method, failure, stopped
 ) -> None:
-    """The request was counted at claim; the build ends at once, not at restart."""
+    """The request was counted as it was sent; the build ends at once, not
+    at restart."""
     _Seed(repository).many(25)
     store = _store(repository)
     store.decisions = _sources  # type: ignore[method-assign]
     failing = _FailingWrites(store, method)
+    client = _Client(answer)
+    _ledger(repository, client, NOW)
     service = CoverTasteBuildService(
         lambda: failing,  # type: ignore[arg-type,return-value]
-        _Access(_Client(answer)),  # type: ignore[arg-type]
+        _Access(client),  # type: ignore[arg-type]
         lambda _digest: _PAYLOAD,
         daily_limit=LIMIT,
         clock=lambda: NOW,

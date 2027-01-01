@@ -239,10 +239,101 @@ PINNED: dict[int, tuple[str, int]] = {
     # decided as the same value (#2250; fixed-conservative-v64 and shadow
     # decision policy v39).
     70: ("378607e27f38334f16a9dcce9cb89d8cb3967ea9b7676be824538272cba9c21b", 2250),
+    # A preparation run can record that a save added a metadata source to a
+    # library as its cause (#1495).
+    71: ("924ad727ec6d410f3a4909de8cd11ad06c3858c9989331d205f8da767229e0e0", 1495),
+    # A source listing one book twice is not a second work; authors are
+    # compared person by person; the book's own longer title and a narrator
+    # tag joining the names no longer ask (#2901; fixed-conservative-v65).
+    72: ("a33832b34ce9cc97caeea919ca5d07e79e17d9d9dc59bc3135ead0d820966b45", 2901),
+    # An ebook's language no source names is replaced by the one they all name
+    # (#2256; fixed-conservative-v66, shadow decision policy v40). An empty
+    # ebook ISBN the file states is written without its own record, and an
+    # unaccepted recording's format-only genres take the one offered list
+    # (#2898). An ebook offered several series is left to the owner (#2932).
+    73: ("4f5ea74561ee63c4e462e15df7cbc58d2be54989a1da8b50e39b9761a0de6a99", 2256),
+    # An empty description or genre list the Book matching level fills is decided
+    # by the live set, and a short catalogue note is never the description chosen
+    # (#2899; shadow decision policy v41). Authors are offered in the order and
+    # capitals Audiobookshelf keeps: the names a book has stay as they are and
+    # new names follow (#2880, #2884; fixed-conservative-v67).
+    74: ("2feea6669d26188bce20277614a0fc43e21ace43d16f1c032f6a4f3e988e1191", 2899),
+    # The genres offered to the owner are read through the shipped starter
+    # list, whose version joins the digest (#1347; fixed-conservative-v68). One
+    # proven record fills an empty series, description or genres field, and the
+    # refusals it adds decide those fields again (#1311). An empty series takes
+    # the one the evidence agrees on (#1746, #1748).
+    75: ("803ffd1a3b5313ce555bb260fc79d66ba8a8f1ba3f9a14b8aab823f7d606504a", 1347),
+    # A record an owner's link keeps decides like any other match, so the
+    # link's own outcomes, reason and note are gone (#2893).
+    76: ("aa0b578162776b3d5d91ea89701169435f5010a48fce44ee66acd0c9e758bee0", 2893),
+    # The genre names each report holds or is sent, and the list revision a
+    # set read under an owner's changes was read under (#1347).
+    77: ("2b7389b5dfcc62b79a0c8312902d180e532de909d27b272fad27fad4aa276a7a", 1347),
+    # Where the monthly limit stands, each question's largest worst case, the
+    # unconfirmed run that pauses a service, and the codes of a question left
+    # out at the limit (#2278).
+    78: ("5fcdf614079898762387826c1043bec90ff49d51046336c046e7e559c5c04fa3", 2278),
+    # Automatic reads genres through the genre list, and the F46 record names
+    # Tidy and add's audiobook renames (#1347).
+    79: ("08db7d14ff32d42624ddd00fc3a8138eebf9ae79f04285cbdba0f8264f5e6821", 1347),
+    # A Hardcover genre is read from its readers' votes, which the report keeps
+    # (#1347; metadata-report-v96, fixed-conservative-v70).
+    80: ("4c4ffbef313dd20fe98a8594691a8ca6848c9035895e12c74cea18e45e9bc56a", 1347),
+    # Tidy and add also acts where no source offers the book a genre (#1347).
+    81: ("c8c2d88ec11684f999559b0249677b58c13336b7fef8af83b998d20790338fee", 1347),
+    # That tidy no longer waits for a candidate limit (#2983).
+    82: ("2f2c8eed9e73af1c31a9c2d335a19724887b92cb4b163ee82dc8e634dc8a8530", 2983),
+    # Automatic makes the cover replacements the replay checked (#1418).
+    83: ("15f4fcba4e77ec1b81a9b8d78c86078032bae789e2daf4262b5debfc07513ad9", 1418),
+    # The taste profile switches covers once its owner turns it on (#1418).
+    84: ("8341ed205b554df4b973b84ee4ddd7ebf0a181d727aa58ebce5671e02fabebf9", 1418),
+    # Ebooks and audiobooks share ten automatic rules (#2992;
+    # fixed-conservative-v71, deterministic-shadow-decision-policy-v46). An
+    # ebook title is kept when one source disagrees or nothing else is offered
+    # (#2999), and a series the book's own title names fills an empty field
+    # (#3000).
+    85: ("e24230d81844f4e80ff16dfaae662db3b85e9cecbdf7b2e18943f867391edc10", 2992),
+    # A source's own placeholder is never an ebook's description (#3015;
+    # deterministic-shadow-decision-policy-v47).
+    86: ("c84a16a3b9e440eff7d744032e028a7e67b5a230099f60f1b4fe75b6cb1765e4", 3015),
+    # An owner's answer still to be written is carried to a review that offers
+    # no choice, and its field asks again where it cannot be (#3013).
+    87: ("5eaa30264efc04a2532e988f82560601f9c0fa55e25067a69c4e04c8348e974c", 3013),
+    # A manual revision: an ebook's own ISBN record proves it when only the
+    # writing of its title or authors differs (#2998).
+    88: ("5eaa30264efc04a2532e988f82560601f9c0fa55e25067a69c4e04c8348e974c", 2998),
+    # A manual revision: a title marked as an extract or a teaser is not proven
+    # by the whole book's record (#2998).
+    89: ("5eaa30264efc04a2532e988f82560601f9c0fa55e25067a69c4e04c8348e974c", 2998),
+    # A record of another book than the linked one decides nothing (#2936), a
+    # variant word counts only as an edition label (#3004), two proven series
+    # that differ ask (#3014), an unusable source name is left out (#2948), and
+    # a finished work holds the Book matching level it ended under (#2927;
+    # fixed-conservative-v72, deterministic-shadow-decision-policy-v48). A
+    # title, subtitle or series only the wider Book matching offers asks in
+    # Attention and Library as on its page (#3050).
+    90: ("b353034bb56457a16adbe5760149df06e4ecafb4116197c3ab54691e49ced1f7", 3014),
+    # Automatic leaves an audiobook's ASIN to the owner when the record is of
+    # another version of the recording (#3059;
+    # deterministic-shadow-decision-policy-v49).
+    91: ("1abfe0ace9e12a14fbbea06055ed4ef1f8c115879d3afa46f409374712df5be3", 3059),
+    # An ebook's own ISBN record proves it by its main title and authors,
+    # whatever text stands around the title (#3075), and any title that names
+    # Booktrack leaves the ASIN to the owner, not only "Booktrack Edition"
+    # (#3079; deterministic-shadow-decision-policy-v50).
+    92: ("31aad24975249bd1b527c365180fd09b85143dacf24d265602b610b73b22f175", 3075),
+    # Titles that differ only in added text are settled (#3076;
+    # fixed-conservative-v73), and an ebook with no series gets every series of
+    # the one list, while a series one source names after an author's universe
+    # asks (#3074; both deterministic-shadow-decision-policy-v51).
+    93: ("f92d1de2513efe2986b82c35c730e693b064f35a48f01ddb44718bdeb4aebb3c", 3076),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
     1: ("7954960ed0b45756d7745c3c92ec2637b34f279e8790836c9e1d8666a0010421", 2149),
+    # The genre names' token index (#1347).
+    2: ("d4c844ec640244dc7a1c17863001f0d09ec7356c35384312c5eb6bceaa8344a1", 1347),
 }
 
 _DOMAIN = "mechanical_librarian.domain."
@@ -261,6 +352,7 @@ DERIVED: frozenset[tuple[str, str]] = frozenset(
     {
         (_DOMAIN + "proposal_set", "PROPOSAL_SCHEMA"),
         (_DOMAIN + "proposal_set", "POLICY_VERSION"),
+        (_DOMAIN + "starter_genres", "STARTER_GENRE_LIST_VERSION"),
         (_DOMAIN + "review_case", "REVIEW_CASE_SCHEMA"),
         (_DOMAIN + "review_case", "LEVEL_OFFER_SCHEMA"),
         (_DOMAIN + "level_proposal_set", "LEVEL_PROPOSAL_SET_SCHEMA"),
@@ -326,6 +418,12 @@ NEITHER: frozenset[tuple[str, str]] = frozenset(
         ),
         (_APPLICATION + "review_web", "REVIEW_ATTENTION_SCHEMA"),
         (_APPLICATION + "review_web", "REVIEW_LIBRARY_SCHEMA"),
+        (_APPLICATION + "genre_lists", "REVIEW_GENRE_LIST_SCHEMA"),
+        (_APPLICATION + "genre_lists", "REVIEW_GENRE_UNKNOWN_SCHEMA"),
+        (_APPLICATION + "genre_lists", "REVIEW_GENRE_SEARCH_SCHEMA"),
+        (_APPLICATION + "genre_lists", "REVIEW_GENRE_WORKS_SCHEMA"),
+        (_APPLICATION + "genre_lists", "GENRE_LIST_CHANGE_SCHEMA"),
+        (_APPLICATION + "genre_answers", "GENRE_ANSWER_APPLICATION_SCHEMA"),
         (_APPLICATION + "review_web", "REVIEW_REPORT_DETAIL_SCHEMA"),
         (
             _APPLICATION + "continuous_field_effects",
@@ -654,7 +752,7 @@ def test_every_index_of_the_build_is_classified_from_sqlite() -> None:
     finally:
         connection.close()
     assert plain == build.plain_indexes
-    assert len(plain) == 27
+    assert len(plain) == 28
     assert derived - plain == {
         "cover_taste_judgements_pair",
         "review_preparation_presentation_recent",

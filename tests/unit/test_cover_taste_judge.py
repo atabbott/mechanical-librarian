@@ -26,12 +26,14 @@ from mechanical_librarian.application.cover_taste_judge_contract import (
     TasteJudgeReply,
 )
 from mechanical_librarian.application.review_web import RecordHumanDecision
+from mechanical_librarian.application.reviewer_contracts import QuestionCharge
 from mechanical_librarian.domain.cover_taste import (
     TASTE_JUDGE_MAX_ALTERNATIVES,
 )
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support.cover_taste import _Library, _version
 from tests.support.cover_taste_library import WORKS, _library, _took_over_for_owner
+from tests.support.question_charges import LedgerCharge, RecordingCharge, charged
 
 NOW = 10_000
 JUDGED = {
@@ -86,11 +88,13 @@ def _hold_for_owner(library: _Library, item: str, active: bool) -> None:
 
 
 class _Client:
-    """Keeps a current cover, else chooses the first alternative it was sent."""
+    """Keeps a current cover, else chooses the first alternative it was sent,
+    each question charged by `charging` as it is sent (ADR-0120)."""
 
     def __init__(self) -> None:
         self.requests: list[AdmittedTasteJudgeRequest] = []
         self.closed = 0
+        self.charging: Callable[[], QuestionCharge] = RecordingCharge
 
     def run_taste_judge(
         self,
@@ -98,6 +102,14 @@ class _Client:
         request: AdmittedTasteJudgeRequest,
         *,
         sent: Callable[[], object] | None = None,
+        owner: bool = False,
+    ) -> TasteJudgeReply:
+        return charged(self.charging(), lambda: self._answer(request, sent))
+
+    def _answer(
+        self,
+        request: AdmittedTasteJudgeRequest,
+        sent: Callable[[], object] | None,
     ) -> TasteJudgeReply:
         if sent is not None:
             sent()
@@ -126,9 +138,6 @@ class _Client:
             True,
         )
 
-    def take_check(self) -> None:
-        pass
-
     def close(self) -> None:
         self.closed += 1
 
@@ -140,7 +149,13 @@ class _Access:
     def current_taste_judge_model(self) -> str | None:
         return "example/vision"
 
-    def open_taste_judge(self):
+    def suggestions_cleared(self, due: int) -> bool:
+        return True
+
+    def no_suggestions_due(self) -> None:
+        return None
+
+    def open_taste_judge(self, *, cleared: bool = False):
         return "openrouter", "example/vision", b"profile", self.client
 
     def counting(self, _task: str) -> Callable[[], None]:
@@ -149,6 +164,12 @@ class _Access:
 
 def _judge(library: _Library, client: _Client) -> CoverTasteJudgeService:
     store = library.repository.cover_taste_judge_store()
+    client.charging = lambda: LedgerCharge(
+        library.repository.reviewer_access_store(),
+        "cover_taste_judge",
+        lambda: NOW,
+        50,
+    )
     return CoverTasteJudgeService(
         lambda: store,
         _Access(client),  # type: ignore[arg-type]  # reason: the two methods the service reads

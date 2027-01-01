@@ -51,11 +51,14 @@ from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     _automatic_decision_value,
 )
+from mechanical_librarian.adapters.persistence.genre_lists import proposal_genre_list
+from mechanical_librarian.adapters.persistence.level_live_set import (
+    target_level,
+)
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     case_level_unreconciled,
     current_level_offer,
     stored_level_offer_documents,
-    target_level,
 )
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     answer_written_sql,
@@ -90,7 +93,9 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     asked_again_document_sql,
     carry_deferred_sql,
     carry_waiting_sql,
+    cover_read_again_sql,
     library_edit_held_sql,
+    lost_answer_sql,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     _FIELD_EFFECT_COMPANION_DECISION_SQL,
@@ -552,7 +557,8 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
         C2b-28); each the owner withdrew beside Automatic's decision on the
         case, which then settles nothing (`_withdrawn_automatic_sql`); each
         the question check asks again here (`asked_again_sql`), with why and
-        the earlier answer (`asked_again_document_sql`), or left
+        the earlier answer (`asked_again_document_sql`), and whether its write
+        was lost with nothing to choose (`lost_answer_sql`, #3013), or left
         waiting for a plan or a Resume (`carry_waiting_sql`, ADR-0108); the
         record answer's decision for each the check put off here while its
         plan is in flight and that is not yet written, covers included, which
@@ -568,6 +574,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             "own_answer_destinations": [],
             "asked_again_destinations": [],
             "asked_again_answers": [],
+            "lost_answer_destinations": [],
             "carry_waiting_destinations": [],
             "put_off_decision_documents": [],
         }
@@ -579,6 +586,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             offered,
             own,
             asked_again,
+            lost,
             waiting,
             put_off,
             answer_id,
@@ -595,6 +603,11 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             + _read_as_own_sql("held", ":case", "held.destination")
             + ","
             + asked_again_document_sql("held", ":case", "held.destination")
+            + ",EXISTS (SELECT 1 FROM review_case_field_facts lost_field "
+            "WHERE lost_field.review_case_id=:case "
+            "AND lost_field.destination=held.destination "
+            "AND lost_field.has_owner_decision_actions=0) AND "
+            + lost_answer_sql("held", ":case")
             + ","
             + carry_waiting_sql("held", ":case")
             + ",(SELECT put_off.document FROM human_decisions put_off "
@@ -624,6 +637,8 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                         sort_keys=True,
                     )
                 )
+                if lost:
+                    states["lost_answer_destinations"].append(destination)
             if waiting and destination != "cover":
                 states["carry_waiting_destinations"].append(destination)
             if put_off is not None:
@@ -817,6 +832,12 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                 raise MetadataReportError("review case snapshot is unavailable")
             return (), ()
         proposal = self._documents.proposal(row[0])
+        _, genre_list = proposal_genre_list(
+            self._connection,
+            proposal.proposal_set_id,
+            report.target.library,
+            self._documents,
+        )
         # Outcome ids repeat across generations, so each decision binds to the
         # outcome set of its own generation (#1575).
         sources = {
@@ -834,6 +855,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                     report,
                     proposal,
                     sources[(decision.policy_generation, decision.source_outcome_id)],
+                    genre_list,
                 )
                 if type(value) is not dict:
                     raise FieldEffectError("authority_binding")
@@ -850,6 +872,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                     report,
                     proposal,
                     sources[(decision.policy_generation, decision.source_outcome_id)],
+                    genre_list,
                 )
             except (KeyError, ValueError, FieldEffectError):
                 continue
@@ -1316,9 +1339,10 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
         """Each destination whose decision cannot be replaced now, with the
         decisions whose write is checked; none while one is in flight (#2611)."""
         # An owner's own recorded decision is superseded by the next one. Only
-        # an in-flight effect blocks scalar replacement; verified cover effects
-        # remain closed because their incumbent artifact is not a new selectable
-        # target. `record_human_decision` enforces this exact boundary on write.
+        # an in-flight effect blocks scalar replacement; a verified cover effect
+        # does too until the book is read again, because the comparison still
+        # shows the cover it replaced. `record_human_decision` enforces this
+        # exact boundary on write.
         rows = self._connection.execute(
             "SELECT DISTINCT recorded.destination,recorded.decision_id,"
             "effect.state<>'verified' FROM ("
@@ -1340,9 +1364,10 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             + _FIELD_EFFECT_COMPANION_DECISION_SQL
             + "=recorded.decision_id) "
             "WHERE effect.state IN ('claimed','applying','reconciling') OR "
-            "(effect.state='verified' AND recorded.destination='cover') "
-            "ORDER BY recorded.destination,recorded.decision_id",
-            (review_case_id,) * 4,
+            "(effect.state='verified' AND recorded.destination='cover' AND NOT "
+            + cover_read_again_sql("?", "recorded.decision_id", "effect")
+            + ") ORDER BY recorded.destination,recorded.decision_id",
+            (review_case_id,) * 5,
         ).fetchall()
         if any(type(row[0]) is not str for row in rows):
             raise MetadataReportError("review attention is unavailable")

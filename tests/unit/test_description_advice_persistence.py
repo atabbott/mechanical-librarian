@@ -859,7 +859,7 @@ def test_a_matching_check_reuses_description_advice_and_makes_no_model_request(
 
     # One an earlier day's limit left out keeps saying so: only a preparation
     # that may ask asks it again (#2798).
-    def limited(_identity):
+    def limited(_identity, *, owner=False):
         raise ReviewerAccessApplicationError("daily_limit")
 
     access.dispatch_description_rewrite = limited
@@ -1227,8 +1227,12 @@ def test_an_owner_choice_records_its_question(tmp_path):
     5): the advice request it was advised for and the description the case
     read. The record holds the same halves, and the check asks the same
     question of the case."""
+    from mechanical_librarian.adapters.persistence.description_advice import (
+        description_request_digests,
+    )
     from mechanical_librarian.domain.decision_question import DecisionQuestion
     from mechanical_librarian.domain.human_decision import case_target_part
+    from mechanical_librarian.domain.metadata_report import MetadataReport
     from mechanical_librarian.domain.review_case import ReviewCase
     from tests.support.description_advice import _prepared
 
@@ -1258,20 +1262,63 @@ def test_an_owner_choice_records_its_question(tmp_path):
     )
     # The check asks the same question of this case, and the field offers
     # the owner a choice.
-    assert store.carry_question(ReviewCase.from_json(document)) == (
-        DecisionQuestion(candidate.request_digest, target),
-        True,
+    case = ReviewCase.from_json(document)
+    asked = (DecisionQuestion(candidate.request_digest, target), True)
+    assert store.carry_question(case, candidate.request_digest) == asked
+    # An answer to an earlier release's wording is asked under its own; one
+    # to another question is not (#2973).
+    report = MetadataReport.from_json(
+        repository._connection.execute(
+            "SELECT document FROM metadata_reports WHERE report_id=?",
+            (binding.report_id,),
+        ).fetchone()[0]
     )
+    current, *earlier = description_request_digests(
+        report, store.current_settings().cleanup()
+    )
+    assert current == candidate.request_digest and earlier
+    for digest in earlier:
+        assert store.carry_question(case, digest) == (
+            DecisionQuestion(digest, target),
+            True,
+        )
+    assert store.carry_question(case, "0" * 64) == asked
+
+
+@pytest.mark.parametrize("origin", ["human", "automatic_policy"])
+@pytest.mark.parametrize("listed", [True, False], ids=["listed", "left_out"])
+def test_a_decision_writes_after_a_rewording_that_lists_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, origin: str, listed: bool
+):
+    """Advice stays current, and its decision writes, once a release rewords
+    the instruction and lists the one it answered; without that it is stale
+    (#2973, ADR-0108, ADR-0115)."""
+    from mechanical_librarian.domain.field_effect import FieldEffectError
+    from tests.support.description_advice import _prepared
+    from tests.support.description_wording import reword
+
+    _, store, binding, candidate, _ = _prepared(
+        tmp_path, automatic=origin == "automatic_policy"
+    )
+    decision = store.admit(candidate.candidate_id, binding, origin, "a" * 64, 11)
+    written = store.authority_value(decision)
+    reword(monkeypatch, listed=listed)
+    assert store.read(binding.review_case_id)["current"] is listed
+    if listed:
+        assert store.authority_value(decision) == written
+    else:
+        with pytest.raises(FieldEffectError, match="authority_binding"):
+            store.authority_value(decision)
 
 
 def test_a_recording_admission_refusal_asks_no_description_question():
     """An audiobook whose recording is not admitted has no advice request,
     so a chosen description has no question to be carried against."""
     from mechanical_librarian.adapters.persistence.description_advice import (
-        description_request_digest,
+        description_request_digests,
     )
     from mechanical_librarian.domain.description_advice import DescriptionPreferences
     from tests.support.audiobook_synopsis import synopsis_report
 
     with pytest.raises(ValueError, match="recording admission"):
-        description_request_digest(synopsis_report(), DescriptionPreferences())
+        description_request_digests(synopsis_report(), DescriptionPreferences())

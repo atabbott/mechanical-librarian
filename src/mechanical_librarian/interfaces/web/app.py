@@ -62,12 +62,14 @@ from pydantic import (
     StrictInt,
     StrictStr,
     TypeAdapter,
+    ValidationError,
     create_model,
     model_validator,
 )
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Message, Receive, Scope, Send
 
+from mechanical_librarian._version import REPOSITORY, release_tag, source_commit
 from mechanical_librarian.application.configuration import ReviewWebConfiguration
 from mechanical_librarian.application.contained_reviewer_contract import (
     CoverUnavailableReason,
@@ -89,6 +91,20 @@ from mechanical_librarian.application.file_health import (
     FILE_HEALTH_PAGE_SIZE,
     MAX_FILE_HEALTH_AUTHORS,
     ReviewFileHealthSchemaVersion,
+)
+from mechanical_librarian.application.genre_answers import (
+    GenreAnswerApplicationSchemaVersion,
+    GenreAnswerRefused,
+    GenreAnswerRequest,
+)
+from mechanical_librarian.application.genre_lists import (
+    GenreListChangeRequest,
+    GenreListChangeSchemaVersion,
+    GenreListRefused,
+    ReviewGenreListSchemaVersion,
+    ReviewGenreSearchSchemaVersion,
+    ReviewGenreUnknownSchemaVersion,
+    ReviewGenreWorksSchemaVersion,
 )
 from mechanical_librarian.application.live_updates import (
     LiveUpdateCapacityError,
@@ -134,6 +150,8 @@ from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessRepositoryError,
     ReviewerAccessView,
     ReviewerLabAccessView,
+    ReviewerSpendingView,
+    TestedDescriptionModel,
 )
 from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterPublicFailure,
@@ -186,7 +204,6 @@ from mechanical_librarian.domain.review_field_classification import (
 from mechanical_librarian.domain.reviewer_access import (
     AnthropicFamily,
     CoverModelMetadata,
-    DescriptionModelMetadata,
     LabEngine,
     OpenAIFamily,
     OpenRouterModelId,
@@ -196,11 +213,13 @@ from mechanical_librarian.domain.upgrade_notice import (
     RESET_WORD_CHARACTERS_MAX,
     RESET_WORDS_MAX,
     UPGRADE_NOTICE_SCHEMA,
+    ChangedOption,
     UpgradeNoticeSchemaVersion,
 )
 from mechanical_librarian.domain.value_flags import ValueFlagDestination, ValueFlagRule
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from mechanical_librarian.interfaces.web import (
+    file_census,
     find_this_book,
     identifier_import,
     live_stream,
@@ -516,9 +535,19 @@ class _OwnerSettingsBody(_ClosedModel):
         return self
 
 
+class _RunningBuild(_ClosedModel):
+    """What Settings says is running: `version` only for a tagged release."""
+
+    version: str | None
+    commit: str | None
+    source_url: str
+    licence_url: str
+
+
 if TYPE_CHECKING:
     # The checker reads each copy as its domain model, which has every field
-    # the copy has.
+    # the copy has but the Settings view's `running`, which `_settings_response`
+    # adds as a plain dictionary.
     _OwnerSettingsDocumentCopy = OwnerSettingsDocument
     _SettingsViewCopy = SettingsView
     _DescriptionCandidateCopy = DescriptionAdviceCandidate
@@ -528,7 +557,10 @@ else:
         OwnerSettingsDocument, _OwnerSettingsBody
     )
     _SettingsViewCopy = _browser_copy(
-        SettingsView, _ClosedModel, document=(_OwnerSettingsDocumentCopy, ...)
+        SettingsView,
+        _ClosedModel,
+        document=(_OwnerSettingsDocumentCopy, ...),
+        running=(_RunningBuild, ...),
     )
     _DescriptionCandidateCopy = _browser_copy(
         DescriptionAdviceCandidate, _StoredDocumentCopy
@@ -538,9 +570,26 @@ else:
     )
 
 
+def _running_build() -> _RunningBuild:
+    """The release this process runs, else its commit, and that source's address."""
+    tag = release_tag()
+    commit = source_commit()
+    source = tag or commit or "main"
+    return _RunningBuild(
+        version=None if tag is None else tag.removeprefix("v"),
+        commit=commit,
+        source_url=f"{REPOSITORY}/tree/{source}",
+        licence_url=f"{REPOSITORY}/blob/{source}/LICENSE",
+    )
+
+
 def _settings_response(view: object) -> dict[str, object]:
-    """A Settings view for the browser: the document without its version."""
-    return cast(SettingsView, view).model_dump(exclude={"document": {"schema_version"}})
+    """A Settings view for the browser: the document without its version, and
+    the build that is running (#2910)."""
+    return {
+        **cast(SettingsView, view).model_dump(exclude={"document": {"schema_version"}}),
+        "running": _running_build(),
+    }
 
 
 # Closed vocabularies the response models below state, so the generated
@@ -618,6 +667,25 @@ class _ReviewerRevisionRequest(_ClosedModel):
     expected_revision: StrictInt = Field(ge=1)
 
 
+class _SpendingLimitRequest(_ClosedModel):
+    """The monthly limit in whole US dollars, or null for none, at the
+    revision the owner saw (ADR-0120)."""
+
+    limit: StrictInt | None = Field(ge=1, le=10_000)
+    expected_revision: StrictInt = Field(ge=0, le=2**53 - 1)
+
+
+class _SpendingAskRequest(_ClosedModel):
+    """The press, Ask until the limit, at the limit revision the owner saw
+    (ADR-0120 decision 13)."""
+
+    expected_revision: StrictInt = Field(ge=0, le=2**53 - 1)
+
+
+# The owner's answer at a click that starts paid work, when the estimate did
+# not fit what is left; none is a read nobody confirmed (decision 12).
+_SpendingAnswer = Literal["ask", "without"] | None
+
 _ReviewerTaskName = Literal[
     "cover_observation", "description_rewrite", "cover_taste_build", "cover_taste_judge"
 ]
@@ -625,6 +693,7 @@ _ReviewerTaskName = Literal[
 
 class _ReviewerSelectionRequest(_ReviewerRevisionRequest):
     task: _ReviewerTaskName = "cover_observation"
+    spending: _SpendingAnswer = None
     # Turning a task off is the only selection made here; OpenRouter is chosen
     # with its key and model through its own route (ADR-0109).
     engine: None
@@ -641,6 +710,7 @@ class _OpenRouterWriteRequest(_ReviewerRevisionRequest):
     # Empty reuses the saved key; without a model only the key is saved.
     api_key: SecretStr = Field(json_schema_extra={"writeOnly": True})
     model: OpenRouterModelId | None = None
+    spending: _SpendingAnswer = None
 
 
 # A lab write names a family and task together, or neither to save only the
@@ -650,6 +720,7 @@ class _AnthropicWriteRequest(_ReviewerRevisionRequest):
     # Empty reuses the saved Anthropic key.
     api_key: SecretStr = Field(json_schema_extra={"writeOnly": True})
     family: AnthropicFamily | None = None
+    spending: _SpendingAnswer = None
 
 
 class _OpenAIWriteRequest(_ReviewerRevisionRequest):
@@ -657,6 +728,7 @@ class _OpenAIWriteRequest(_ReviewerRevisionRequest):
     # Empty reuses the saved OpenAI key.
     api_key: SecretStr = Field(json_schema_extra={"writeOnly": True})
     family: OpenAIFamily | None = None
+    spending: _SpendingAnswer = None
 
 
 class _SeriesValue(_ClosedModel):
@@ -797,9 +869,6 @@ class _CoverIdentity(_ClosedModel):
         "verified_manifestation_match",
         "verified_work_match",
         "title_creator_work_match",
-        # Only the owner's link or its anchor reached it (#1477, S26).
-        "owner_link_match",
-        "owner_link_anchor_match",
         "plausible_match",
         "unknown",
         "conflict",
@@ -845,16 +914,12 @@ class _CoverCandidate(_ClosedModel):
     match_state: Literal["same_edition", "same_book", "match_not_confirmed"]
     # A proposed cover from the exactly matched book of an audiobook with no
     # admitted recording, or one whose source record has the book's title and
-    # author at the chosen Book matching level, or one only the owner's link
-    # reached: the linked book's own, or one with its title and author;
-    # display only, its identity and match state stay as stated (#1642,
-    # #1355, #1477).
+    # author at the chosen Book matching level; display only, its identity and
+    # match state stay as stated (#1642, #1355).
     match_reason: (
         Literal[
             "matched_book",
             "title_and_author",
-            "linked_book",
-            "linked_title_and_author",
         ]
         | None
     )
@@ -1021,10 +1086,15 @@ class _CoverConsiderationResponse(_StoredDocumentCopy):
     reviewer_engine: Literal["codex", "anthropic", "openai", "openrouter"] | None
     reviewer_model: str | None = Field(max_length=256)
     reviewer_access_revision: StrictInt | None = Field(ge=0)
-    # The daily limit's refusal is never a provider's (#2773).
-    reviewer_failure_code: OpenRouterPublicFailure | Literal["daily_limit"] | None = (
-        None
-    )
+    # The daily and monthly limits' refusals, and a pause for charges the
+    # service did not confirm, are never a provider's (#2773, ADR-0120).
+    reviewer_failure_code: (
+        OpenRouterPublicFailure
+        | Literal[
+            "daily_limit", "spending_limit", "spending_held", "unconfirmed_charges"
+        ]
+        | None
+    ) = None
     reviewer_status: Literal["completed", "failed", "unavailable"]
     reviewer_unavailable_reason: CoverUnavailableReason | None
     supersedes_id: str | None
@@ -1046,7 +1116,16 @@ class _DescriptionAdviceResponse(_ClosedModel):
     # owner's choice carries from an earlier reading (#2172).
     state: Literal["requested", "running", "succeeded", "failed", "interrupted"] | None
     failure: (
-        Literal["unavailable", "invalid_output", "daily_limit", "interrupted"] | None
+        Literal[
+            "unavailable",
+            "invalid_output",
+            "daily_limit",
+            "spending_limit",
+            "spending_held",
+            "unconfirmed_charges",
+            "interrupted",
+        ]
+        | None
     )
     engine: Literal["anthropic", "openai", "openrouter"] | None
     model: str | None = Field(max_length=256)
@@ -1679,6 +1758,11 @@ class _HistoryDecisionItem(_ClosedModel):
     kind: Literal["human_decision_recorded", "human_decision_carried"]
     # A carried answer's root original's day: the choice it kept (v10).
     kept_from: _Instant | None
+    # Whether it was carried to a review that offers no choice on the field, so
+    # no line says the same choices were offered; left out where not (#3013).
+    kept_unoffered: Literal[True] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     occurred_at: _Instant
     outcome: _HumanDecisionOutcome
     previous_value: _ProposedValue | None
@@ -2476,32 +2560,56 @@ class _DuplicateMember(_ClosedModel):
     """One copy, with the facts the comparison shows (#1342)."""
 
     asin: _DuplicateText | None
+    # A work's own authors and title, which can differ within a group whose
+    # files are one (#1344); a member that is no work has neither.
+    authors: list[_DuplicateName] = Field(max_length=32)
     format: _DuplicateFormat
     isbn: _DuplicateText | None
     key: _DuplicateKey
     language: _DuplicateText | None
+    # Both empty for a file not added that lies in no one library's folder.
     library: str = Field(max_length=512)
     library_display_name: str = Field(max_length=512)
+    # One stored file with another member, which this names: removing one
+    # of them frees no space. A link is never counted as an extra copy (#1344).
+    link_to: _DuplicateKey | None
     narrators: list[_DuplicateText] = Field(max_length=128)
-    # The copy's folder as the service names it; the owner moves it.
-    path: str = Field(max_length=4096)
+    # The copy's folder as the service names it, or its file when the folder
+    # holds several books; for a member that is no work, the file, or the
+    # folder of audio files, that holds a work's bytes. The owner moves it.
+    path: str = Field(max_length=8192)
+    # A work in Audiobookshelf, or a file that holds a work's bytes inside
+    # another work or not added by Audiobookshelf (#1344). Only a work can be
+    # kept or compared.
+    placement: Literal["item", "inside_item", "not_added"]
     publisher: _DuplicateText | None
     # True only when a current report for the copy's current file stated
     # its facts; a copy not read states none of them.
     read: bool
     running_seconds: int | None = Field(ge=0)
+    # For a member that is no work, the work whose bytes it holds; null for
+    # a work (#1344).
+    same_as: _DuplicateKey | None
     size_bytes: int | None = Field(ge=0)
+    title: str | None = Field(max_length=512)
     tracks: int = Field(ge=1)
     year: _DuplicateText | None
 
 
 class _DuplicateGroup(_ClosedModel):
     authors: list[_DuplicateName] = Field(max_length=32)
+    # Files that hold a member's bytes beyond the 50 listed (#1344).
+    files_not_shown: int = Field(ge=0)
     # Null unless `reason` is `format`.
     format_reason: _DuplicateFormat | None
     key: _DuplicateKey
     kind: Literal["ebook", "audiobook"]
-    members: list[_DuplicateMember] = Field(min_length=2, max_length=5_000)
+    # How many of `files_not_shown` are one stored file with a member or with
+    # another file not shown (#1344).
+    links_not_shown: int = Field(ge=0)
+    # Every work a catalogue can hold and the 50 files: one file can be any
+    # number of works, whatever their titles.
+    members: list[_DuplicateMember] = Field(min_length=2, max_length=10_050)
     reason: Literal[
         "added_first",
         "identical_none",
@@ -2512,6 +2620,7 @@ class _DuplicateGroup(_ClosedModel):
         "longer",
         "larger",
         "tie",
+        "only_item",
     ]
     # A member's key, or null when nothing is recommended.
     recommended: _DuplicateKey | None
@@ -2540,13 +2649,20 @@ class _DuplicatesResponse(_ClosedModel):
     the groups shown. Nothing here writes or stores anything.
     """
 
+    # Whether the files in the library folders have all been compared as the
+    # last daily look found them; `none` when no mount is walked (#1344).
+    comparison: Literal["finished", "in_progress", "not_started", "none"]
     groups: list[_DuplicateGroup] = Field(max_length=5_000)
-    # Current catalogue entries not compared: no report for their file yet.
+    # Current catalogue entries not compared: their folder is not seen.
     left_out: int = Field(ge=0)
     match: Literal["title_and_creator_exact", "title_and_creator"]
+    # Items holding several books, none of them the main file (#1344).
+    no_main_file: int = Field(ge=0)
     pairs: list[_DuplicatePair] = Field(max_length=5_000)
     resolved: list[_DuplicateResolved] = Field(max_length=5_000)
     schema_version: ReviewDuplicatesSchemaVersion
+    # Files whose size another shares that could not be read (#1344).
+    unread_files: int = Field(ge=0)
 
 
 # The failures and the catalogue reasons File health lists, transcribed as
@@ -2563,6 +2679,7 @@ _ExcludedFileKind: TypeAlias = Literal[
     "format_not_prepared",
     "files_not_located",
     "ebook_shape_not_prepared",
+    "several_ebook_files",
     "title_unreadable",
 ]
 _FileHealthKind: TypeAlias = Literal[
@@ -2712,6 +2829,250 @@ class _NameWorksResponse(_ClosedModel):
     schema_version: ReviewNameVariantsSchemaVersion
     total: int = Field(ge=0)
     works: list[_NameWork] = Field(max_length=20)
+
+
+_GenreId = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+_GenreLibrary = Annotated[str, Field(min_length=1, max_length=128)]
+_GenreChange = Literal[
+    "map_name",
+    "leave_out",
+    "make_unknown",
+    "undo_name",
+    "add_genre",
+    "rename_genre",
+    "remove_genre",
+    "undo_genre",
+]
+
+
+class _GenreMeaningGenres(_ClosedModel):
+    genres: list[_GenreId] = Field(min_length=1, max_length=2)
+    kind: Literal["genres"]
+
+
+class _GenreMeaningLeftOut(_ClosedModel):
+    kind: Literal["left_out"]
+    reason: Literal[
+        "yours",
+        "format",
+        "too_broad",
+        "says_nothing",
+        "different_things",
+        "subject",
+        "place_language",
+    ]
+
+
+class _GenreMeaningUnknown(_ClosedModel):
+    kind: Literal["unknown"]
+
+
+_GenreMeaning = Annotated[
+    _GenreMeaningGenres | _GenreMeaningLeftOut | _GenreMeaningUnknown,
+    Field(discriminator="kind"),
+]
+
+
+class _GenreListLibrary(_ClosedModel):
+    label: str = Field(max_length=512)
+    library: str = Field(max_length=512)
+
+
+class _GenreListGenre(_ClosedModel):
+    id: _GenreId
+    name: _NameText
+    # Null for a genre the owner added.
+    starter_name: _NameText | None
+    state: Literal["starter", "renamed", "added", "removed"]
+    works: int = Field(ge=0)
+
+
+class _GenreListName(_ClosedModel):
+    meaning: _GenreMeaning
+    mine: bool
+    name: _NameText
+    # Null for a name the starter list does not hold.
+    starter: _GenreMeaning | None
+    token: _NameToken
+    works: int = Field(ge=0)
+
+
+class _GenreUnknownName(_ClosedModel):
+    held: int = Field(ge=0)
+    name: _NameText
+    # Works that do not hold the name but a source sends it for.
+    offered: int = Field(ge=0)
+    token: _NameToken
+
+
+class _GenreUnknownNames(_ClosedModel):
+    cursor: str | None = Field(max_length=128)
+    names: list[_GenreUnknownName] = Field(max_length=100)
+    total: int = Field(ge=0)
+
+
+class _GenreListResponse(_ClosedModel):
+    """One library's genre list, its names and its unknown names (#1347)."""
+
+    genres: list[_GenreListGenre] = Field(max_length=2100)
+    # Null when no library is configured.
+    library: str | None = Field(max_length=512)
+    libraries: list[_GenreListLibrary] = Field(max_length=256)
+    names: list[_GenreListName] = Field(max_length=2700)
+    owner_rows: int = Field(ge=0, le=2000)
+    revision: int = Field(ge=0, le=20000)
+    schema_version: ReviewGenreListSchemaVersion
+    unknown: _GenreUnknownNames
+
+
+class _GenreUnknownResponse(_ClosedModel):
+    cursor: str | None = Field(max_length=128)
+    library: str = Field(max_length=512)
+    names: list[_GenreUnknownName] = Field(max_length=100)
+    revision: int = Field(ge=0, le=20000)
+    schema_version: ReviewGenreUnknownSchemaVersion
+    total: int = Field(ge=0)
+
+
+class _GenreSearchName(_ClosedModel):
+    meaning: _GenreMeaning
+    mine: bool
+    name: _NameText
+    token: _NameToken
+    works: int = Field(ge=0)
+
+
+class _GenreSearchResponse(_ClosedModel):
+    exact_genre_id: _GenreId | None
+    exact_token: _NameToken | None
+    genres: list[_GenreId] = Field(max_length=2100)
+    library: str = Field(max_length=512)
+    names: list[_GenreSearchName] = Field(max_length=40)
+    names_total: int = Field(ge=0)
+    revision: int = Field(ge=0, le=20000)
+    schema_version: ReviewGenreSearchSchemaVersion
+
+
+class _GenreWork(_ClosedModel):
+    authors: list[_NameText] = Field(max_length=16)
+    connection: str = Field(max_length=512)
+    item_id: str = Field(min_length=1, max_length=512)
+    review_case_id: str | None = Field(pattern=r"^review_case_[0-9a-f]{64}$")
+    title: str = Field(min_length=1, max_length=512)
+    # The Library row the work opens, as Names gives it.
+    work_id: str = Field(pattern=r"^library_work_[0-9a-f]{64}$")
+
+
+_Hex64 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+_AppliedCount = Annotated[int, Field(ge=0, le=200)]
+_GenreApplyConnection = Annotated[str, Field(min_length=1, max_length=128)]
+_GenreApplyItem = Annotated[str, Field(min_length=1, max_length=512)]
+_ReviewCaseId = Annotated[str, Field(pattern=r"^review_case_[0-9a-f]{64}$")]
+
+
+class _GenreApplyWork(_ClosedModel):
+    """One work a press of Apply reaches, by its address and listed case."""
+
+    connection: _GenreApplyConnection
+    item_id: _GenreApplyItem
+    review_case_id: _ReviewCaseId | None
+
+
+class _GenreApplySkipped(_ClosedModel):
+    changed: _AppliedCount
+    full: _AppliedCount
+    no_case: _AppliedCount
+    no_other_genre: _AppliedCount
+    no_permission: _AppliedCount
+    pinned: _AppliedCount
+    preparing: _AppliedCount
+    yours: _AppliedCount
+
+
+class _GenreApplyActivity(_ClosedModel):
+    """Where Activity shows a press's own row: the Activity search and days
+    that find it (#1347)."""
+
+    q: str = Field(min_length=1, max_length=128)
+    range_days: Literal[30, 90]
+
+
+class _GenreApplyStatus(_ClosedModel):
+    """One press's counts: decided and skipped works, where each chosen
+    work's write stands, and where Activity shows its row (#1347)."""
+
+    activity: _GenreApplyActivity
+    application_id: _Hex64
+    changed: _AppliedCount
+    chosen: _AppliedCount
+    finished: bool
+    listed: int = Field(ge=1, le=200)
+    not_changed: _AppliedCount
+    skipped: _GenreApplySkipped
+    stopped: Literal["genre_list_changed"] | None
+    stopped_connection: _AppliedCount
+    writing: _AppliedCount
+
+
+class _GenreApplyOffer(_ClosedModel):
+    """What Apply offers for an answered name: the works the next press
+    reaches, the list revision and covered spellings it binds, and the
+    latest press of the same answer."""
+
+    group_digest: _Hex64
+    latest: _GenreApplyStatus | None
+    listing_total: int = Field(ge=0)
+    revision: int = Field(ge=1, le=20000)
+    works: list[_GenreApplyWork] = Field(max_length=200)
+
+
+class _GenreWorksResponse(_ClosedModel):
+    apply: _GenreApplyOffer | None
+    library: str = Field(max_length=512)
+    schema_version: ReviewGenreWorksSchemaVersion
+    total: int = Field(ge=0)
+    works: list[_GenreWork] = Field(max_length=4)
+
+
+class _GenreApplyRequest(_ClosedModel):
+    group_digest: _Hex64
+    library: _GenreLibrary
+    name_token: _NameToken
+    revision: int = Field(ge=1, le=20000)
+    works: list[_GenreApplyWork] = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def _distinct(self) -> Self:
+        if len({(work.connection, work.item_id) for work in self.works}) != len(
+            self.works
+        ):
+            raise ValueError("works repeat")
+        return self
+
+
+class _GenreApplyResponse(_GenreApplyStatus):
+    replayed: bool
+    schema_version: GenreAnswerApplicationSchemaVersion
+
+
+class _GenreListChangeRequest(_ClosedModel):
+    change: _GenreChange
+    genre_id: _GenreId | None = None
+    genres: list[_GenreId] | None = Field(default=None, min_length=1, max_length=2)
+    library: _GenreLibrary
+    # Typed text: its length and safety answer their own codes, not `invalid`.
+    name: str | None = Field(default=None, min_length=1)
+    name_token: _NameToken | None = None
+    replace: bool = False
+    revision: int = Field(ge=0, le=20000)
+
+
+class _GenreListChangeResponse(_ClosedModel):
+    library: str = Field(max_length=512)
+    replayed: bool
+    restarted: int = Field(ge=0)
+    revision: int = Field(ge=1, le=20000)
+    schema_version: GenreListChangeSchemaVersion
 
 
 class _CoverCalibrationResponse(_ClosedModel):
@@ -3411,6 +3772,7 @@ class _PreparationTriggerRecord(_ClosedModel):
         "matching_changed",
         "book_linked",
         "reviewer_changed",
+        "source_added",
     ]
     accepted_count: int = Field(ge=1)
     first_accepted_at: int = Field(ge=0)
@@ -3459,7 +3821,7 @@ class _PreparationPresentation(_ClosedModel):
         "dismissed",
     ]
     # One per trigger family, as the domain bounds it.
-    triggers: list[_PreparationTriggerRecord] = Field(min_length=1, max_length=8)
+    triggers: list[_PreparationTriggerRecord] = Field(min_length=1, max_length=9)
     passage: _PreparationPassage
     active_books: list[_PreparationActiveBook] = Field(max_length=5)
     active_overflow: int = Field(ge=0)
@@ -3531,6 +3893,13 @@ class _UpgradeNotice(_ClosedModel):
         ],
         Field(max_length=RESET_WORDS_MAX),
     ]
+    # The options whose meaning an upgrade since the last dismissed notice
+    # changed, for a library that sends them to Automatic (#1347).
+    changed_options: Annotated[
+        list[ChangedOption],
+        Field(max_length=1, json_schema_extra={"uniqueItems": True}),
+        AfterValidator(_distinct),
+    ]
 
 
 class _UpgradeNoticeResponse(_ClosedModel):
@@ -3588,12 +3957,14 @@ class _PreparationThrottling(_ClosedModel):
 
 
 class _ReviewerPause(_ClosedModel):
-    """A reviewer service paused after it refused for credit (#2279):
-    `next_check_at` is when its next question goes through, null when no
-    failed cover comparison a projection will reach waits on it."""
+    """A reviewer service paused after it refused for credit (#2279), or,
+    while a monthly limit is set, after 3 questions in a row whose cost it did
+    not confirm (ADR-0120): `next_check_at` is when its next question goes
+    through, null when no failed cover comparison a projection will reach
+    waits on it."""
 
     service: Literal["anthropic", "openai", "openrouter"]
-    reason: Literal["quota_exhausted", "spend_limit_reached"]
+    reason: Literal["quota_exhausted", "spend_limit_reached", "unconfirmed_charges"]
     next_check_at: int | None = Field(ge=0, le=8_640_000_000_000)
 
 
@@ -3644,6 +4015,11 @@ class _DecisionRequest(_ClosedModel):
     )
     # The field's `offer_digest` as the page showed it (#1355, S10).
     offered_alternatives_digest: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    # For a pin, the owner's decision the page showed for the field, or null
+    # where it showed none: a pin over any other is refused (#3017).
+    expected_decision_id: StrictStr | None = Field(
+        default=None, pattern=r"^human_decision_[0-9a-f]{64}$"
+    )
 
 
 class _DecisionAcknowledgement(_DecisionProjection):
@@ -3692,7 +4068,7 @@ class _SubtitleFillQualification(_RichQualificationBase):
     automatic_available: Literal[True]
     disposition: Literal["passing_automatic"]
     field: Literal["subtitle"]
-    option: Literal["fill_empty"]
+    option: Literal["fill_empty", "replace_descriptive"]
 
 
 class _SubtitleSplitQualification(_RichQualificationBase):
@@ -3814,13 +4190,6 @@ class _ImprintEbookQualification(_RichQualificationBase):
     option: Literal["imprint"]
 
 
-class _SubtitleReplaceEbookQualification(_RichQualificationBase):
-    automatic_available: Literal[False]
-    disposition: Literal["not_qualified"]
-    field: Literal["subtitle"]
-    option: Literal["replace_descriptive"]
-
-
 class _SeriesEditEbookQualification(_RichQualificationBase):
     automatic_available: Literal[False]
     disposition: Literal["not_qualified"]
@@ -3861,7 +4230,6 @@ _RichQualification: TypeAlias = (
     | _ContributorEbookQualification
     | _PublisherEbookQualification
     | _ImprintEbookQualification
-    | _SubtitleReplaceEbookQualification
     | _SeriesEditEbookQualification
     | _DescriptionReplaceEbookQualification
     | _AdultEbookQualification
@@ -4178,15 +4546,6 @@ class _PreviewFieldOutcomeResponse(_ClosedModel):
     reason_code: str
     rule_id: str
 
-    @model_validator(mode="before")
-    @classmethod
-    def _without_would_admit(cls, value: object) -> object:
-        # The note is kept for qualifying the owner-link rules, and no page
-        # shows it (ADR-0092, ADR-0104).
-        if isinstance(value, dict):
-            return {key: item for key, item in value.items() if key != "would_admit"}
-        return value
-
 
 class _PreviewOutcomeSetResponse(_StoredDocumentCopy):
     authority: Literal["none"]
@@ -4426,6 +4785,8 @@ _BODY_PATH_LIMITS = {
     # surrogate pairs, plus its version, number and framing (#1372 PR 2).
     "/api/v1/covers/taste/rules": 8_192,
     "/api/v1/reviewer-access/selection": DEFAULT_BODY_LIMIT_BYTES,
+    "/api/v1/reviewer-spending/limit": DEFAULT_BODY_LIMIT_BYTES,
+    "/api/v1/reviewer-spending/ask": DEFAULT_BODY_LIMIT_BYTES,
     # Three maximum passwords may each expand sixfold under JSON escaping.
     "/api/v1/session/password": 3 * 1_024 * 6 + 128,
     # A work's address, a title and four authors of 512 code points each,
@@ -4433,6 +4794,13 @@ _BODY_PATH_LIMITS = {
     "/api/v1/library/find/searches": 16_384,
     # A work's address and a link row id (#1477).
     "/api/v1/library/link/withdraw": 4_096,
+    # One genre list change: a 512-code-point name, even with every code point
+    # escaped as JSON surrogate pairs, and two genre ids (#1347).
+    "/api/v1/library/genres/changes": 8_192,
+    # One press of Apply: 200 works, each a connection, a 512-code-point
+    # item id in UTF-8 and its case id, with the token, digest and framing
+    # (#1347).
+    "/api/v1/library/genres/apply": 524_288,
 }
 # A Find this book choice, a position and a scope, stays at the default.
 _BODY_PATTERN_LIMITS = (
@@ -4655,6 +5023,12 @@ def create_review_app(
             ):
                 return _error(403, "csrf")
             return _error(422, "policy_validation")
+        if request.scope["path"].startswith("/api/v1/reviewer-spending/"):
+            if any(
+                item.get("loc") == ("header", "x-csrf-token") for item in error.errors()
+            ):
+                return _error(403, "csrf")
+            return _error(422, "spending_invalid")
         return _error(422, "invalid")
 
     _document_boundary_answers(app)
@@ -4779,6 +5153,12 @@ def _register_routes(
         app, application, session_cookie, authenticated_session_cookie
     )
     _register_name_routes(app, application, session_cookie)
+    _register_genre_routes(
+        app, application, session_cookie, authenticated_session_cookie
+    )
+    file_census.register_routes(
+        app, application, session_cookie, _require_session, _ErrorResponse
+    )
     find_this_book.register_routes(
         app, application, session_cookie, authenticated_session_cookie, _require_session
     )
@@ -4984,7 +5364,7 @@ def _register_reviewer_access_routes(
 
     @app.post(
         "/api/v1/reviewer-access/description-model/test",
-        response_model=DescriptionModelMetadata,
+        response_model=TestedDescriptionModel,
         responses={
             status: {"model": _ErrorResponse}
             for status in (401, 403, 409, 413, 422, 503)
@@ -4994,7 +5374,7 @@ def _register_reviewer_access_routes(
         request: _OpenRouterModelRequest,
         ml_session: str = Depends(authenticated_session_cookie),
         x_csrf_token: str = Header(),
-    ) -> DescriptionModelMetadata:
+    ) -> TestedDescriptionModel:
         _require_session(application, ml_session, x_csrf_token)
         try:
             return authority().test_description_model(
@@ -5018,7 +5398,7 @@ def _register_reviewer_access_routes(
     ) -> ReviewerAccessView:
         _require_session(application, ml_session, x_csrf_token)
         try:
-            return authority().configure_openrouter(
+            view = authority().configure_openrouter(
                 expected_revision=request.expected_revision,
                 api_key=request.api_key.get_secret_value(),
                 model=request.model,
@@ -5029,6 +5409,8 @@ def _register_reviewer_access_routes(
             # commit as a typed failure, so anything else may follow the saved
             # key and must be an uncertain 500, never a refusal.
             raise problem(error) from None
+        answered(request.spending)
+        return view
 
     @app.delete(
         "/api/v1/reviewer-access/openrouter",
@@ -5050,6 +5432,101 @@ def _register_reviewer_access_routes(
             )
         except _REVIEWER_FAILURES as error:
             raise problem(error) from None
+
+    def answered(answer: Literal["ask", "without"] | None) -> None:
+        """Keep the owner's answer to a save's estimate once the save has
+        queued its work; the save stands if this fails (ADR-0120 S8)."""
+        if answer is None:
+            return
+        try:
+            authority().answer_spending(answer)
+        except _REVIEWER_FAILURES:
+            return
+        application.updates.publish("preparation")
+
+    def spending() -> ReviewerAccessOperations:
+        value = application.reviewer_access
+        if value is None:
+            raise HTTPException(503, detail={"code": "spending_unavailable"})
+        return value
+
+    def spending_problem(error: Exception) -> HTTPException:
+        if isinstance(error, ReviewerAccessRepositoryError):
+            message = str(error)
+            code = (
+                "spending_stale"
+                if message.endswith("stale")
+                else "spending_invalid"
+                if message.endswith("invalid")
+                else "spending_unavailable"
+            )
+        else:
+            code = "spending_unavailable"
+        return HTTPException(
+            {"spending_stale": 409, "spending_invalid": 422}.get(code, 503),
+            detail={"code": code},
+        )
+
+    @app.get(
+        "/api/v1/reviewer-spending",
+        response_model=ReviewerSpendingView,
+        responses={status: {"model": _ErrorResponse} for status in (401, 503)},
+    )
+    def reviewer_spending(
+        ml_session: str = Depends(authenticated_session_cookie),
+    ) -> ReviewerSpendingView:
+        """The month's reviewer figures and its limit (ADR-0120)."""
+        _require_session(application, ml_session)
+        try:
+            return spending().spending()
+        except _REVIEWER_FAILURES as error:
+            raise spending_problem(error) from None
+
+    @app.put(
+        "/api/v1/reviewer-spending/limit",
+        response_model=ReviewerSpendingView,
+        responses={
+            status: {"model": _ErrorResponse}
+            for status in (401, 403, 409, 413, 422, 503)
+        },
+    )
+    def write_spending_limit(
+        request: _SpendingLimitRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> ReviewerSpendingView:
+        """Set, change or remove the monthly limit (ADR-0120)."""
+        _require_session(application, ml_session, x_csrf_token)
+        try:
+            view = spending().set_monthly_limit(
+                request.limit, request.expected_revision
+            )
+        except _REVIEWER_FAILURES as error:
+            raise spending_problem(error) from None
+        application.updates.publish("preparation")
+        return view
+
+    @app.post(
+        "/api/v1/reviewer-spending/ask",
+        response_model=ReviewerSpendingView,
+        responses={
+            status: {"model": _ErrorResponse}
+            for status in (401, 403, 409, 413, 422, 503)
+        },
+    )
+    def ask_until_the_limit(
+        request: _SpendingAskRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> ReviewerSpendingView:
+        """The press: ask the waiting questions until the limit (ADR-0120)."""
+        _require_session(application, ml_session, x_csrf_token)
+        try:
+            view = spending().ask_until_the_limit(request.expected_revision)
+        except _REVIEWER_FAILURES as error:
+            raise spending_problem(error) from None
+        application.updates.publish("preparation")
+        return view
 
     @app.get(
         "/api/v1/reviewer-access/labs",
@@ -5073,7 +5550,7 @@ def _register_reviewer_access_routes(
     ) -> ReviewerLabAccessView:
         _require_session(application, ml_session, x_csrf_token)
         try:
-            return authority().configure_lab(
+            view = authority().configure_lab(
                 engine,
                 request.expected_revision,
                 request.api_key.get_secret_value(),
@@ -5083,6 +5560,8 @@ def _register_reviewer_access_routes(
         except _REVIEWER_FAILURES as error:
             # As OpenRouter's write: anything untyped may follow the saved key.
             raise problem(error) from None
+        answered(request.spending)
+        return view
 
     def clear_lab(
         engine: LabEngine,
@@ -5163,11 +5642,13 @@ def _register_reviewer_access_routes(
     ) -> ReviewerAccessView:
         _require_session(application, ml_session, x_csrf_token)
         try:
-            return authority().select_none(
+            view = authority().select_none(
                 expected_revision=request.expected_revision, task=request.task
             )
         except _REVIEWER_FAILURES as error:
             raise problem(error) from None
+        answered(request.spending)
+        return view
 
 
 def _register_operations_routes(
@@ -6049,6 +6530,7 @@ def _register_case_and_effect_routes(
                     if payload.cover_confirmation is None
                     else payload.cover_confirmation.model_dump(mode="json"),
                     offered_alternatives_digest=payload.offered_alternatives_digest,
+                    pinned_over=(payload.expected_decision_id,),
                 )
             )
         )
@@ -6224,6 +6706,7 @@ def _register_activity_routes(
     )
     def activity_status(
         q: str | None = Query(default=None),
+        result: Literal["stopped"] | None = Query(default=None),
         event_type: Literal[
             "all", "review", "policy", "metadata", "safety", "unknown"
         ] = Query(default="all"),
@@ -6248,6 +6731,7 @@ def _register_activity_routes(
             _field_effect_call(
                 lambda: application.activity(
                     search=q,
+                    result=result,
                     event_type=event_type,
                     range_days=range_days,
                     page=page,
@@ -7027,13 +7511,16 @@ def _register_browse_and_preparation_routes(
 
         def read(check_active: Callable[[], None]) -> _DuplicatesResponse:
             _require_session(sessions, ml_session)
-            return _DuplicatesResponse.model_validate(
-                _query_call(
-                    lambda: application.duplicates(
-                        WorkIdentityLevel(match), check_active=check_active
-                    )
+            body = _query_call(
+                lambda: application.duplicates(
+                    WorkIdentityLevel(match), check_active=check_active
                 )
             )
+            try:
+                return _DuplicatesResponse.model_validate(body)
+            except ValidationError:
+                # A validation error quotes the value, which can be a path.
+                raise HTTPException(503, detail={"code": "unavailable"}) from None
 
         return await _browse_response(request, read)
 
@@ -7046,6 +7533,8 @@ def _register_browse_and_preparation_routes(
         request: Request,
         kind: Annotated[_FileHealthKind | None, Query()] = None,
         page: int = Query(default=1, ge=1, le=1_000_000),
+        q: str | None = Query(default=None, max_length=128),
+        library: str | None = Query(default=None, min_length=1, max_length=128),
         ml_session: str | None = Security(session_cookie),
     ) -> _FileHealthResponse | Response:
         """Read-only: works with something wrong with their files (#1343)."""
@@ -7055,7 +7544,11 @@ def _register_browse_and_preparation_routes(
             return _FileHealthResponse.model_validate(
                 _query_call(
                     lambda: application.file_health(
-                        kind, page, check_active=check_active
+                        kind,
+                        page,
+                        (q or "").strip() or None,
+                        library,
+                        check_active=check_active,
                     )
                 )
             )
@@ -7429,6 +7922,248 @@ def _register_name_routes(
             )
 
         return await _browse_response(request, read)
+
+
+_GENRE_STATUS: Final = {
+    "invalid": 422,
+    "name_too_long": 422,
+    "name_unsafe": 422,
+    "library_unknown": 404,
+    "idempotency_conflict": 409,
+    "genre_list_changed": 409,
+    "genre_exists": 422,
+    "name_has_meaning": 422,
+    "owner_rows_full": 409,
+    "changes_full": 409,
+    "not_applicable": 422,
+    "genre_group_changed": 409,
+    "genres_ignored": 409,
+    "writes_paused": 409,
+    "not_found": 404,
+}
+
+
+def _genre_call(call: Callable[[], _Result]) -> _Result:
+    """Answer a genre list refusal with its code alone, never a name."""
+    try:
+        return call()
+    except (GenreListRefused, GenreAnswerRefused) as refused:
+        raise HTTPException(
+            _GENRE_STATUS.get(refused.code, 503),
+            detail={
+                "code": refused.code if refused.code in _GENRE_STATUS else "persistence"
+            },
+        ) from None
+    except (ReviewWebError, ReviewApplicationError) as error:
+        raise HTTPException(503, detail={"code": error.code}) from None
+
+
+def _register_genre_routes(
+    app: FastAPI,
+    application: ReviewApplication,
+    session_cookie: APIKeyCookie,
+    authenticated_session_cookie: _SessionDependency,
+) -> None:
+    """Library → Genres: one library's genre list and the owner's changes (#1347)."""
+    refusals = (401, 404, 422, 503)
+
+    @app.get(
+        "/api/v1/library/genres",
+        response_model=_GenreListResponse,
+        responses={status: {"model": _ErrorResponse} for status in refusals},
+    )
+    async def library_genres(
+        request: Request,
+        library: str | None = Query(default=None, min_length=1, max_length=512),
+        ml_session: str | None = Security(session_cookie),
+    ) -> _GenreListResponse | Response:
+        """One library's genres, names and unknown names; the first by label
+        when none is named."""
+        _closed_query(request, ("library",))
+
+        def read(check_active: Callable[[], None]) -> _GenreListResponse:
+            _require_session(application, ml_session)
+            return _GenreListResponse.model_validate(
+                _genre_call(
+                    lambda: application.genre_list(library, check_active=check_active)
+                )
+            )
+
+        return await _browse_response(request, read)
+
+    @app.get(
+        "/api/v1/library/genres/unknown",
+        response_model=_GenreUnknownResponse,
+        responses={status: {"model": _ErrorResponse} for status in (*refusals, 409)},
+    )
+    async def library_genre_unknown(
+        request: Request,
+        library: str = Query(min_length=1, max_length=512),
+        cursor: str | None = Query(default=None, max_length=128),
+        name: str | None = Query(default=None, pattern=r"^[0-9a-f]{64}$"),
+        ml_session: str | None = Security(session_cookie),
+    ) -> _GenreUnknownResponse | Response:
+        """A page of unknown names, or one exact name by its opaque token."""
+        _closed_query(request, ("library", "cursor", "name"))
+
+        def read(check_active: Callable[[], None]) -> _GenreUnknownResponse:
+            _require_session(application, ml_session)
+            return _GenreUnknownResponse.model_validate(
+                _genre_call(
+                    lambda: application.genre_unknown(
+                        library, cursor, name=name, check_active=check_active
+                    )
+                )
+            )
+
+        return await _browse_response(request, read)
+
+    @app.get(
+        "/api/v1/library/genres/search",
+        response_model=_GenreSearchResponse,
+        responses={status: {"model": _ErrorResponse} for status in refusals},
+    )
+    async def library_genre_search(
+        request: Request,
+        library: str = Query(min_length=1, max_length=512),
+        q: str = Query(min_length=1, max_length=2048),
+        ml_session: str | None = Security(session_cookie),
+    ) -> _GenreSearchResponse | Response:
+        """Genres and names whose folded name holds the folded query."""
+        _closed_query(request, ("library", "q"))
+
+        def read(check_active: Callable[[], None]) -> _GenreSearchResponse:
+            _require_session(application, ml_session)
+            return _GenreSearchResponse.model_validate(
+                _genre_call(
+                    lambda: application.genre_search(
+                        library, q, check_active=check_active
+                    )
+                )
+            )
+
+        return await _browse_response(request, read)
+
+    @app.get(
+        "/api/v1/library/genres/works",
+        response_model=_GenreWorksResponse,
+        responses={status: {"model": _ErrorResponse} for status in refusals},
+    )
+    async def library_genre_works(
+        request: Request,
+        library: str = Query(min_length=1, max_length=512),
+        name: str = Query(pattern=r"^[0-9a-f]{64}$"),
+        page: int = Query(default=1, ge=1, le=1_000_000),
+        ml_session: str | None = Security(session_cookie),
+    ) -> _GenreWorksResponse | Response:
+        """Four works per page holding a name, with any Apply offer on page one."""
+        _closed_query(request, ("library", "name", "page"))
+
+        def read(check_active: Callable[[], None]) -> _GenreWorksResponse:
+            _require_session(application, ml_session)
+            return _GenreWorksResponse.model_validate(
+                _genre_call(
+                    lambda: application.genre_works(
+                        library, name, page=page, check_active=check_active
+                    )
+                )
+            )
+
+        return await _browse_response(request, read)
+
+    @app.post(
+        "/api/v1/library/genres/changes",
+        response_model=_GenreListChangeResponse,
+        responses={
+            status: {"model": _ErrorResponse}
+            for status in (401, 403, 404, 409, 413, 422, 503)
+        },
+    )
+    def change_genre_list(
+        payload: _GenreListChangeRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+        idempotency_key: str = Header(min_length=16, max_length=128),
+    ) -> _GenreListChangeResponse:
+        """Keep one change to a library's genre list; nothing is written to a work."""
+        _require_session(application, ml_session, x_csrf_token)
+        return _GenreListChangeResponse.model_validate(
+            _genre_call(
+                lambda: application.change_genre_list(
+                    GenreListChangeRequest(
+                        library=payload.library,
+                        revision=payload.revision,
+                        change=payload.change,
+                        name=payload.name,
+                        name_token=payload.name_token,
+                        genre_id=payload.genre_id,
+                        genres=None
+                        if payload.genres is None
+                        else tuple(payload.genres),
+                        replace=payload.replace,
+                    ),
+                    idempotency_key,
+                )
+            )
+        )
+
+    @app.post(
+        "/api/v1/library/genres/apply",
+        response_model=_GenreApplyResponse,
+        responses={
+            status: {"model": _ErrorResponse}
+            for status in (401, 403, 404, 409, 413, 422, 503)
+        },
+    )
+    def apply_genre_answer(
+        payload: _GenreApplyRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+        idempotency_key: str = Header(min_length=16, max_length=128),
+    ) -> _GenreApplyResponse:
+        """Write the owner's answer for a name to the works one press listed,
+        as one ordinary owner decision each; pinned works and works the owner
+        changed are skipped and counted (#1347)."""
+        _require_session(application, ml_session, x_csrf_token)
+        return _GenreApplyResponse.model_validate(
+            _genre_call(
+                lambda: application.apply_genre_answer(
+                    GenreAnswerRequest(
+                        library=payload.library,
+                        revision=payload.revision,
+                        name_token=payload.name_token,
+                        group_digest=payload.group_digest,
+                        works=tuple(
+                            (work.connection, work.item_id, work.review_case_id)
+                            for work in payload.works
+                        ),
+                    ),
+                    idempotency_key,
+                )
+            )
+        )
+
+    @app.post(
+        "/api/v1/library/genres/applications/{application_id}/retry",
+        response_model=_GenreApplyResponse,
+        responses={
+            status: {"model": _ErrorResponse}
+            for status in (401, 403, 404, 409, 422, 503)
+        },
+    )
+    def retry_genre_answer(
+        application_id: str,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> _GenreApplyResponse:
+        """Try once more the writes of one press that stopped because
+        Audiobookshelf did not answer."""
+        _require_session(application, ml_session, x_csrf_token)
+        if re.fullmatch(r"[0-9a-f]{64}", application_id) is None:
+            raise HTTPException(404, detail={"code": "not_found"})
+        return _GenreApplyResponse.model_validate(
+            _genre_call(lambda: application.retry_genre_answer(application_id))
+        )
 
 
 def _register_upgrade_notice_routes(
@@ -8164,6 +8899,9 @@ def _decision_call(call: Callable[[], dict[str, object]]) -> dict[str, object]:
             "decision_written": 409,
             "pin_change_waiting": 409,
             "already_pinned": 409,
+            # The owner's answer to the field changed since the page that
+            # pins it was read (#3017).
+            "answer_changed": 409,
             "not_pinned": 409,
             "pinned": 409,
             # Distinct from `stale`: the case stands, its field's offer moved
@@ -8171,6 +8909,9 @@ def _decision_call(call: Callable[[], dict[str, object]]) -> dict[str, object]:
             "offer_changed": 409,
             # The book link changed since the case's report (#1477 Q6).
             "link_changed": 409,
+            # The library's genre list reads a genres question differently
+            # since its case was prepared (#1347).
+            "genre_list_changed": 409,
             # A keep of a description whose formatting can't be written back
             # (#1424).
             "restore_unavailable": 409,

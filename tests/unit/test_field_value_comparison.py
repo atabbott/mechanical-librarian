@@ -3,6 +3,7 @@
 import pytest
 
 from mechanical_librarian.domain.field_value_comparison import (
+    catalogue_note,
     contributor_credit_prefixed,
     description_alternative_immaterial,
     genre_alternative_immaterial,
@@ -308,6 +309,31 @@ def test_mostly_quoted_praise_reads_attributed_quote_blocks(
     value: object, praise: bool
 ) -> None:
     assert mostly_quoted_praise(value) is praise
+
+
+@pytest.mark.parametrize(
+    ("value", "note"),
+    (
+        ("Originally published: London, 1937.", True),
+        ("  INCLUDES an\nexcerpt from the next book.", True),
+        ('"Originally published: London, 1937."--Verso.', True),
+        ("[Includes an excerpt.]", True),
+        ("Synopsis:\nOriginally published in 1937.", True),
+        ("Synopsis:\nA voyage originally published as a serial.", False),
+        ("Originally published in 1937, " + "a voyage " * 30, False),
+        ("A voyage originally published as a serial.", False),
+        ("Originally publishedness is a word here.", False),
+        ("Sequel to The First Voyage.", True),
+        ("The sequel to: The First Voyage, by Ada Author.", True),
+        ("Sequel to The First Voyage, " + "a voyage " * 30, False),
+        ("The voyage is a sequel to the first.", False),
+        ("", False),
+        (None, False),
+    ),
+)
+def test_a_catalogue_note_is_short_and_opens_as_one(value: object, note: bool) -> None:
+    """A full synopsis that opens the same way is still a synopsis (#2899)."""
+    assert catalogue_note(value) is note
 
 
 _FORMAT_CHARACTERS = {

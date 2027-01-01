@@ -14,7 +14,10 @@ from mechanical_librarian.domain.metadata_policy import (
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
+    FieldState,
+    LocalClaim,
     MetadataReport,
+    ProviderCandidate,
     ProviderObservation,
     TargetDestination,
     TargetFacts,
@@ -23,6 +26,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from tests.support.audiobook_reports import synthetic_audiobook_product_lookup_report
+from tests.support.language_reports import language_report
 from tests.support.proposal_evidence import (
     _claim,
     _target_work_candidate,
@@ -91,6 +95,55 @@ def genre_report(
         local_claims=base.local_claims,
         local_reasons=base.local_reasons,
         providers=base.providers + extra,
+    )
+
+
+def sourced_genre_report(
+    *sources: tuple[str, str, tuple[str, ...], tuple[str, ...]],
+    current: tuple[str, ...] | None = None,
+) -> MetadataReport:
+    """An ebook whose sources each state genre and tag names (#1347).
+
+    A source is its provider name, its authority, the names it sends as
+    genres and the names it sends as tags, so Hardcover's Genre and Mood names
+    and a second source beside it can be stated together.
+    """
+
+    def candidate(
+        provider: str, genres: tuple[str, ...], tags: tuple[str, ...]
+    ) -> ProviderCandidate:
+        base = _target_work_candidate(provider, "edition-1", "work-1")
+        return replace(
+            base,
+            claims=tuple(
+                claim
+                for claim in base.claims
+                if claim.kind not in {ClaimKind.GENRE, ClaimKind.TAG}
+            )
+            + tuple(
+                _claim(
+                    provider,
+                    "edition-1",
+                    kind,
+                    value,
+                    scope=ClaimScope.WORK,
+                    order=index + 20,
+                )
+                for index, (kind, value) in enumerate(
+                    (
+                        *((ClaimKind.GENRE, value) for value in genres),
+                        *((ClaimKind.TAG, value) for value in tags),
+                    )
+                )
+            ),
+        )
+
+    return _target_work_report(
+        tuple(
+            (provider, authority, (candidate(provider, genres, tags),), True)
+            for provider, authority, genres, tags in sources
+        ),
+        target_genres=current,
     )
 
 
@@ -284,10 +337,24 @@ def audiobook_genre_report(
     current: tuple[str, ...] | None,
     genres: tuple[str, ...],
     second: tuple[str, ...] | None = None,
+    *,
+    recording_runtime: str = "58200.000",
+    language: str | None = None,
+    source_language: str | None = None,
+    language_state: TargetFieldState = TargetFieldState.VALUE,
+    library_languages: tuple[str, ...] = (),
+    file_language: str | None = None,
+    file_language_state: FieldState = FieldState.VALID,
+    tags: tuple[object, ...] = (),
 ) -> MetadataReport:
     """A recording-admitted audiobook whose two products state these genres.
 
-    The second product states `second` instead when it is given.
+    The second product states `second` instead when it is given. Another
+    `recording_runtime` is one the running-time rule refuses for both.
+    `language` is the item's current value, `source_language` the products' and
+    `file_language` the file tag's.
+    Each product also sends `tags`, Audible's shelves under the top one: a name,
+    or any other item exactly as Audnexus would send it (#1347).
     """
     base = synthetic_audiobook_product_lookup_report(
         tuple(
@@ -297,14 +364,21 @@ def audiobook_genre_report(
                 "title": "Synthetic Journey",
                 "authors": [{"name": "Example Author"}],
                 "summary": "A voyage reveals a hidden city.",
+                **({} if source_language is None else {"language": source_language}),
                 "genres": [
-                    {"type": "genre", "name": name}
-                    for name in (genres if index == 1 or second is None else second)
+                    *(
+                        {"type": "genre", "name": name}
+                        for name in (genres if index == 1 or second is None else second)
+                    ),
+                    *(
+                        {"type": "tag", "name": tag} if type(tag) is str else tag
+                        for tag in tags
+                    ),
                 ],
             }
             for index in (1, 2)
         ),
-        recording_runtime="58200.000",
+        recording_runtime=recording_runtime,
     )
     return MetadataReport.create(
         target=replace(
@@ -318,13 +392,89 @@ def audiobook_genre_report(
                     current,
                 )
                 if field.destination is TargetDestination.GENRES
+                else TargetField(field.destination, language_state, language)
+                if field.destination is TargetDestination.LANGUAGE
+                and (language, language_state) != (None, TargetFieldState.VALUE)
                 else field
                 for field in base.target.fields
             ),
         ),
         file=base.file,
-        local_claims=base.local_claims,
+        local_claims=base.local_claims
+        + tuple(
+            claim
+            if file_language_state is FieldState.VALID
+            else LocalClaim.create(
+                kind=claim.kind,
+                observed=claim.observed,
+                canonical=None,
+                excerpt=claim.excerpt,
+                applicability=claim.applicability,
+                basis=claim.basis,
+                checksum=claim.checksum,
+                applicability_basis=claim.applicability_basis,
+                scope=claim.scope,
+                state=file_language_state,
+            )
+            for claim in language_report(
+                () if file_language is None else (file_language,), audio=True
+            ).local_claims
+            if claim.kind is ClaimKind.LANGUAGE
+        ),
         local_reasons=base.local_reasons,
         providers=base.providers,
         audio=base.audio,
+        library_languages=library_languages,
+    )
+
+
+def audnexus_book_report(current: tuple[str, ...] | None = None) -> MetadataReport:
+    """An admitted recording beside the shipped Audnexus book (#1347).
+
+    Its top shelf is all names the genre list leaves out, and its shelves
+    under the top one give five listed genres, so Automatic's reading and the
+    owner's differ.
+    """
+    from mechanical_librarian.adapters.providers.audnexus_metadata import (
+        _candidate as audnexus_candidate,
+    )
+    from tests.support.audiobook_providers import payload
+    from tests.support.audiobook_reports import (
+        admitted_audiobook_report,
+        audio_local_claims,
+        manual_audiobook_observation,
+    )
+
+    claims = audio_local_claims()
+    candidate = audnexus_candidate(
+        "audnexus",
+        payload("audnexus_book"),
+        claims,
+        marketplace="us",
+        chapters=None,
+        schema_rejections=lambda _count: None,
+    )
+    report = admitted_audiobook_report(
+        claims,
+        additional_providers=(
+            manual_audiobook_observation("audnexus", "audnexus", candidate),
+        ),
+    )
+    if current is None:
+        return report
+    return MetadataReport.create(
+        target=replace(
+            report.target,
+            fields=tuple(
+                TargetField(field.destination, TargetFieldState.VALUE, current)
+                if field.destination is TargetDestination.GENRES
+                else field
+                for field in report.target.fields
+            ),
+        ),
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=report.providers,
+        audio=report.audio,
     )

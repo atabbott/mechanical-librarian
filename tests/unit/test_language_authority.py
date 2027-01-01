@@ -7,6 +7,7 @@ from contextlib import closing
 import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
@@ -83,11 +84,8 @@ def test_language_authority_survives_real_publication(tmp_path, audio, current, 
         language_decisions = [
             value for value in decisions if value["destination"] == "language"
         ]
-        # Dropping a region on an audiobook is a replace F46 never measured,
-        # so that respelling stays the owner's (#1496).
-        assert bool(language_decisions) is (
-            supported and not (audio and current == "en-US")
-        )
+        # Dropping a region is written for you on audiobooks too (#2992).
+        assert bool(language_decisions) is supported
 
 
 @pytest.mark.parametrize("audio", (False, True))
@@ -126,7 +124,9 @@ def test_display_name_survives_restart(tmp_path, audio, values, current):
         proposal = evaluate_report(
             report, resolved.resolved_id, human_review_destinations(resolved)
         )
-        value = _automatic_decision_value(decision, case, report, proposal, outcome)
+        value = _automatic_decision_value(
+            decision, case, report, proposal, outcome, starter_genre_list()
+        )
         expected = (
             None if current == "English" else {"kind": "text", "value": "English"}
         )
@@ -1057,56 +1057,26 @@ def test_respelling_a_current_language_is_decided_automatically(tmp_path, audio)
         assert field["automatic_withheld_reason"] is None
 
 
-_AUDIOBOOK_REGION_TEXT = (
-    "The current value names the same language with a region. Dropping the "
-    "region is never done for you on audiobooks; choose the plain language "
-    "yourself if you want it."
-)
-
-
 @pytest.mark.parametrize("audio", (False, True))
-def test_regional_language_tag_withheld_reason_is_specific(tmp_path, audio):
-    """An audiobook's regional tag says why Automatic left it (#1593)."""
+def test_regional_language_tag_is_respelled_on_both_media(tmp_path, audio):
+    """A regional tag is written by name on audiobooks too (#2992)."""
     from mechanical_librarian.application.review_web import InspectCurrentReviewCase
     from tests.support.language_reports import publish_language_case
 
     report = language_report(("English", "en"), "en-GB", audio=audio)
     with closing(open_repository(tmp_path / "region.sqlite")) as repository:
         case_id, _ = publish_language_case(repository, report)
-        document = repository.read_current_review_case(
-            case_id, None
-        ).final_outcome_document
-        assert document is not None
-        outcome = next(
-            value
-            for value in ShadowOutcomeSet.from_json(document).outcomes
-            if value.destination == "language"
-        )
         field = next(
             f
             for f in InspectCurrentReviewCase(repository).run(case_id)["fields"]
             if f["destination"] == "language"
         )
     assert field["notices"] == ["language_display_name"]
-    if audio:
-        assert (
-            outcome.disposition,
-            outcome.policy_option,
-            outcome.reason_code,
-        ) == (
-            "manual",
-            "display_name:audiobook_language_replace",
-            "unique_supported_candidate",
-        )
-        assert field["automatic_decision"] is None
-        assert field["automatic_withheld_reason"] == _AUDIOBOOK_REGION_TEXT
-    else:
-        # An ebook's regional tag is respelled for you, so nothing is withheld.
-        assert field["automatic_decision"]["selected_value"] == {
-            "kind": "text",
-            "value": "English",
-        }
-        assert field["automatic_withheld_reason"] is None
+    assert field["automatic_decision"]["selected_value"] == {
+        "kind": "text",
+        "value": "English",
+    }
+    assert field["automatic_withheld_reason"] is None
 
 
 def test_different_language_audiobook_replace_keeps_its_own_reason(tmp_path):
@@ -1135,4 +1105,3 @@ def test_different_language_audiobook_replace_keeps_its_own_reason(tmp_path):
     assert outcome.policy_option == "display_name:audiobook_language_replace"
     assert field["notices"] == ["field_policy_conflict"]
     assert field["automatic_withheld_reason"] is not None
-    assert field["automatic_withheld_reason"] != _AUDIOBOOK_REGION_TEXT

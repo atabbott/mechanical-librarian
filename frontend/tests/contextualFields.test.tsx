@@ -8,7 +8,8 @@ import {
 } from '@tanstack/react-router'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import type { ComponentProps } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
+import { DraftContext, useDraftStore } from '../src/sessionDraft'
 import { describe, expect, it, vi } from 'vitest'
 
 import { TARGET_DESTINATIONS } from '../src/api/http'
@@ -76,16 +77,22 @@ const quiet: Props['controller'] = {
   alertFor: () => false,
   messageFor: () => undefined,
 }
+function DraftShell({ children }: { children: ReactNode }) {
+  const { store } = useDraftStore()
+  return <DraftContext.Provider value={store}>{children}</DraftContext.Provider>
+}
 const show = (fields: Field[], over: Partial<Props> = {}) => {
   const choose = vi.fn<Props['choose']>()
   const props = { fields, controller: quiet, choose, notice: null, ...over }
-  const view = render(<ContextualFields {...props} />)
+  const view = render(<ContextualFields {...props} />, { wrapper: DraftShell })
   const details = view.container.querySelector('details')
   if (!details) throw new Error('the panel is missing')
   return {
     choose,
     details,
     again: (next: Partial<Props>) => view.rerender(<ContextualFields {...props} {...next} />),
+    remount: (next: Partial<Props>) =>
+      view.rerender(<ContextualFields key="successor" {...props} {...next} />),
   }
 }
 const rowOf = (name: string) => {
@@ -302,6 +309,7 @@ describe('a field set to Ignore', () => {
     // A router with only the route the link names.
     const root = createRootRoute({ component: () => <Outlet /> })
     const fields = [
+      { ...editablePublisher, destination: 'subtitle' as const, notices: ['policy_ignored'] },
       row('authors', 'Current Writer', { notices: ['policy_ignored'] }),
       row('genres', 'Drama', { notices: ['policy_ignored'] }),
       publisher,
@@ -330,6 +338,9 @@ describe('a field set to Ignore', () => {
       return found
     })
     await openPanel(details)
+    expect(
+      within(rowOf('Subtitle')).queryByRole('button', { name: 'Edit Subtitle' }),
+    ).not.toBeInTheDocument()
     expect(rowOf('Authors')).toHaveTextContent('Current WriterSet to Ignore in Policy.')
     expect(rowOf('Authors')).not.toHaveTextContent('No source offered a different value.')
     expect(rowOf('Publisher')).toHaveTextContent('No source offered a different value.')
@@ -353,3 +364,231 @@ describe('a field set to Ignore', () => {
     expect(policyChapterOf('explicit')).toBe('unsupported')
   })
 })
+
+// #1527: the editor uses the existing command, without selecting a ribbon field.
+const editablePublisher = row('publisher', 'Example House', {
+  ownerControl: {
+    entry: { maxCharacters: 512, suggestions: [] },
+    subset: null,
+    names: null,
+    series: null,
+    current: 'Example House',
+    clear: true,
+    withdraw: null,
+  },
+})
+
+const controlForPublisher = editablePublisher.ownerControl
+if (!controlForPublisher) throw new Error('publisher requires an owner control')
+
+describe('the focused contextual editor', () => {
+  it('opens only after disclosure, preserves a closed draft, records once and restores focus', async () => {
+    const view = show([editablePublisher])
+    expect(view.details).not.toHaveAttribute('open')
+    await openPanel(view.details)
+    const edit = screen.getByRole('button', { name: 'Edit Publisher' })
+    await userEvent.click(edit)
+    const input = screen.getByRole('textbox', { name: 'Your value for Publisher' })
+    expect(input).toHaveValue('Example House')
+    await userEvent.clear(input)
+    await userEvent.type(input, 'New House')
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(edit).toHaveFocus()
+    await userEvent.click(edit)
+    expect(screen.getByRole('dialog', { name: 'Edit Publisher' })).toBeVisible()
+    expect(screen.getByRole('textbox')).toHaveValue('New House')
+    await userEvent.clear(screen.getByRole('textbox'))
+    await userEvent.type(screen.getByRole('textbox'), 'New House')
+    await userEvent.dblClick(screen.getByRole('button', { name: 'Record this value' }))
+    expect(view.choose).toHaveBeenCalledExactlyOnceWith(editablePublisher, 'owner_entered', {
+      kind: 'text',
+      value: 'New House',
+    })
+  })
+
+  it('drops a refused value’s message once the value changes', async () => {
+    const view = show([editablePublisher])
+    await openPanel(view.details)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Record this value' }))
+    expect(screen.getByText('That is already the current value.')).toBeVisible()
+    await userEvent.type(screen.getByRole('textbox'), ' Two')
+    expect(screen.queryByText('That is already the current value.')).toBeNull()
+  })
+
+  it('compares original, current and draft and requires explicit review after a change', async () => {
+    const view = show([editablePublisher])
+    await openPanel(view.details)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+    await userEvent.clear(screen.getByRole('textbox'))
+    await userEvent.type(screen.getByRole('textbox'), 'My House')
+    const refreshed = {
+      ...editablePublisher,
+      targetFingerprint: 'new-target',
+      currentRaw: 'Other House',
+      ownerControl: { ...controlForPublisher, current: 'Other House' },
+    }
+    view.again({ fields: [refreshed] })
+    expect(
+      within(screen.getByRole('dialog')).getByText('Example House', { selector: 'bdi' }),
+    ).toBeVisible()
+    expect(screen.getByText('Other House', { selector: 'bdi' })).toBeVisible()
+    expect(screen.getByRole('textbox')).toHaveValue('My House')
+    expect(screen.getByRole('button', { name: 'Record this value' })).toBeDisabled()
+    expect(view.choose).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'I reviewed the current value' }))
+    // The pressed button is gone, so the draft holds focus inside the dialog.
+    expect(screen.getByRole('textbox')).toHaveFocus()
+    expect(view.choose).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Record this value' }))
+    expect(view.choose).toHaveBeenCalledExactlyOnceWith(refreshed, 'owner_entered', {
+      kind: 'text',
+      value: 'My House',
+    })
+  })
+
+  it('keeps the reviewed value as the base when the draft comes back to it', async () => {
+    const view = show([editablePublisher])
+    await openPanel(view.details)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+    await userEvent.type(screen.getByRole('textbox'), ' Two')
+    view.again({
+      fields: [
+        {
+          ...editablePublisher,
+          targetFingerprint: 'new-target',
+          ownerControl: { ...controlForPublisher, current: 'Other House' },
+        },
+      ],
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'I reviewed the current value' }))
+    await userEvent.clear(screen.getByRole('textbox'))
+    await userEvent.type(screen.getByRole('textbox'), 'Other House')
+    expect(screen.getByRole('textbox')).toHaveValue('Other House')
+    expect(screen.queryByRole('button', { name: 'I reviewed the current value' })).toBeNull()
+    expect(screen.queryByText(/Kept in this tab/u)).toBeNull()
+  })
+
+  it('tries again the choice of the field it edits', async () => {
+    const retry = vi.fn()
+    const view = show([editablePublisher], {
+      controller: { ...quiet, canRetry: true, retry },
+      entryProgress: () =>
+        ({
+          phase: 'failed',
+          command: {
+            outcome: 'owner_entered',
+            selectedValue: { kind: 'text', value: 'New House' },
+          },
+        }) as never,
+    })
+    await openPanel(view.details)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+    await userEvent.clear(screen.getByRole('textbox'))
+    await userEvent.type(screen.getByRole('textbox'), 'New House')
+    await userEvent.click(screen.getByRole('button', { name: 'Try the same choice again' }))
+    expect(retry).toHaveBeenCalledExactlyOnceWith('publisher')
+  })
+
+  it('clears through the existing empty envelope and discards explicitly', async () => {
+    const view = show([editablePublisher])
+    await openPanel(view.details)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+    await userEvent.clear(screen.getByRole('textbox'))
+    await userEvent.click(screen.getByRole('button', { name: 'Clear publisher' }))
+    expect(view.choose).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog', { name: 'Clear publisher?' })).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: 'Clear publisher' }))
+    expect(view.choose).toHaveBeenCalledExactlyOnceWith(editablePublisher, 'owner_entered', {
+      kind: 'empty',
+      value: null,
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Discard draft' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { name: 'pinned', value: pinned(editablePublisher) },
+    {
+      name: 'waiting',
+      value: { ...editablePublisher, classificationCause: 'external_field_failure' as const },
+    },
+    { name: 'held', value: { ...editablePublisher, manualHold: true } },
+    { name: 'unsupported', value: { ...editablePublisher, ownerControl: null } },
+    {
+      name: 'alternative',
+      value: { ...editablePublisher, proposedValues: [{ kind: 'text', value: 'Other' }] },
+    },
+    { name: 'other destination', value: { ...editablePublisher, destination: 'title' as const } },
+  ])('offers no Edit for $name', async ({ value }) => {
+    const view = show([value])
+    await openPanel(view.details)
+    expect(screen.queryByRole('button', { name: /Edit/ })).not.toBeInTheDocument()
+    expect(view.choose).not.toHaveBeenCalled()
+  })
+})
+
+it('keeps a contextual draft across case replacement and reviews its new binding', async () => {
+  const view = show([editablePublisher], { detail: { ...detail, fields: [editablePublisher] } })
+  await openPanel(view.details)
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+  await userEvent.clear(screen.getByRole('textbox'))
+  await userEvent.type(screen.getByRole('textbox'), 'My House')
+  await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+  view.remount({ detail: { ...detail, id: 'successor-case', fields: [editablePublisher] } })
+  await userEvent.click(screen.getByText('No change: Publisher'))
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+  expect(screen.getByRole('textbox')).toHaveValue('My House')
+  expect(screen.getByRole('button', { name: 'Record this value' })).toBeDisabled()
+  expect(view.choose).not.toHaveBeenCalled()
+  await userEvent.click(screen.getByRole('button', { name: 'Discard draft' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+  expect(screen.getByRole('textbox')).toHaveValue('Example House')
+})
+
+it('offers the guarded previous value as an editable draft only', async () => {
+  const field = {
+    ...editablePublisher,
+    ownerControl: {
+      ...controlForPublisher,
+      entry: {
+        maxCharacters: 512,
+        suggestions: [{ rule: 'previous' as const, value: 'Earlier House' }],
+      },
+    },
+  }
+  const view = show([field])
+  await openPanel(view.details)
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Use previous value Earlier House' }))
+  expect(screen.getByRole('textbox')).toHaveValue('Earlier House')
+  expect(view.choose).not.toHaveBeenCalled()
+})
+
+it.each(['Close', 'Escape'])(
+  'allows %s out of a reconciliation lock without losing the draft',
+  async (exit) => {
+    const view = show([editablePublisher])
+    await openPanel(view.details)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+    await userEvent.clear(screen.getByRole('textbox'))
+    await userEvent.type(screen.getByRole('textbox'), 'New House')
+    view.again({
+      controller: {
+        ...quiet,
+        reloadRequired: true,
+        messageFor: () => 'Choose Reload this work before choosing again.',
+      },
+    })
+    expect(screen.getByRole('button', { name: 'Record this value' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Close' })).toBeEnabled()
+    if (exit === 'Escape') await userEvent.keyboard('{Escape}')
+    else await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    view.again({ controller: quiet })
+    await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+    expect(screen.getByRole('textbox')).toHaveValue('New House')
+    expect(view.choose).not.toHaveBeenCalled()
+  },
+)

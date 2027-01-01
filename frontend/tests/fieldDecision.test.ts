@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { CaseDetailView, DecisionCommand } from '../src/api/http'
 import {
+  authorsElseHow,
   automaticallySelected,
   choiceSelected,
   completionOutcome,
@@ -198,6 +199,16 @@ describe('the card marked as chosen', () => {
     expect(marked(kept, progress)).toEqual(cards)
   })
 
+  it('does not mark a matching proposal pressed on a different field', () => {
+    const subtitle = field({ destination: 'subtitle' })
+    expect(choiceSelected(subtitle, pressing('recording'), 'accept', NEW)).toBe(false)
+  })
+
+  it('keeps the library value while a carried hold suspends the automatic choice', () => {
+    const held = field({ manualHold: true, automaticDecision: automatic(NEW) })
+    expect(decisionValue(held)).toBe('Old title')
+  })
+
   it('is the owner’s recorded value while an adviser’s earlier text no longer stands', () => {
     const chosen = description({
       humanDecision: decided('accept', NEW),
@@ -261,6 +272,8 @@ describe('the card that keeps the value the case read', () => {
         pinned: null,
       },
     })
+  const nowAuthors = (...current: string[]) =>
+    control({ current, names: { maxItems: 32, maxCharacters: 512, previous: null } })
   const previousGenres = (...values: string[]) =>
     control({
       subset: {
@@ -433,8 +446,51 @@ describe('the card that keeps the value the case read', () => {
       },
       null,
     ],
+    // Audiobookshelf keeps the authors a book has now first, in their own
+    // spelling (#2884).
+    [
+      'is left out where the authors would come back in another order',
+      {
+        destination: 'authors',
+        currentRaw: ['Ada Example', 'Bo Writer'],
+        ownerControl: nowAuthors('Bo Writer'),
+      },
+      null,
+    ],
+    [
+      'is left out where the authors would come back in other capitals',
+      {
+        destination: 'authors',
+        currentRaw: ['ada example'],
+        ownerControl: nowAuthors('Ada Example', 'Cy Writer'),
+      },
+      null,
+    ],
+    [
+      'goes back to authors that would come back as they were',
+      {
+        destination: 'authors',
+        currentRaw: ['Ada Example', 'Bo Writer'],
+        ownerControl: nowAuthors('Ada Example'),
+      },
+      'before',
+    ],
   ])('%s', (_, value, card) => {
     expect(keepCard(field({ writtenByCase: true, ...value }))).toBe(card)
+  })
+
+  it('offers no authors Audiobookshelf would store otherwise', () => {
+    const written = field({
+      destination: 'authors',
+      writtenByCase: true,
+      ownerControl: nowAuthors('Bo Writer'),
+    })
+    expect(authorsElseHow(written, ['Ada Example', 'Bo Writer'])).toBe(true)
+    expect(authorsElseHow(written, ['Bo Writer', 'Ada Example'])).toBe(false)
+    expect(authorsElseHow(written, ['bo writer'])).toBe(true)
+    expect(authorsElseHow({ ...written, writtenByCase: false }, ['Ada Example', 'Bo Writer'])).toBe(
+      false,
+    )
   })
 
   it.each<[string, Partial<Field>, string | null]>([
@@ -463,6 +519,12 @@ describe('the card that keeps the value the case read', () => {
 
 describe('what a recorded answer is called and its value', () => {
   const pin = { state: 'in_force' } as NonNullable<Field['pin']>
+  it('leaves the pin out of a chosen label when the pin is hidden', () => {
+    const chosen = field({ humanDecision: decided('accept', NEW), pin })
+    expect(recordedAnswer(chosen, false).label).toBe('Chosen value')
+    expect(recordedAnswer(chosen, true).label).toBe('Chosen value · Pinned')
+  })
+
   it.each<[string, Partial<Field>, ReturnType<typeof recordedAnswer>]>([
     [
       'chosen',

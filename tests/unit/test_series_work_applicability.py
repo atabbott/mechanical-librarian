@@ -25,6 +25,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
     TargetField,
     TargetFieldState,
+    TargetSeries,
     provider_lane_candidate_reference,
 )
 from mechanical_librarian.domain.proposal_set import (
@@ -54,6 +55,7 @@ def _isbn_series_report(
     edition_title=None,
     edition_id=1,
     work_id=10,
+    series=(("Reading Order", "2"),),
 ):
     fields = _fields(
         target_title,
@@ -104,15 +106,11 @@ def _isbn_series_report(
                 ],
                 "book_series": [
                     {
-                        "id": 1,
-                        "position": "8",
-                        "series": {"id": 1, "name": "Unrelated umbrella"},
-                    },
-                    {
-                        "id": 2,
-                        "position": "2",
-                        "series": {"id": 2, "name": "Reading Order"},
-                    },
+                        "id": index,
+                        "position": position,
+                        "series": {"id": index, "name": name},
+                    }
+                    for index, (name, position) in enumerate(series, 1)
                 ],
             }
         ],
@@ -167,15 +165,18 @@ def test_only_target_applicable_series_survives_without_changing_ask(option, ide
     assert proposal.outcome is ProposalOutcome.PROPOSE_CHANGE
     assert len(proposal.alternatives) == 1
     assert ask.outcome == "projected"
-    assert ask.desired_value == ({"name": "Unrelated umbrella", "sequence": "8"},)
+    assert ask.desired_value == ({"name": "Reading Order", "sequence": "2"},)
     assert set(ask.source_evidence_references) == {
         claim.reference
-        for claim in source.candidates[0].claims
+        for claim in (*report.local_claims, *source.candidates[0].claims)
         if claim.kind in {ClaimKind.SERIES, ClaimKind.SERIES_SEQUENCE}
     }
     if applicable:
         assert preview == ask
     else:
+        # #1311: the book's own ISBN lookup returned this record, so even
+        # under another author it never contradicts the book; it still proves
+        # nothing, so the outcome is unchanged.
         assert (preview.outcome, preview.reason, preview.desired_value) == (
             "abstain",
             "target_work_applicability_unproved",
@@ -206,8 +207,11 @@ def test_a_producer_credited_target_is_represented_by_its_bare_name():
     "option", ("primary_narrative", "source_order", "all_qualified")
 )
 def test_unselected_inapplicable_subset_does_not_veto_selected_bundle(option):
-    selected = _isbn_series_report()
-    unrelated = _isbn_series_report("different_author", "unrelated").providers[0]
+    both = (("Unrelated umbrella", "8"), ("Reading Order", "2"))
+    selected = _isbn_series_report(series=both)
+    unrelated = _isbn_series_report(
+        "different_author", "unrelated", series=both
+    ).providers[0]
     candidate = unrelated.candidates[0]
     # Remove the outer membership, preserving the candidate's actual identity
     # and successful lane. Its remaining subset cannot supply the elected bundle.
@@ -232,8 +236,12 @@ def test_unselected_inapplicable_subset_does_not_veto_selected_bundle(option):
     assert not provider_candidate_represents_target_work(
         report, unrelated, unrelated.candidates[0]
     )
-    assert _automatic_series_preview(report, option) == _automatic_series_preview(
-        selected, option
+    field = _automatic_series_preview(report, option)
+    assert field == _automatic_series_preview(selected, option)
+    # The whole selected list fills, once every selected source has qualified.
+    assert field.desired_value == (
+        {"name": "Unrelated umbrella", "sequence": "8"},
+        {"name": "Reading Order", "sequence": "2"},
     )
 
 
@@ -269,6 +277,15 @@ def test_unselected_inapplicable_subset_does_not_veto_selected_bundle(option):
                 "provider_author": ("Target Author", "Second Author"),
             },
             id="complete-ordered-authors",
+        ),
+        # The same people in another order (ADR-0070 amendment, #2900).
+        pytest.param(
+            {
+                "target_title": "Synthetic work (Reading Order)",
+                "target_author": ("Second Author", "Target Author"),
+                "provider_author": ("Target Author", "Second Author"),
+            },
+            id="reordered-complete-author-set",
         ),
     ),
 )
@@ -310,10 +327,6 @@ def test_isbn_series_accepts_source_attested_identity_formatting(
             id="unattested-parenthesized-series",
         ),
         pytest.param(
-            {"target_title": "Synthetic work (Reading Order) (Reading Order)"},
-            id="stacked-decoration",
-        ),
-        pytest.param(
             {"target_title": "Synthetic work (2)"}, id="bare-position-not-series-name"
         ),
         pytest.param({"target_author": "Author, T."}, id="initial-is-not-full-name"),
@@ -344,22 +357,6 @@ def test_isbn_series_accepts_source_attested_identity_formatting(
             },
             id="duplicate-complete-target-author-set",
         ),
-        pytest.param(
-            {
-                "target_title": "Synthetic work (Reading Order)",
-                "target_author": ("Second Author", "Target Author"),
-                "provider_author": ("Target Author", "Second Author"),
-            },
-            id="reordered-complete-author-set",
-        ),
-        pytest.param(
-            {
-                "target_title": "Synthetic work (Reading Order)",
-                "target_author": ("Author, Target", "Second Author"),
-                "provider_author": ("Target Author", "Second Author"),
-            },
-            id="comma-inversion-does-not-expand-to-multiple-authors",
-        ),
     ),
 )
 def test_isbn_series_identity_formatting_does_not_admit_unrelated_work(
@@ -370,9 +367,54 @@ def test_isbn_series_identity_formatting_does_not_admit_unrelated_work(
     field = _automatic_series_preview(report, option)
     assert (field.outcome, field.reason, field.desired_value) == (
         "abstain",
-        "target_work_applicability_unproved",
+        _UNRELATED_WORK_REASON.get(
+            _identity_key(identity_fields), "target_work_applicability_unproved"
+        ),
         None,
     )
+
+
+@pytest.mark.parametrize(
+    "identity_fields",
+    (
+        {"target_title": "Synthetic work (Reading Order) (Reading Order)"},
+        {
+            "target_title": "Synthetic work (Reading Order)",
+            "target_author": ("Author, Target", "Second Author"),
+            "provider_author": ("Target Author", "Second Author"),
+        },
+    ),
+    ids=("stacked-decoration", "comma-inversion-beside-a-second-author"),
+)
+def test_an_empty_series_reads_labels_and_names_written_another_way(
+    identity_fields,
+) -> None:
+    """The series identity rule refuses both; #2998's own-ISBN proof does not."""
+    report = _isbn_series_report(**identity_fields)
+    provider = report.providers[0]
+    assert not provider_candidate_represents_target_series_work(
+        report, provider, provider.candidates[0]
+    )
+    assert _automatic_series_preview(report, "source_order").outcome == "projected"
+
+
+# #1311 names the decisive refusal for these cases; each still abstains. A
+# collection title offered one book's position reports that before the
+# missing proof. Each record here came from the book's own ISBN lookup, so it
+# never contradicts the book, however its title or author is written.
+def _identity_key(fields):
+    return tuple(sorted(fields.items()))
+
+
+_UNRELATED_WORK_REASON = {
+    _identity_key(fields): reason
+    for fields, reason in (
+        (
+            {"target_title": "Synthetic work: An anthology"},
+            "series_position_in_collection",
+        ),
+    )
+}
 
 
 @pytest.mark.parametrize(
@@ -556,7 +598,11 @@ def test_series_identity_recovery_requires_complete_bound_isbn_lane(option, faul
         report, provider, source
     )
     assert _preview_field(report, "series", option).outcome == "projected"
-    assert _automatic_series_preview(report, option).outcome == "abstain"
+    # A source that names no work still proves the book when its record is the
+    # only one the book's own ISBN found (#2998).
+    assert _automatic_series_preview(report, option).outcome == (
+        "projected" if fault == "unresolved-work" else "abstain"
+    )
 
 
 @pytest.mark.parametrize(
@@ -634,10 +680,13 @@ def test_series_identity_recovery_proves_whole_selected_lane(option, sibling_sha
 
 
 def test_title_decoration_cannot_borrow_another_candidates_attestation():
-    report = _isbn_series_report(target_title="Synthetic work (Reading Order)")
+    both = (("Unrelated umbrella", "8"), ("Reading Order", "2"))
+    report = _isbn_series_report(
+        target_title="Synthetic work (Reading Order)", series=both
+    )
     provider = report.providers[0]
     source = provider.candidates[0]
-    sibling = _isbn_series_report(edition_id=2).providers[0].candidates[0]
+    sibling = _isbn_series_report(edition_id=2, series=both).providers[0].candidates[0]
     # The real adapter's sibling retains Reading Order, but this source does not.
     source = replace(
         source,
@@ -733,3 +782,59 @@ def test_a_target_is_represented_whatever_form_its_text_is_stored_in(title, auth
     inputs = level_identity_inputs(report, candidate)
     assert inputs.target_title == "Café Tide (Reading Order)"
     assert inputs.target_authors == ("Núñez, José",)
+
+
+_FILLS = pytest.mark.parametrize(
+    "option", ("primary_narrative", "source_order", "all_qualified")
+)
+_TWO = (("Reading Order", "2"), ("Wider World", "8"))
+
+
+@pytest.mark.parametrize("ask", [False, True], ids=["automatic", "ask-me"])
+@_FILLS
+def test_an_empty_ebook_gets_every_series_of_the_one_list(
+    option: str, ask: bool
+) -> None:
+    report = _isbn_series_report(series=(*_TWO, ("Unnumbered Tales", None)))
+    whole = (
+        {"name": "Reading Order", "sequence": "2"},
+        {"name": "Wider World", "sequence": "8"},
+        {"name": "Unnumbered Tales", "sequence": None},
+    )
+
+    field = (
+        _preview_field(report, "series", option)
+        if ask
+        else _automatic_series_preview(report, option)
+    )
+
+    assert (field.outcome, field.desired_value) == ("projected", whole)
+    assert not field.narrowed_for_target
+
+
+@_FILLS
+def test_a_series_the_ebook_already_has_is_kept(option: str) -> None:
+    base = _isbn_series_report(series=_TWO)
+    report = _report(
+        fields=tuple(
+            TargetField(
+                TargetDestination.SERIES,
+                TargetFieldState.VALUE,
+                (TargetSeries("Reading Order", "2"),),
+            )
+            if value.destination is TargetDestination.SERIES
+            else value
+            for value in base.target.fields
+        ),
+        local_claims=base.local_claims,
+        providers=base.providers,
+    )
+    field = _automatic_series_preview(report, option)
+    assert (field.outcome, field.reason) == ("no_op", "target_preserved")
+
+
+def test_a_more_specific_refusal_is_still_the_reason() -> None:
+    field = _automatic_series_preview(
+        _isbn_series_report("different_author", series=_TWO)
+    )
+    assert field.reason == "target_work_applicability_unproved"

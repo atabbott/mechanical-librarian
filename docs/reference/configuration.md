@@ -351,6 +351,13 @@ changes, each a map keyed by policy category.
 | `asin` | `preserve_exact`, `ebook_manifestation` |
 | `explicit` | `unsupported`, `adult_product` |
 
+All three `genres` options read genres through the library's
+[genre list](../product/genres.md). `fill_empty` (Fill only) fills empty
+genres. `add` (Tidy and add) renames genres through the list, removes the names
+it leaves out and adds the sources' genres when a source gives any. `replace`
+(Replace) puts the sources' genres in place
+([Genres and tags](../product/automation-policy.md#genres-and-tags)).
+
 A destination is one of `ask`, `ignore`, `automatic` or `unsupported`. The
 built-in destination of `explicit` is `unsupported`.
 
@@ -457,10 +464,11 @@ Settings shows a **Cover evidence** switch for every source that can supply a
 cover: `audible_catalog` (its art becomes an audiobook cover source),
 `itunes_search` (a matching audiobook listing's art is offered as a cover for
 ebooks and audiobooks), `hardcover`, `open_library` and `inventaire`. Guided
-setup saves it on for each of these sources it turns on, and switching one on in
-Settings turns its switch on. You can turn it off. While the source is off, the
-switch is off and cannot be changed. Saved values are shown as they are: covers
-saved off stay off until you switch them on, or turn the source off and on again.
+setup saves it on for each of these sources it turns on, and adding one or
+switching one on in Settings turns its switch on. You can turn it off. While the
+source is off, the switch is off and cannot be changed. Saved values are shown
+as they are: covers saved off stay off until you switch them on, or turn the
+source off and on again.
 
 The screens show one fixed display name per adapter. Under Metadata sources,
 Settings also shows the instance `name` beside it.
@@ -518,7 +526,7 @@ environment.
 | `cover_taste_judge_daily_requests` | 1–50,000 | 5,000 |
 | `cover_observation_daily_requests` | 1–50,000 | 5,000 |
 | `description_rewrite_daily_requests` | 1–50,000 | 5,000 |
-| `work_identity` | `identifier`, `title_and_creator_exact` or `title_and_creator` | `identifier` |
+| `work_identity` | `identifier`, `title_and_creator_exact` or `title_and_creator` | `title_and_creator` |
 
 No password, private-key contents, raw session token or CSRF token is stored
 in configuration or the application database.
@@ -599,10 +607,16 @@ names that model, and provenance records it. An OpenRouter model is accepted
 only if it supports structured outputs, returns text and takes the task's
 input: images for cover review, the taste profile and its suggestion model,
 text for description advice.
-A description model on OpenRouter also needs prompt and completion prices. Pricing and the
-cost estimate are described in
-[ADR-0062](../architecture/decisions/0062-owner-managed-reviewer-access.md) and
-[reviewer cost measurement](../development/reviewer-cost-measurement.md).
+A description model on OpenRouter also needs prompt and completion prices.
+Pricing is described in
+[ADR-0062](../architecture/decisions/0062-owner-managed-reviewer-access.md).
+
+The monthly limit is application state too, in whole US dollars from 1 to
+10,000 or none, set only in Settings → Reviewer and never in the bootstrap
+file or `review`. It survives restarts and upgrades. The estimate beside a model
+comes from what its settled questions cost, or from the release's measured
+figure until 20 have settled
+([ADR-0120](../architecture/decisions/0120-limit-what-the-reviewer-spends.md)).
 
 ### Cover advice
 
@@ -646,6 +660,8 @@ images, within 24 MB. What is sent is in
 `cover_taste_judge_daily_requests` is how many requests the suggestion model
 may be sent in one UTC day, one per work it compares with the profile, with
 the same counting and stops; its answers are suggestions in To decide (#1372).
+A new taste profile's check takes up to 12 of them; below 8 no profile can be
+checked, so none is asked for (#1418).
 Settings → Reviewer shows the limit read-only; in store mode it is 5,000.
 A suggestion kept from before an upgrade is used without a request and is
 not counted.
@@ -663,18 +679,18 @@ the owner settings' `cover_preferences`, and Policy → Curation saves them with
 their own button; in file mode they are read-only there. Changing either stales
 any planned automatic cover change before it writes, and a store-mode save
 requests a scan that compares each prepared cover again under the new policy.
-No release yet has the qualification to replace a cover automatically, so
-today `protected` and `unprotected` suggest the replacements they would make.
+Under `protected` and `unprotected`, a replacement over an audiobook's
+confirmed cover is only suggested (#1418).
 
 `cover_taste_switching` says whether the taste profile may switch covers
 automatically: `suggest_only` keeps every switch it suggests a suggestion, and
-`automatic` lets it switch a cover once switching by taste is qualified. Under
-`automatic`, `protected` lets it cure only a fault the measured rules found,
-and `unprotected` also lets it switch a cover with no fault. In store mode it
+`automatic` lets it switch a cover, except the two kinds
+[Automatic switching](../product/cover-taste-profile.md#automatic-switching)
+names. Under `automatic`, `protected` lets it cure only a fault the measured
+rules found, and `unprotected` also lets it switch a cover with no fault. In store mode it
 is the owner settings' `cover_preferences.taste_switching`. It is not part of
 the cover policy, so changing it prepares nothing again; going back to
-`suggest_only` withdraws every taste switch not yet written. No release yet has
-that qualification, so today every taste switch is a suggestion (#1372).
+`suggest_only` withdraws every taste switch not yet written.
 
 An automatic replacement keeps the replaced original so it can be put back.
 A replacement needs room in the store: fewer than 2,000 originals and under
@@ -704,8 +720,13 @@ prepared without a suggestion, and each description left out is asked for
 again after the next UTC midnight. Settings → Reviewer shows the limit
 read-only; in store mode it is 5,000.
 
+The adviser is asked for plain text, in paragraphs with a blank line between
+them when the text is long, and those breaks are shown and written.
+
 With `description_automatic_application` off, ordinary description fill
-still applies. With it on, and Description set to Automatic in the policy
+still applies, and a book's description choices say, beside a ready result,
+that Automatic can apply it and link to the setting. Hide takes that line away
+in that browser. With it on, and Description set to Automatic in the policy
 for the book's library, a current `ready` result that passes the
 description floor is admitted through the normal policy and write rules on a
 field that offers the owner a choice, and may replace a populated description.
@@ -761,18 +782,22 @@ author". A title, subtitle, authors, description, genres, tags or series field
 that needs you also offers values from such records, including records a title
 and author search found but did not match, with the source line "same title
 and author". A field decided automatically keeps its live offer. The owner may
-choose in one tap; nothing is chosen automatically until #1418. An author
+choose in one tap. Automatic chooses from such records only to fill an empty
+description, genre list or [agreed series](../product/automation-policy.md#series),
+and nothing else, because the rest did not pass #1418's check. An author
 whose dotted initials are written differently ("R.F." for "R. F.") is not a
-contradiction at a wider value. The default changes nothing.
+contradiction at a wider value. The default is `title_and_creator`.
 
 In store mode the value lives in the owner settings' `matching.work_identity`,
 and Policy → Curation saves it on its own, apart from the policy draft. A
-save writes no Activity row. It re-checks every current work under the new
-value: its cover comparison and what each field offers. Until a work is
-checked, its review says it is being checked, new choices on it are refused,
-and a change you chose shows "Waiting for check" in Activity. A choice whose
-field now offers something else no longer counts: the field asks again, and
-its pending change, like a pending cover change chosen under the old value,
+save writes no Activity row. It re-checks every work with a review case under the
+new value: its cover comparison, what each field offers and which empty
+descriptions, genres and series are filled. A finished work with no review case
+is proposed again when such a field is empty and Automatic may fill it. Until a work is checked, its review says it is
+being checked, new choices on it are refused, a change you chose shows "Waiting
+for check" in Activity, and its automatic description, genre and series changes wait. A
+choice whose field now offers something else no longer counts: the field asks
+again, and its pending change, like a pending cover change chosen under the old value,
 closes stale. A choice sent after its field's offer changed is not recorded;
 the field asks you to choose again. Policy says how many works could not be
 checked; saving again retries.

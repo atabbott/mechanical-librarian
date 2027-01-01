@@ -17,6 +17,7 @@ from mechanical_librarian.adapters.reviewers.schema_subset import (
 from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterReviewerError,
 )
+from mechanical_librarian.application.reviewer_spending import LabUsage
 from mechanical_librarian.domain.description_advice import DESCRIPTION_OUTPUT_SCHEMA
 from tests.support.lab_reviewers import (  # noqa: F401 - shared tests run here
     CANARY,
@@ -28,6 +29,7 @@ from tests.support.lab_reviewers import (  # noqa: F401 - shared tests run here
     test_a_call_past_its_deadline_is_timed_out,
     test_a_question_is_counted_once_when_it_is_sent,
     test_a_reply_past_its_bound_is_too_large_declared_or_streamed,
+    test_a_replys_usage_settles_its_charge_once,
     test_a_transport_loss_is_one_closed_failure,
     test_an_unknown_model_or_unusable_key_builds_no_client,
     test_an_unusable_description_reply_is_malformed,
@@ -148,10 +150,12 @@ def test_each_family_sends_its_lowest_effort_strict_and_unstored(
         "max_output_tokens",
         "model",
         "reasoning",
+        "service_tier",
         "store",
         "text",
     }
     assert body["reasoning"] == {"effort": effort}
+    assert body["service_tier"] == "default"
     assert body["store"] is False
     assert body["text"] == {
         "format": {
@@ -189,3 +193,51 @@ def test_an_incomplete_reply_is_malformed_never_a_provider_failure() -> None:
             run_description(reviewer, OPENAI)
     finally:
         reviewer.close()
+
+
+@pytest.mark.parametrize(
+    ("details", "tier", "read"),
+    (
+        (None, None, LabUsage(10, 0, 0, 5, regional=False)),
+        (
+            {"cached_tokens": 4, "cache_write_tokens": 3},
+            "default",
+            LabUsage(3, 4, 3, 5, regional=False),
+        ),
+        (
+            {
+                "cache_write_tokens": 3,
+                "cache_write_tokens_details": {"ttl_30m_tokens": 3},
+            },
+            "DEFAULT",
+            LabUsage(7, 0, 3, 5, regional=False),
+        ),
+        (
+            {
+                "cache_write_tokens": 3,
+                "cache_write_tokens_details": {"ttl_24h_tokens": 3},
+            },
+            None,
+            None,
+        ),
+        ({"cached_tokens": 11}, None, None),
+        (None, "flex", None),
+        (None, "priority", None),
+        (None, 1, None),
+    ),
+)
+def test_the_usage_reader_reports_only_what_the_table_prices(
+    details: dict[str, object] | None, tier: object, read: LabUsage | None
+) -> None:
+    """The cached and written tokens are taken out of `input_tokens`; a
+    write kept past the priced retention, more cached tokens than input,
+    or a tier other than the standard one is no report (ADR-0120)."""
+    response: dict[str, object] = {
+        "usage": {
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "input_tokens_details": details,
+        },
+        "service_tier": tier,
+    }
+    assert OpenAIReviewer.usage(response) == read

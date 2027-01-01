@@ -56,15 +56,9 @@ from mechanical_librarian.domain.metadata_policy import (
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.interfaces.web.react_assets import ReactAssetLoader
-from tests.browser.test_review_browser import (
-    _DEFAULT_SETTINGS_DOCUMENT,
-    _PASSWORD,
-    _certificate,
-    _login,
-    _owner_search,
-)
 from tests.browser.text_size import set_root_text
 from tests.support import consent_upgrade
+from tests.support.browser_session import _PASSWORD, _certificate, _login
 from tests.support.confirmed_reset import _confirmed_start
 from tests.support.ledger_chain import chain
 from tests.support.ledger_fixture import FIXTURE
@@ -88,6 +82,7 @@ from tests.support.ports import ReservedPort
 from tests.support.restore_point_days import _KEPT_UNTIL, _TAKEN
 from tests.support.review_cases import _report as _policy_report
 from tests.support.review_web_doubles import idle_preparation
+from tests.support.seeded_review_server import _DEFAULT_SETTINGS_DOCUMENT, _owner_search
 from tests.unit.review_app_fixture import create_transport_test_app
 
 # 1_699_990_000 and the few seconds after it, in en-GB and UTC.
@@ -285,7 +280,35 @@ def test_an_answer_asked_again_says_why_under_the_question_and_in_attention(
             )
             expect(reason).to_have_count(1)
             expect(reason).to_have_text(_ASKED_AGAIN)
+            disclosure = page.locator(".asked-again-explanation")
+            summary = page.get_by_role("button", name="Why again?", exact=True)
+            expect(summary).to_have_text("Why again?")
+            expect(summary).to_have_attribute("aria-expanded", "false")
+            page.wait_for_function(
+                "() => document.getAnimations().every(animation => "
+                "animation.playState !== 'running' || "
+                "animation.effect?.getTiming().iterations === Infinity)"
+            )
+            summary.focus()
+            button_position = summary.bounding_box()
+            summary.press("Enter")
+            assert summary.bounding_box() == button_position
+            expect(summary).to_have_attribute("aria-expanded", "true")
+            expect(reason.locator(".asked-again-short-reason")).to_be_hidden()
+            expect(disclosure.locator("p").nth(0)).to_have_text(
+                f"You chose “Birch Title” on {_EARLIER_DAY}."
+            )
+            expect(disclosure.locator("p").nth(1)).to_have_text(
+                "The choices offered for this field changed."
+            )
+            expect(disclosure.locator("p").nth(2)).to_have_text(
+                "Keep the current title or choose another one."
+            )
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
+            summary.press("Space")
+            expect(summary).to_have_attribute("aria-expanded", "false")
+            expect(summary).to_be_focused()
+            expect(reason.locator(".asked-again-short-reason")).to_be_visible()
 
             page.goto(f"{origin}/library?lens=all&attention=open")
             rail = page.get_by_label("Attention queue", exact=True)
@@ -328,7 +351,7 @@ def test_the_upgrade_notice_shows_on_activity_and_in_attention_until_dismissed()
         os.utime(copy, (_TAKEN, _TAKEN))
         with _served(root) as origin, _page() as page:
             _login(page, origin)
-            page.goto(f"{origin}/activity")
+            page.goto(f"{origin}/activity#activity-library-progress")
             heading = page.get_by_role("heading", name="Activity", level=1)
             expect(heading).to_be_visible()
             notice = page.locator(".cm-upgrade-notice")
@@ -418,7 +441,7 @@ def test_an_idle_notice_with_answers_not_yet_checked_says_no_total(
             assert in_rail.evaluate(_BESIDE_DISMISS), width
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
 
-            page.goto(f"{origin}/activity")
+            page.goto(f"{origin}/activity#activity-library-progress")
             heading = page.get_by_role("heading", name="Activity", level=1)
             expect(heading).to_be_visible()
             on_activity = page.locator(".cm-upgrade-notice")
@@ -452,7 +475,7 @@ def test_the_notice_names_a_field_the_upgrade_allowed_on_activity_and_in_the_rai
         regenerate(path)
         with _served(root) as origin, _page(width) as page:
             _login(page, origin)
-            page.goto(f"{origin}/activity")
+            page.goto(f"{origin}/activity#activity-library-progress")
             expect(
                 page.get_by_role("heading", name="Activity", level=1)
             ).to_be_visible()
@@ -570,7 +593,7 @@ def test_activity_lists_what_was_set_aside_and_each_work_opens_its_field() -> No
         with _served(root) as origin, _page() as page:
             _login(page, origin)
             _with_set_aside(page, cases, 7)
-            page.goto(f"{origin}/activity")
+            page.goto(f"{origin}/activity#activity-library-progress")
             notice = page.locator(".cm-upgrade-notice")
             expect(notice).to_contain_text(
                 "The upgrade set aside 7 things you had started. Each is listed below."
@@ -652,7 +675,7 @@ def test_each_set_aside_work_is_a_44px_target_and_long_titles_wrap(
         with _served(root) as origin, _page(width) as page:
             _login(page, origin)
             _with_set_aside(page, cases, 7, first_title=_LONG_TITLE)
-            page.goto(f"{origin}/activity")
+            page.goto(f"{origin}/activity#activity-library-progress")
             notice = page.locator(".cm-upgrade-notice")
             notice.get_by_role("button", name="Show all 7", exact=True).click()
             expect(notice.locator("li")).to_have_count(7)
@@ -1137,7 +1160,7 @@ def test_the_notice_lists_what_a_confirmed_reset_reset(
         _page(width) as page,
     ):
         _login(page, origin)
-        page.goto(f"{origin}/activity")
+        page.goto(f"{origin}/activity#activity-library-progress")
         notice = page.locator(".cm-upgrade-notice")
         expect(notice).to_have_count(1)
         listed = notice.locator(".cm-upgrade-notice-reset")

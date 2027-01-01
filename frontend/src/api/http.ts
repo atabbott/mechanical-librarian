@@ -49,12 +49,34 @@ export type NameFold = NameGroup['folds'][number]
 export type NameRole = NameGroupsView['role']
 export type NameWorksView = ResponseSchema<'_NameWorksResponse'>
 export type NameWork = NameWorksView['works'][number]
+// Genres (#1347): one library's genre list, its unknown names a page at a
+// time, a search over it, the works holding one name, and one change to it. A
+// listed name travels only as its token.
+export type GenreListView = ResponseSchema<'_GenreListResponse'>
+export type GenreRow = GenreListView['genres'][number]
+export type GenreName = GenreListView['names'][number]
+export type GenreMeaning = GenreName['meaning']
+export type GenreReason = ResponseSchema<'_GenreMeaningLeftOut'>['reason']
+export type GenreUnknownName = GenreListView['unknown']['names'][number]
+export type GenreUnknownView = ResponseSchema<'_GenreUnknownResponse'>
+export type GenreSearchView = ResponseSchema<'_GenreSearchResponse'>
+export type GenreWorksView = ResponseSchema<'_GenreWorksResponse'>
+export type GenreWork = GenreWorksView['works'][number]
+// What a press of Apply reaches, and the newest press of the same answer (#1347).
+export type GenreApplyOffer = ResponseSchema<'_GenreApplyOffer'>
+export type GenreApplyStatus = ResponseSchema<'_GenreApplyStatus'>
+export type GenreApplyWork = ResponseSchema<'_GenreApplyWork'>
+export type GenreApplyRequest = Schema<'_GenreApplyRequest'>
+export type GenreApplyResult = ResponseSchema<'_GenreApplyResponse'>
+export type GenreChange = Schema<'_GenreListChangeRequest'>
+export type GenreChangeResult = ResponseSchema<'_GenreListChangeResponse'>
 // File health (#1343): the works with a finding about their files.
 type FileHealthDto = ResponseSchema<'_FileHealthResponse'>
 export type FileHealthKind = FileHealthDto['counts'][number]['kind']
 export interface FileHealthWork {
   /** The work's connection, library and item, as one list key. */
   key: string
+  address: WorkAddress
   title: string
   authors: readonly string[]
   libraryName: string
@@ -73,6 +95,8 @@ export interface FileHealthView {
   total: number
   items: readonly FileHealthWork[]
 }
+// Files on disk (#1344): each mount's book files beside Audiobookshelf's lists.
+export type FileCensusView = ResponseSchema<'_FileCensusResponse'>
 export type CoverWorkView = CoversView['items'][number]
 export type CoverTab = CoversView['view']
 // Taste profile is a Covers tab with no page of books (#1372). Picks is the
@@ -138,14 +162,17 @@ const reviewerFailureCodes = [
   'request_refused',
 ] as const
 export type ReviewerFailureCode = (typeof reviewerFailureCodes)[number]
-// A cover comparison may also be refused unsent at its daily limit (#2773).
-export type CoverReviewerFailureCode = ReviewerFailureCode | 'daily_limit'
+// A cover comparison may also be refused unsent at its daily limit (#2773),
+// or at the monthly limit (ADR-0120).
+export type CoverReviewerFailureCode =
+  ReviewerFailureCode | 'daily_limit' | 'spending_limit' | 'spending_held' | 'unconfirmed_charges'
 // The reviewer-access answers are decoded whole (#1690); these are their
 // response-truth types, and the mappers below keep only the named checks.
 export type ReviewerEngineStatus = ResponseSchema<'ReviewerEngineStatus'>
 export type ReviewerState = ReviewerEngineStatus['state']
 export type ReviewerReason = NonNullable<ReviewerEngineStatus['reason']>
 export type DescriptionModelMetadata = ResponseSchema<'DescriptionModelMetadata'>
+export type TestedDescriptionModel = ResponseSchema<'TestedDescriptionModel'>
 export type CoverModelMetadata = ResponseSchema<'CoverModelMetadata'>
 export type ReviewerTask =
   'cover_observation' | 'description_rewrite' | 'cover_taste_build' | 'cover_taste_judge'
@@ -155,6 +182,11 @@ export type ReviewerAccessView = ResponseSchema<'ReviewerAccessView'>
 export type ReviewerLabAccessView = ResponseSchema<'ReviewerLabAccessView'>
 export type LabEngine = 'anthropic' | 'openai'
 export type ModelFamily = ReviewerLabAccessView['families'][number]['family']
+// The month's reviewer figures and the monthly limit (ADR-0120), in
+// nanodollars, the limit in whole dollars.
+export type ReviewerSpendingView = ResponseSchema<'ReviewerSpendingView'>
+// Sent with a model change: ask until the limit, or change without new questions.
+export type SpendingAnswer = 'ask' | 'without'
 
 // These validators live at the DTO mapping boundary so the editor cannot
 // silently become stricter than the generated API contract. Their names make
@@ -289,8 +321,8 @@ export type DecisionAction = Extract<DecisionOutcome, 'accept' | 'keep_current'>
 
 export interface LibrarySearch {
   lens: LibraryLens
-  /** Library's Covers (#1633), Duplicates (#1342), Names (#1522) or File health (#1343) view; absent is Works. */
-  view?: 'covers' | 'duplicates' | 'names' | 'file_health'
+  /** Library's Covers (#1633), Duplicates (#1342), Names (#1522), Genres (#1347) or File health (#1343) view; absent is Works. */
+  view?: 'covers' | 'duplicates' | 'names' | 'genres' | 'file_health'
   /** File health: the chosen kind of finding; absent is every kind. */
   kind?: FileHealthKind
   /** Duplicates: the open group's key; Names: the open group's token. */
@@ -300,10 +332,13 @@ export interface LibrarySearch {
    * Names pages by `cursor` and shows `page` beside it. */
   page?: number
   /** Names: narrators when not authors, the library's name when there are
-   * several, and the chosen form's token. Never a name's text. */
+   * several, and the chosen form's token. Never a name's text. Genres keeps
+   * the library's name too. */
   role?: 'narrators'
   library?: string
   form?: string
+  /** Genres: the open row, `name:<token>`, `genre:<id>`, `left:<reason>` or `new`. */
+  open?: string
   /** The Covers tab, and the book whose covers are open in it. */
   tab?: CoversTab
   cover?: string
@@ -320,6 +355,10 @@ export interface LibrarySearch {
   work?: string
   field?: string
   attention?: 'open'
+  attentionLibrary?: string
+  attentionField?: string
+  attentionReason?: string
+  attentionDetail?: 'open'
   preparation?: string
 }
 export interface AttentionSearch {
@@ -331,6 +370,10 @@ export interface DetailSearch {
   cursor?: string
   attentionCursor?: string
   attention?: 'open'
+  attentionLibrary?: string
+  attentionField?: string
+  attentionReason?: string
+  attentionDetail?: 'open'
   preparation?: string
   field?: string
   lens: LibraryLens
@@ -1061,11 +1104,8 @@ export interface CoverCandidateView {
    * A proposed cover from the matched book; the recording stays unconfirmed
    * (#1642). `title_and_author`: from a record Book matching counts as the same
    * book by title and author; the match stays unconfirmed (#1355).
-   * `linked_book`: from the record the owner linked the work to;
-   * `linked_title_and_author`: same title and author as that record, still
-   * unconfirmed (#1477).
    */
-  matchReason?: 'matched_book' | 'title_and_author' | 'linked_book' | 'linked_title_and_author'
+  matchReason?: 'matched_book' | 'title_and_author'
   observation: CoverObservationView | null
   originalSha256: string
   ordinal: number
@@ -1204,6 +1244,8 @@ export type HistoryItemView = (
       selectedFormatted?: string | null
       // A carried answer's root original's day: the choice it kept (#2039).
       keptFrom?: number | null
+      // It was carried to a review that offered no choice on the field (#3013).
+      keptUnoffered?: boolean
     }
   | {
       category: 'automatic'
@@ -1480,6 +1522,7 @@ export type ActivityTransitionView = ResponseSchema<'_ActivityTransition'>
 export type ActivityTransitionsView = ResponseSchema<'_ActivityTransitions'>
 export interface ActivitySearch {
   q?: string
+  result?: 'stopped'
   eventType: 'all' | ActivityEventType
   rangeDays: 7 | 30 | 90
   page: number
@@ -1598,6 +1641,9 @@ export interface DecisionCommand {
   considerationId?: string
   coverConfirmation?: { expected_selection_id: string | null; confirm_unverified_match: boolean }
   authoredDescription?: { candidateId: string; binding: Schema<'DescriptionAdviceBinding'> }
+  // For a pin, the owner's decision shown when it was pressed, or null for
+  // none: the store refuses a pin over any other (#3017).
+  expectedDecisionId?: string | null
 }
 
 export type DecisionAcknowledgementView = (
@@ -1612,13 +1658,29 @@ export interface ReviewHttp {
   getReviewerAccess(signal?: AbortSignal, workClass?: ReadWorkClass): Promise<ReviewerAccessView>
   refreshOpenRouter(signal?: AbortSignal, task?: ReviewerTask): Promise<ReviewerAccessView>
   configureOpenRouter(
-    value: { expected_revision: number; api_key: string; model?: string; task?: ReviewerTask },
+    value: {
+      expected_revision: number
+      api_key: string
+      model?: string
+      task?: ReviewerTask
+      spending?: SpendingAnswer
+    },
     signal?: AbortSignal,
   ): Promise<ReviewerAccessView>
   getReviewerLabAccess(
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<ReviewerLabAccessView>
+  getReviewerSpending(
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<ReviewerSpendingView>
+  setMonthlyLimit(value: {
+    limit: number | null
+    expected_revision: number
+  }): Promise<ReviewerSpendingView>
+  // The owner's press: ask what waits until the monthly limit (decision 16).
+  askUntilTheLimit(expectedRevision: number): Promise<ReviewerSpendingView>
   // Without a family and task only the key is checked and saved.
   configureLab(
     engine: LabEngine,
@@ -1627,6 +1689,7 @@ export interface ReviewHttp {
       api_key: string
       family?: ModelFamily
       task?: ReviewerTask
+      spending?: SpendingAnswer
     },
     signal?: AbortSignal,
   ): Promise<ReviewerLabAccessView>
@@ -1638,7 +1701,7 @@ export interface ReviewHttp {
   testDescriptionModel(
     value: { expected_revision: number; api_key: string; model: string },
     signal?: AbortSignal,
-  ): Promise<DescriptionModelMetadata>
+  ): Promise<TestedDescriptionModel>
   testTasteModel(
     value: { expected_revision: number; api_key: string; model: string },
     signal?: AbortSignal,
@@ -1709,13 +1772,58 @@ export interface ReviewHttp {
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<NameWorksView>
+  /** Library → Genres: one library's genre list; absent `library` is the first. */
+  getGenreList(
+    library: string | undefined,
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<GenreListView>
+  /** A bounded page of unknown names, or one exact unknown by its opaque token. */
+  getGenreUnknown(
+    at: { library: string } & ({ cursor: string } | { name: string }),
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<GenreUnknownView>
+  /** Genres and names matching `q` in one library. */
+  searchGenres(
+    at: { library: string; q: string },
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<GenreSearchView>
+  /** A page of works holding the name `name` stands for by its token. */
+  getGenreWorks(
+    at: { library: string; name: string; page?: number },
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<GenreWorksView>
+  /** One change to a library's genre list, at the revision it was read at. */
+  changeGenreList(
+    change: GenreChange,
+    idempotencyKey: string,
+    signal?: AbortSignal,
+  ): Promise<GenreChangeResult>
+  /** Apply a name's answer to the works the works read listed, at most 200. */
+  applyGenreAnswer(
+    request: GenreApplyRequest,
+    idempotencyKey: string,
+    signal?: AbortSignal,
+  ): Promise<GenreApplyResult>
+  /** Try again the writes of one application that Audiobookshelf did not answer. */
+  retryGenreApplication(applicationId: string, signal?: AbortSignal): Promise<GenreApplyResult>
   /** Library → File health: a page of the works of one kind, or of every kind. */
   getFileHealth(
     kind: FileHealthKind | undefined,
     page: number,
+    filters?: Pick<LibrarySearch, 'q' | 'library'>,
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<FileHealthView>
+  /** The book files on each media mount, and one page of those to check. */
+  getFileCensus(
+    page: number,
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<FileCensusView>
   /** Covers → picks: up to 25 works whose cover the owner can pick now. */
   getCoverCalibration(
     signal?: AbortSignal,
@@ -2154,7 +2262,13 @@ export class ReviewApiClient implements ReviewHttp {
     )
   }
   async configureOpenRouter(
-    value: { expected_revision: number; api_key: string; model?: string; task?: ReviewerTask },
+    value: {
+      expected_revision: number
+      api_key: string
+      model?: string
+      task?: ReviewerTask
+      spending?: SpendingAnswer
+    },
     signal?: AbortSignal,
   ) {
     return this.mutate(
@@ -2179,6 +2293,7 @@ export class ReviewApiClient implements ReviewHttp {
       api_key: string
       family?: ModelFamily
       task?: ReviewerTask
+      spending?: SpendingAnswer
     },
     signal?: AbortSignal,
   ) {
@@ -2269,6 +2384,31 @@ export class ReviewApiClient implements ReviewHttp {
       reviewerAccess,
     )
   }
+  async getReviewerSpending(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
+    return this.read('/api/v1/reviewer-spending', signal, workClass)
+  }
+  async setMonthlyLimit(value: { limit: number | null; expected_revision: number }) {
+    return this.mutate(
+      '/api/v1/reviewer-spending/limit',
+      value,
+      undefined,
+      undefined,
+      'PUT',
+      false,
+      false,
+    )
+  }
+  async askUntilTheLimit(expectedRevision: number) {
+    return this.mutate(
+      '/api/v1/reviewer-spending/ask',
+      { expected_revision: expectedRevision },
+      undefined,
+      undefined,
+      'POST',
+      false,
+      false,
+    )
+  }
   async getCovers(
     view: CoverTab,
     at: { cursor?: string; cover?: string; q?: string; show?: string } = {},
@@ -2322,14 +2462,80 @@ export class ReviewApiClient implements ReviewHttp {
     if (at.cursor) p.set('cursor', at.cursor)
     return await this.read(`/api/v1/library/names/works?${p}`, signal, workClass)
   }
+  async getGenreList(
+    library: string | undefined,
+    signal?: AbortSignal,
+    workClass: ReadWorkClass = 'foreground',
+  ) {
+    if (!library) return await this.read('/api/v1/library/genres', signal, workClass)
+    const p = new URLSearchParams({ library })
+    return await this.read(`/api/v1/library/genres?${p}`, signal, workClass)
+  }
+  async getGenreUnknown(
+    at: { library: string } & ({ cursor: string } | { name: string }),
+    signal?: AbortSignal,
+    workClass: ReadWorkClass = 'foreground',
+  ) {
+    const p = new URLSearchParams(at)
+    return await this.read(`/api/v1/library/genres/unknown?${p}`, signal, workClass)
+  }
+  async searchGenres(
+    at: { library: string; q: string },
+    signal?: AbortSignal,
+    workClass: ReadWorkClass = 'foreground',
+  ) {
+    const p = new URLSearchParams(at)
+    return await this.read(`/api/v1/library/genres/search?${p}`, signal, workClass)
+  }
+  async getGenreWorks(
+    at: { library: string; name: string; page?: number },
+    signal?: AbortSignal,
+    workClass: ReadWorkClass = 'foreground',
+  ) {
+    const p = new URLSearchParams({ library: at.library, name: at.name })
+    if (at.page !== undefined) p.set('page', String(at.page))
+    return await this.read(`/api/v1/library/genres/works?${p}`, signal, workClass)
+  }
+  // A change carries its idempotency key and the revision it read, so a CSRF
+  // renewal sends it again and a second send replays the first.
+  async changeGenreList(change: GenreChange, idempotencyKey: string, signal?: AbortSignal) {
+    return this.mutate('/api/v1/library/genres/changes', change, signal, {
+      'idempotency-key': idempotencyKey,
+    })
+  }
+  // One application under one idempotency key: a CSRF renewal sends it again,
+  // and a second send resumes the works the first did not reach.
+  async applyGenreAnswer(request: GenreApplyRequest, idempotencyKey: string, signal?: AbortSignal) {
+    return this.mutate('/api/v1/library/genres/apply', request, signal, {
+      'idempotency-key': idempotencyKey,
+    })
+  }
+  // Retrying stopped writes twice retries nothing more, so a CSRF renewal
+  // sends it again.
+  async retryGenreApplication(applicationId: string, signal?: AbortSignal) {
+    return this.mutate(
+      `/api/v1/library/genres/applications/${encodeURIComponent(applicationId)}/retry`,
+      undefined,
+      signal,
+      undefined,
+      'POST',
+      true,
+    )
+  }
   async getFileHealth(
     kind: FileHealthKind | undefined,
     page: number,
+    filters: Pick<LibrarySearch, 'q' | 'library'> = {},
     signal?: AbortSignal,
     workClass: ReadWorkClass = 'foreground',
   ) {
     const p = new URLSearchParams({ ...(kind ? { kind } : {}), page: String(page) })
+    if (filters.q) p.set('q', filters.q)
+    if (filters.library) p.set('library', filters.library)
     return mapFileHealth(await this.read(`/api/v1/library/file-health?${p}`, signal, workClass))
+  }
+  async getFileCensus(page: number, signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
+    return await this.read(`/api/v1/library/file-census?page=${String(page)}`, signal, workClass)
   }
   async getCoverCalibration(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
     return await this.read('/api/v1/covers/calibration', signal, workClass)
@@ -2529,6 +2735,7 @@ export class ReviewApiClient implements ReviewHttp {
       outcome,
       considerationId,
       coverConfirmation,
+      expectedDecisionId,
     } = command
     return this.mutate(
       `/api/v1/review-cases/${encodeURIComponent(id)}/decisions`,
@@ -2541,6 +2748,7 @@ export class ReviewApiClient implements ReviewHttp {
         offered_alternatives_digest: offerDigest,
         consideration_id: considerationId ?? null,
         cover_confirmation: coverConfirmation ?? null,
+        expected_decision_id: expectedDecisionId ?? null,
       },
       signal,
       { 'idempotency-key': idempotencyKey },
@@ -2645,6 +2853,7 @@ export class ReviewApiClient implements ReviewHttp {
     if (search) {
       if (search.q) p.set('q', search.q)
       p.set('event_type', search.eventType)
+      if (search.result) p.set('result', search.result)
       p.set('range_days', String(search.rangeDays))
       p.set('page', String(search.page))
       p.set('page_size', String(search.pageSize))
@@ -3188,7 +3397,7 @@ const boundedPrice = (price: string) =>
   Number(price) >= 0 &&
   Number(price) <= 1000000
 
-const mapDescriptionMetadata = (value: DescriptionModelMetadata): DescriptionModelMetadata => {
+const mapDescriptionMetadata = <T extends DescriptionModelMetadata>(value: T): T => {
   if (
     ![value.prompt_price, value.completion_price, value.request_price].every(
       (price) => price === null || boundedPrice(price),
@@ -3368,6 +3577,7 @@ const mapFileHealth = (value: FileHealthDto): FileHealthView => ({
   total: value.total,
   items: value.items.map((work) => ({
     key: JSON.stringify([work.connection, work.library, work.item]),
+    address: { connection: work.connection, library: work.library, item: work.item },
     title: work.title,
     authors: work.authors,
     libraryName: work.library_display_name,
@@ -4081,6 +4291,7 @@ const mapHistoryItem = (item: HistoryDto['items'][number], index: number): Histo
       selectedValue: item.selected_value,
       ...mapHistoryFormatted(item),
       ...(item.kept_from === null ? {} : { keptFrom: item.kept_from }),
+      ...(item.kept_unoffered ? { keptUnoffered: true } : {}),
     }
   if (item.schema_version === 'automatic-decision-history-event-v1')
     return {
@@ -4359,13 +4570,10 @@ export const mapCoverConsideration = (value: CoverConsiderationDto): CoverConsid
     const expectedMatchState =
       identity.outcome === 'verified_manifestation_match'
         ? 'same_edition'
-        : identity.outcome === 'verified_work_match' || identity.outcome === 'owner_link_match'
+        : identity.outcome === 'verified_work_match'
           ? 'same_book'
           : 'match_not_confirmed'
     const confirmed = expectedMatchState !== 'match_not_confirmed'
-    // A cover from the linked book reads as the same book but is never
-    // selectable or ranked: only the owner may choose it (#1477).
-    const linkedBook = identity.outcome === 'owner_link_match'
     // Why a proposed cover contradicts the book (#1790); the incumbent never
     // carries one.
     const contradiction = incumbent
@@ -4394,30 +4602,19 @@ export const mapCoverConsideration = (value: CoverConsiderationDto): CoverConsid
     const matchState = candidate.match_state
     // match-state and unconfirmed-unranked; X59 (a confirmed incumbent is
     // unselectable and unranked with a key; a confirmed alternative has a key).
-    // A linked-book cover has no key, current or not: it is never ranked.
     if (
       matchState !== expectedMatchState ||
       (!confirmed && (selectable || deterministicRank !== null || deterministicRankKey !== null)) ||
       (confirmed &&
         incumbent &&
-        !linkedBook &&
         (selectable || deterministicRank !== null || deterministicRankKey === null)) ||
-      (linkedBook && (selectable || deterministicRank !== null || deterministicRankKey !== null)) ||
-      (confirmed && !incumbent && !linkedBook && deterministicRankKey === null)
+      (confirmed && !incumbent && deterministicRankKey === null)
     )
       throw new ApiError(502, 'contradictory_cover_identity')
     // match-reason. Display only: the identity, selection and rank checks
     // above are unchanged.
     const matchReason = candidate.match_reason
     if (matchReason !== null && (incumbent || identity.outcome === 'conflict'))
-      throw new ApiError(502, 'contradictory_cover_match_reason')
-    // A linked-book reason names exactly the outcome it came from (#1477).
-    if (
-      !incumbent &&
-      ((matchReason === 'linked_book') !== linkedBook ||
-        (matchReason === 'linked_title_and_author') !==
-          (identity.outcome === 'owner_link_anchor_match'))
-    )
       throw new ApiError(502, 'contradictory_cover_match_reason')
     // A larger copy is never the current cover and always confirmed (#1363).
     if (candidate.candidate_kind === 'larger_copy' && (incumbent || !confirmed))
@@ -4490,11 +4687,15 @@ export const mapCoverConsideration = (value: CoverConsiderationDto): CoverConsid
     throw new ApiError(502, 'invalid_cover_reviewer_unavailable_reason')
   // A reviewer failure code needs the failed status, or the unavailable one
   // for a question not sent while its service was out of credit (#2279) or
-  // at the cover daily limit (#2773), which is never a failed one.
+  // at the cover daily limit (#2773), the monthly limit or a pause for
+  // unconfirmed charges (ADR-0120), which is never a failed one.
   const reviewerFailureCode = value.reviewer_failure_code
   if (
     reviewerFailureCode !== null &&
-    (reviewerFailureCode === 'daily_limit'
+    (reviewerFailureCode === 'daily_limit' ||
+    reviewerFailureCode === 'spending_limit' ||
+    reviewerFailureCode === 'spending_held' ||
+    reviewerFailureCode === 'unconfirmed_charges'
       ? reviewerStatus !== 'unavailable'
       : reviewerStatus !== 'failed' &&
         !(
@@ -4574,8 +4775,6 @@ export const mapCoverConsideration = (value: CoverConsiderationDto): CoverConsid
       (candidate) =>
         candidate.matchState !== 'match_not_confirmed' &&
         !candidate.incumbent &&
-        // A cover from the linked book is never selectable (#1477).
-        candidate.identity?.outcome !== 'owner_link_match' &&
         candidate.selectable !== policyOwnerReady,
     ) ||
     (providerFetching === ready && acceptable.length > 0) ||

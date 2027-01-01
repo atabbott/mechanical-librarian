@@ -145,20 +145,27 @@ _SOURCE_ISBN = "9780306406157"
 
 
 def sourced_language_report(
-    sources: tuple[tuple[str, str], ...],
+    sources: tuple[tuple[str, ...], ...],
     current: str | None = None,
     *,
     local: tuple[str, ...] = (),
     state: TargetFieldState | None = None,
+    record: tuple[str | None, str | None] | None = None,
+    library: tuple[str, tuple[str, ...] | None] = ("Current title", ("Ada Writer",)),
+    local_state: FieldState = FieldState.VALID,
 ) -> MetadataReport:
     """An ebook whose sources, matched on its own ISBN, each state a language.
 
     `sources` pairs an upstream authority with the language it states; two
-    entries naming one authority repeat one upstream record. `local` is what
-    the file itself says, and `current` the library's value (#2251).
+    entries naming one authority repeat one upstream record, and a third part is
+    the record's ISBN when it is not the book's own. `local` is what
+    the file itself says, unreadable in another `local_state`, and `current`
+    the library's value (#2251). `record`
+    is the title and author each source gives the book, either left out as
+    `None`, and `library` the title and authors the library gives it (#2256).
     """
     providers = []
-    for index, (authority, value) in enumerate(sources):
+    for index, (authority, value, *isbn) in enumerate(sources):
         name = f"source{index}"
         edition = f"{name}-edition"
         providers.append(
@@ -170,7 +177,7 @@ def sourced_language_report(
                         name,
                         edition,
                         ClaimKind.ISBN,
-                        _SOURCE_ISBN,
+                        isbn[0] if isbn else _SOURCE_ISBN,
                         scope=ClaimScope.EDITION,
                         applicability="ebook",
                     ),
@@ -182,6 +189,35 @@ def sourced_language_report(
                         scope=ClaimScope.EDITION,
                         order=1,
                     ),
+                    *(
+                        ()
+                        if record is None or record[0] is None
+                        else (
+                            _claim(
+                                name,
+                                edition,
+                                ClaimKind.TITLE,
+                                record[0],
+                                scope=ClaimScope.WORK,
+                                order=2,
+                            ),
+                        )
+                    ),
+                    *(
+                        ()
+                        if record is None or record[1] is None
+                        else (
+                            _claim(
+                                name,
+                                edition,
+                                ClaimKind.CREATOR,
+                                record[1],
+                                scope=ClaimScope.WORK,
+                                role="author",
+                                order=3,
+                            ),
+                        )
+                    ),
                 ),
                 authority=authority,
             )
@@ -190,7 +226,7 @@ def sourced_language_report(
         LocalClaim.create(
             kind=ClaimKind.LANGUAGE,
             observed=value,
-            canonical=value,
+            canonical=value if local_state is FieldState.VALID else None,
             excerpt=value,
             applicability="not_applicable",
             checksum="not_applicable",
@@ -198,6 +234,7 @@ def sourced_language_report(
             scope=ClaimScope.EDITION,
             basis="opening_matter",
             occurrence=index + 3,
+            state=local_state,
         )
         for index, value in enumerate(local)
     )
@@ -207,36 +244,86 @@ def sourced_language_report(
         or (TargetFieldState.MISSING if current is None else TargetFieldState.VALUE),
         current,
     )
+    overrides = {"language": field}
+    if record is not None:
+        overrides |= {
+            "title": TargetField(
+                TargetDestination.TITLE, TargetFieldState.VALUE, library[0]
+            ),
+            "authors": TargetField(
+                TargetDestination.AUTHORS,
+                TargetFieldState.MISSING
+                if library[1] is None
+                else TargetFieldState.VALUE,
+                library[1],
+            ),
+        }
     return _report(
-        fields=_fields(language=field), local_claims=claims, providers=tuple(providers)
+        fields=_fields("Current title", **overrides),
+        local_claims=claims,
+        providers=tuple(providers),
     )
 
 
-def recording_language_report(language: str, current: str | None) -> MetadataReport:
+def recording_language_report(
+    language: str,
+    current: str | None,
+    *,
+    authorities: tuple[str, ...] = ("audible_catalog",),
+    local: tuple[str, ...] = (),
+    duration: str = "58200.000",
+) -> MetadataReport:
     """An audiobook whose admitted recording states a language its file does
-    not, beside the library's `current` value (#2251)."""
+    not, beside the library's `current` value (#2251).
+
+    Each of `authorities` is a source whose record of the recording, of
+    `duration` seconds, states it; `local` are languages the file's tags state
+    (#2992).
+    """
     claims = tuple(
         claim for claim in audio_local_claims() if claim.kind is not ClaimKind.LANGUAGE
+    ) + tuple(
+        LocalClaim.create(
+            kind=ClaimKind.LANGUAGE,
+            observed=value,
+            canonical=value,
+            excerpt=value,
+            applicability="not_applicable",
+            checksum="not_applicable",
+            applicability_basis="not_applicable",
+            scope=ClaimScope.EDITION,
+            basis="embedded_tag",
+            occurrence=index + 3,
+        )
+        for index, value in enumerate(local)
     )
-    base = audiobook_candidate(claims)
-    stated = ProviderClaim.create(
-        provider="catalogue",
-        candidate=base.identity,
-        kind=ClaimKind.LANGUAGE,
-        value=language,
-        state=FieldState.VALID,
-        scope=ClaimScope.EDITION,
-        applicability="not_applicable",
-        role=None,
-        raw_order=len(base.claims),
-    )
-    candidate = finalize_candidate_comparisons(
-        ProviderCandidate(
-            base.identity, "unresolved", base.claims + (stated,), base.evidence
-        ),
-        claims,
-        "catalogue",
-    )
+    providers = []
+    for index, authority in enumerate(authorities):
+        name = "catalogue" if index == 0 else f"source{index}"
+        base = audiobook_candidate(claims, provider=name, duration=duration)
+        stated = ProviderClaim.create(
+            provider=name,
+            candidate=base.identity,
+            kind=ClaimKind.LANGUAGE,
+            value=language,
+            state=FieldState.VALID,
+            scope=ClaimScope.EDITION,
+            applicability="not_applicable",
+            role=None,
+            raw_order=len(base.claims),
+        )
+        candidate = finalize_candidate_comparisons(
+            ProviderCandidate(
+                base.identity, "unresolved", base.claims + (stated,), base.evidence
+            ),
+            claims,
+            name,
+        )
+        providers.append(
+            qualified_audiobook(
+                claims, candidates=(candidate,), authority=authority, provider=name
+            )
+        )
     field = TargetField(
         TargetDestination.LANGUAGE,
         TargetFieldState.MISSING if current is None else TargetFieldState.VALUE,
@@ -255,6 +342,6 @@ def recording_language_report(language: str, current: str | None) -> MetadataRep
         file=FileFacts(0, "a" * 64, "b" * 64, "m4b"),
         local_claims=claims,
         local_reasons=("embedded_tag_duration",),
-        providers=(qualified_audiobook(claims, candidates=(candidate,)),),
+        providers=tuple(providers),
         audio=single_track_audio_facts("b" * 64),
     )

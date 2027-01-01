@@ -242,6 +242,7 @@ def test_the_screens_read_the_same_answers_across_a_regeneration(
                 "added_destinations": [],
                 "restore_point_kept": True,
                 "reset": [],
+                "changed_options": [],
             }
 
             new_cases = {
@@ -267,6 +268,7 @@ def test_the_screens_read_the_same_answers_across_a_regeneration(
                 "added_destinations": [],
                 "restore_point_kept": True,
                 "reset": [],
+                "changed_options": [],
             }
 
             # Resume asked after the run, over A's carried title (one open

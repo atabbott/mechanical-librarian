@@ -436,7 +436,7 @@ describe('reviewer access transport vocabulary', () => {
     ).toBeNull()
     const client = new ReviewApiClient({
       csrf,
-      fetch: vi.fn<typeof fetch>(async () => Response.json(metadata)),
+      fetch: vi.fn<typeof fetch>(async () => Response.json({ ...metadata, estimate: null })),
       buildIdentity: 'c'.repeat(64),
     })
     expect(
@@ -918,6 +918,13 @@ describe('ReviewApiClient', () => {
       'daily_limit',
     )
     await expect(retryCover(payload('failed', 'daily_limit'))).rejects.toMatchObject(
+      uncertain('invariant@invalid_cover_reviewer_failure_code'),
+    )
+    // Nor while its service is paused for unconfirmed charges (ADR-0120).
+    expect(
+      (await retryCover(payload('unavailable', 'unconfirmed_charges'))).reviewerFailureCode,
+    ).toBe('unconfirmed_charges')
+    await expect(retryCover(payload('failed', 'unconfirmed_charges'))).rejects.toMatchObject(
       uncertain('invariant@invalid_cover_reviewer_failure_code'),
     )
   })
@@ -3415,8 +3422,9 @@ describe('ReviewApiClient', () => {
       'matching_changed',
       'book_linked',
       'reviewer_changed',
+      'source_added',
     ].map((trigger) => ({ ...presentation.triggers[0], trigger }))
-    expect((await read({ triggers: allTriggers })).presentation?.triggers).toHaveLength(8)
+    expect((await read({ triggers: allTriggers })).presentation?.triggers).toHaveLength(9)
     expect((await read({ triggers: [allTriggers[3]] })).presentation?.triggers[0]?.trigger).toBe(
       'title_recovery',
     )
@@ -3430,6 +3438,10 @@ describe('ReviewApiClient', () => {
     // A cover reviewer change compares covers again as its own cause (#2289).
     expect((await read({ triggers: [allTriggers[7]] })).presentation?.triggers[0]?.trigger).toBe(
       'reviewer_changed',
+    )
+    // A save that added a metadata source scans as its own cause (#1495).
+    expect((await read({ triggers: [allTriggers[8]] })).presentation?.triggers[0]?.trigger).toBe(
+      'source_added',
     )
     await expect(
       read({ triggers: [...allTriggers, { ...allTriggers[0], trigger: 'unknown' }] }),
@@ -4209,8 +4221,45 @@ it('binds a choice to the offer the field showed (#1355)', async () => {
   const options = fetchMock.mock.calls[0]?.[1]
   if (!options) throw new Error('decision request was not sent')
   expect(JSON.parse(options.body as string)).toMatchObject({
+    destination: 'series',
+    outcome: 'keep_current',
+    proposal_id: served.proposal_id,
     offered_alternatives_digest: served.offer_digest,
     target_fingerprint: served.target_fingerprint,
+  })
+})
+
+it('sends the selected cover with the comparison and confirmation the owner saw', async () => {
+  const selected = { kind: 'cover' as const, value: `cover_${'2'.repeat(64)}` }
+  const confirmation = { expected_selection_id: 'selection-old', confirm_unverified_match: true }
+  const fetchMock = vi.fn<typeof fetch>(async () =>
+    Response.json(
+      decisionAcknowledgement({
+        destination: 'cover',
+        outcome: 'accept',
+        selected_value: selected,
+        confirmation: { status: 'unavailable' },
+      }),
+    ),
+  )
+  const client = new ReviewApiClient({ csrf, fetch: fetchMock, buildIdentity: 'c'.repeat(64) })
+
+  await client.recordDecision('case-1', {
+    destination: 'cover',
+    outcome: 'accept',
+    proposalId: 'proposal-1',
+    targetFingerprint: 'fingerprint-1',
+    offerDigest: 'offer-1',
+    idempotencyKey: 'choose-another-cover',
+    selectedValue: selected,
+    considerationId: 'comparison-1',
+    coverConfirmation: confirmation,
+  })
+
+  expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string)).toMatchObject({
+    selected_value: selected,
+    consideration_id: 'comparison-1',
+    cover_confirmation: confirmation,
   })
 })
 
@@ -5899,7 +5948,7 @@ describe('reviewer-access write decoding (#1690)', () => {
     [
       'POST /api/v1/reviewer-access/description-model/test',
       (client) => client.testDescriptionModel(openRouter),
-      metadata,
+      { ...metadata, estimate: null },
     ],
   ]
 
@@ -5964,7 +6013,7 @@ describe('reviewer-access write decoding (#1690)', () => {
     [
       'POST /api/v1/reviewer-access/description-model/test',
       (client: ReviewApiClient) => client.testDescriptionModel(openRouter),
-      { ...metadata, request_price: '-1' },
+      { ...metadata, estimate: null, request_price: '-1' },
       'invalid_description_metadata',
     ],
   ] as const)(
@@ -7288,11 +7337,13 @@ describe('taste profile decoder (#1372)', () => {
 
   it('refuses words past the profile’s bound unless they replace a rule', () => {
     // 30 rules of 40 words is 1,200; ten more words refuses.
+    const forty = Array.from({ length: 40 }, () => 'a').join(' ')
     const rules = Array.from({ length: 30 }, (_unused, index) => ({
       number: index + 1,
-      text: Array.from({ length: 40 }, () => 'a').join(' '),
+      text: forty,
     }))
     const ten = Array.from({ length: 10 }, () => 'w').join(' ')
+    expect(tasteRuleRefusal(forty, rules.slice(1), null)).toBeNull()
     expect(tasteRuleRefusal(ten, rules, null)).toBe('profile_full')
     expect(tasteRuleRefusal(ten, rules, 1)).toBeNull()
   })
@@ -8126,97 +8177,6 @@ describe('the book link wire (#1477)', () => {
   })
 })
 
-describe('a cover from the linked book (#1477)', () => {
-  const read = (candidate: unknown) =>
-    mapCoverConsideration(
-      coverConsideration({
-        candidates: [candidate],
-        choice_contexts: [
-          choiceContext(),
-          choiceContext({ alternative_id: 'candidate-1', selection: 'proposed' }),
-        ],
-        policy: coverPolicyReport({ acceptable_candidate_references: [] }),
-        ready: true,
-      }) as Parameters<typeof mapCoverConsideration>[0],
-    )
-  const fromLink = (overrides: Record<string, unknown> = {}) =>
-    coverCandidate({
-      identity: coverIdentity({ outcome: 'owner_link_match' }),
-      match_reason: 'linked_book',
-      match_state: 'same_book',
-      selectable: false,
-      deterministic_rank: null,
-      deterministic_rank_key: null,
-      state: 'excluded',
-      ...overrides,
-    })
-
-  it('reads as the same book, never selectable or ranked', () => {
-    const [mapped] = read(fromLink()).candidates
-    expect(mapped).toMatchObject({
-      matchState: 'same_book',
-      matchReason: 'linked_book',
-      selectable: false,
-      deterministicRank: null,
-      deterministicRankKey: null,
-    })
-  })
-
-  it('reads a title-and-author match through the link as unconfirmed', () => {
-    const [mapped] = read(
-      fromLink({
-        identity: coverIdentity({ outcome: 'owner_link_anchor_match' }),
-        match_reason: 'linked_title_and_author',
-        match_state: 'match_not_confirmed',
-        state: 'excluded',
-      }),
-    ).candidates
-    expect(mapped).toMatchObject({
-      matchState: 'match_not_confirmed',
-      matchReason: 'linked_title_and_author',
-    })
-  })
-
-  it.each([
-    ['selectable', { selectable: true }, 'contradictory_cover_identity'],
-    ['ranked', { deterministic_rank: 1 }, 'contradictory_cover_identity'],
-    [
-      'with a rank key',
-      { deterministic_rank_key: [1, 0, -10000, -100, -100, 1, 'candidate-1'] },
-      'contradictory_cover_identity',
-    ],
-    ['with another reason', { match_reason: null }, 'contradictory_cover_match_reason'],
-  ])('refuses one %s', (_name, overrides, code) => {
-    expect(() => read(fromLink(overrides))).toThrow(expect.objectContaining({ code }))
-  })
-
-  it('reads the current cover from the linked book, unranked and with no reason', () => {
-    const current = fromLink({ incumbent: true, manual_eligible: false, match_reason: null })
-    const view = mapCoverConsideration(
-      coverConsideration({
-        candidates: [current],
-        choice_contexts: [choiceContext()],
-        incumbent: { state: 'available', reference: 'candidate-1' },
-        policy: coverPolicyReport({ acceptable_candidate_references: [] }),
-        ready: true,
-      }) as Parameters<typeof mapCoverConsideration>[0],
-    )
-    expect(view.candidates[0]).toMatchObject({
-      incumbent: true,
-      matchState: 'same_book',
-      selectable: false,
-      deterministicRankKey: null,
-    })
-    expect(view.candidates[0]).not.toHaveProperty('matchReason')
-  })
-
-  it('refuses the linked-book reason on any other cover', () => {
-    expect(() => read(coverCandidate({ match_reason: 'linked_book' }))).toThrow(
-      expect.objectContaining({ code: 'contradictory_cover_match_reason' }),
-    )
-  })
-})
-
 // An owner's clear and names entry on the wire (#1523, ADR-0105): each member
 // is decoded closed, and the empty kind only where an owner decision stands.
 describe('owner clear and names on the wire', () => {
@@ -8690,6 +8650,7 @@ describe('the upgrade notice wire (#2039)', () => {
     added_destinations: ['isbn', 'narrators'],
     restore_point_kept: true,
     reset: ['the test shelf and its labels'],
+    changed_options: ['genres_add_tidies'],
   }
 
   it('reads the notice, and nothing once there is none', async () => {
@@ -8697,7 +8658,7 @@ describe('the upgrade notice wire (#2039)', () => {
       upgradeNoticeCapture.body,
       upgradeNoticeSetAsideCapture.body,
       upgradeNoticeResetCapture.body,
-      { schema_version: 'upgrade-notice-v5', notice },
+      { schema_version: 'upgrade-notice-v6', notice },
     ]) {
       const { client, fetchMock } = answering(body)
       await expect(client.getUpgradeNotice()).resolves.toEqual(body)
@@ -8708,7 +8669,7 @@ describe('the upgrade notice wire (#2039)', () => {
   it('refuses a notice with a negative count', async () => {
     await expect(
       answering({
-        schema_version: 'upgrade-notice-v5',
+        schema_version: 'upgrade-notice-v6',
         notice: { ...notice, kept: -1 },
       }).client.getUpgradeNotice(),
     ).rejects.toMatchObject({ name: 'ResponseDecodeError' })
@@ -8719,29 +8680,29 @@ describe('the upgrade notice wire (#2039)', () => {
     async (added) => {
       await expect(
         answering({
-          schema_version: 'upgrade-notice-v5',
+          schema_version: 'upgrade-notice-v6',
           notice: { ...notice, added_destinations: added },
         }).client.getUpgradeNotice(),
       ).rejects.toMatchObject({ name: 'ResponseDecodeError' })
     },
   )
 
-  it('refuses a settled policy check as a listed work, a v4 notice, no restore point answer, and no reset list, an empty or overlong word in it, or more than 16 words', async () => {
+  it('refuses a settled policy check as a listed work, a v5 notice, no restore point answer, and no reset list, an empty or overlong word in it, or more than 16 words', async () => {
     const policy = { ...notice.set_aside[0], kind: 'policy_settled' }
     const unsaid: Partial<typeof notice> = { ...notice }
     delete unsaid.restore_point_kept
     const noReset: Partial<typeof notice> = { ...notice }
     delete noReset.reset
     for (const body of [
-      { schema_version: 'upgrade-notice-v5', notice: { ...notice, set_aside: [policy] } },
-      { schema_version: 'upgrade-notice-v4', notice },
-      { schema_version: 'upgrade-notice-v5', notice: unsaid },
-      { schema_version: 'upgrade-notice-v5', notice: noReset },
-      { schema_version: 'upgrade-notice-v5', notice: { ...notice, reset: [''] } },
-      { schema_version: 'upgrade-notice-v5', notice: { ...notice, reset: [1] } },
-      { schema_version: 'upgrade-notice-v5', notice: { ...notice, reset: ['x'.repeat(201)] } },
+      { schema_version: 'upgrade-notice-v6', notice: { ...notice, set_aside: [policy] } },
+      { schema_version: 'upgrade-notice-v5', notice },
+      { schema_version: 'upgrade-notice-v6', notice: unsaid },
+      { schema_version: 'upgrade-notice-v6', notice: noReset },
+      { schema_version: 'upgrade-notice-v6', notice: { ...notice, reset: [''] } },
+      { schema_version: 'upgrade-notice-v6', notice: { ...notice, reset: [1] } },
+      { schema_version: 'upgrade-notice-v6', notice: { ...notice, reset: ['x'.repeat(201)] } },
       {
-        schema_version: 'upgrade-notice-v5',
+        schema_version: 'upgrade-notice-v6',
         notice: { ...notice, reset: Array.from({ length: 17 }, (_, n) => `word ${String(n)}`) },
       },
     ])
@@ -8750,9 +8711,21 @@ describe('the upgrade notice wire (#2039)', () => {
       })
   })
 
+  it.each([[['tags_add']], [['genres_add_tidies', 'genres_add_tidies']], [undefined]])(
+    'refuses changed options %o that are not distinct known options (#1347)',
+    async (changed) => {
+      await expect(
+        answering({
+          schema_version: 'upgrade-notice-v6',
+          notice: { ...notice, changed_options: changed },
+        }).client.getUpgradeNotice(),
+      ).rejects.toMatchObject({ name: 'ResponseDecodeError' })
+    },
+  )
+
   it('reads a reset list at its bounds: 16 words, one of 200 characters', async () => {
     const reset = ['x'.repeat(200), ...Array.from({ length: 15 }, (_, n) => `word ${String(n)}`)]
-    const body = { schema_version: 'upgrade-notice-v5', notice: { ...notice, reset } }
+    const body = { schema_version: 'upgrade-notice-v6', notice: { ...notice, reset } }
     await expect(answering(body).client.getUpgradeNotice()).resolves.toMatchObject({
       notice: { reset },
     })
@@ -8810,11 +8783,16 @@ describe('covers beside a recording only the link keeps (#2220)', () => {
     [
       'a suggested switch',
       closeLinkSwitchCapture,
-      'replace',
-      ['excluded', 'excluded', 'recommended'],
+      'suggest',
+      ['acceptable', 'excluded', 'recommended'],
     ],
-    ['a healthy kept cover', closeLinkKeptCapture, 'keep', ['acceptable', 'excluded', 'excluded']],
-  ] as const)('opens the book with %s left to the owner', async (_name, wire, outcome, states) => {
+    [
+      'a healthy kept cover',
+      closeLinkKeptCapture,
+      'keep',
+      ['acceptable', 'acceptable', 'excluded'],
+    ],
+  ] as const)('opens the book with %s', async (_name, wire, outcome, states) => {
     const detail = await new ReviewApiClient({
       csrf: new PageCsrfTokenStore(undefined),
       fetch: vi.fn(async () => Response.json(wire.body)),

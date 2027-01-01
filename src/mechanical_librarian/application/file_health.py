@@ -26,6 +26,7 @@ from mechanical_librarian.domain.audio_health import (
     AudioHealthObservation,
 )
 from mechanical_librarian.domain.kindle_inspection import EBOOK_ENCRYPTED
+from mechanical_librarian.domain.search_fold import search_fold
 
 ReviewFileHealthSchemaVersion = Literal["review-file-health-v2"]
 REVIEW_FILE_HEALTH_SCHEMA: Final[ReviewFileHealthSchemaVersion] = (
@@ -48,6 +49,7 @@ EXCLUDED_KINDS: Final = (
     "format_not_prepared",
     "files_not_located",
     "ebook_shape_not_prepared",
+    "several_ebook_files",
     "title_unreadable",
 )
 FILE_HEALTH_KINDS: Final = (
@@ -96,10 +98,12 @@ class FileHealthPage:
 class FileHealthStore(Protocol):
     def read_file_health(
         self,
-        libraries: tuple[tuple[str, str], ...] | None,
+        libraries: tuple[tuple[str, str, str], ...] | None,
         kind: str | None,
         limit: int,
         offset: int,
+        search: str | None = None,
+        library: str | None = None,
     ) -> FileHealthPage: ...
 
 
@@ -137,7 +141,12 @@ def _preparation(
 
 
 def read_file_health(
-    store: FileHealthStore, labels: Labels | None, kind: str | None, page: int
+    store: FileHealthStore,
+    labels: Labels | None,
+    kind: str | None,
+    page: int,
+    search: str | None = None,
+    library: str | None = None,
 ) -> dict[str, object]:
     """One page of the works, under the counts of all of them.
 
@@ -145,10 +154,14 @@ def read_file_health(
     settings name any, which lists every library under its own name.
     """
     read = store.read_file_health(
-        None if labels is None else tuple(sorted(labels)),
+        None
+        if labels is None
+        else tuple((*key, labels[key]) for key in sorted(labels)),
         kind,
         FILE_HEALTH_PAGE_SIZE,
         (page - 1) * FILE_HEALTH_PAGE_SIZE,
+        " ".join(search_fold(search or "").split()) or None,
+        library,
     )
     configured = None if labels is None else frozenset(labels)
     return {

@@ -96,11 +96,10 @@ from mechanical_librarian.domain.proposal_set import (
     work_route_cover_offered,
     work_route_cover_sources,
 )
-from mechanical_librarian.domain.shadow_outcome import OWNER_LINK_WOULD_ADMIT_RULE
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
-CoverConsiderationSchemaVersion = Literal["cover-consideration-v12"]
-SCHEMA_VERSION: Final[CoverConsiderationSchemaVersion] = "cover-consideration-v12"
+CoverConsiderationSchemaVersion = Literal["cover-consideration-v13"]
+SCHEMA_VERSION: Final[CoverConsiderationSchemaVersion] = "cover-consideration-v13"
 _IDENTITY_ELIGIBLE = frozenset({"verified_manifestation_match", "verified_work_match"})
 CoverConsiderationCurrentness = Literal["current", "refresh_required", "inactive"]
 _CONSIDERATION_FIELDS = frozenset(
@@ -138,23 +137,13 @@ _CONSIDERATION_FIELDS = frozenset(
     }
 )
 _LEVEL_MATCH = "title_creator_work_match"
-# The owner-link outcomes (#1477, S26). Neither is identity-eligible, so
-# neither is selectable, ranked or switched to; the owner may choose either.
-_LINK_MATCH = "owner_link_match"
-_LINK_ANCHOR_MATCH = "owner_link_anchor_match"
-# How a candidate's match is stated. The linked book's own cover is the same
-# book, so it asks no unverified-match confirmation; every other outcome that
-# no identifier verified does.
+# How a candidate's match is stated. Every outcome that no identifier or
+# link verified asks for the unverified-match confirmation.
 _MATCH_STATES: Final = MappingProxyType(
     {
         "verified_manifestation_match": "same_edition",
         "verified_work_match": "same_book",
-        _LINK_MATCH: "same_book",
     }
-)
-# Display only, as `title_and_author` is: what the card names the match by.
-_LINK_REASONS: Final = MappingProxyType(
-    {_LINK_MATCH: "linked_book", _LINK_ANCHOR_MATCH: "linked_title_and_author"}
 )
 
 
@@ -721,15 +710,10 @@ def _would_admit(
     ):
         return None
     policy = json.loads(policy_report_document)
-    # The owner-link outcomes rank as S26 places them: the linked book's own
-    # cover after a verified work match, an anchor-only one with the level
-    # match (#1477).
     tiers = {
         "verified_manifestation_match": 0,
         "verified_work_match": 1,
-        _LINK_MATCH: 2,
-        _LEVEL_MATCH: 3,
-        _LINK_ANCHOR_MATCH: 3,
+        _LEVEL_MATCH: 2,
     }
     Key = tuple[int, int, int, int, int, int, str]
     keyed: list[tuple[Key, dict[str, object]]] = []
@@ -786,22 +770,14 @@ def _would_admit(
     ):
         return None
     identity = cast("dict[str, object]", best["identity"])
-    if identity["outcome"] not in {
-        _LEVEL_MATCH,
-        _LINK_MATCH,
-        _LINK_ANCHOR_MATCH,
-    } or best["reference"] == policy.get("recommended_candidate_reference"):
+    if identity["outcome"] != _LEVEL_MATCH or best["reference"] == policy.get(
+        "recommended_candidate_reference"
+    ):
         return None
-    # An owner-link cover is noted under the owner-link rule, as a field's
-    # would-admit note is (ADR-0092, #1477 S26).
-    rule = (
-        OWNER_LINK_WOULD_ADMIT_RULE
-        if identity["outcome"] != _LEVEL_MATCH
-        else next(
-            reason
-            for reason in cast("list[str]", identity["reasons"])
-            if reason.startswith("work_identity:")
-        )
+    rule = next(
+        reason
+        for reason in cast("list[str]", identity["reasons"])
+        if reason.startswith("work_identity:")
     )
     return {"candidate_reference": best["reference"], "rule": rule}
 
@@ -1260,6 +1236,7 @@ class CoverConsiderationService:
         reviewer_profile: bytes | None = None,
         reviewer: ReviewRunner | None = None,
         reviewer_dispatch: Callable[[], ReviewerDispatch] | None = None,
+        owner_dispatch: Callable[[], ReviewerDispatch] | None = None,
         reviewer_identity: (
             Callable[[], tuple[int, str, str, bytes] | None] | None
         ) = None,
@@ -1287,6 +1264,9 @@ class CoverConsiderationService:
         self._reviewer_profile = reviewer_profile
         self._reviewer = reviewer
         self._reviewer_dispatch = reviewer_dispatch
+        # The owner's own Retry, which a monthly limit never holds, only
+        # limits (ADR-0120 decision 16); without it, the ordinary dispatch.
+        self._owner_dispatch = owner_dispatch or reviewer_dispatch
         self._reviewer_identity = reviewer_identity
         self._reviewer_revision_current = reviewer_revision_current
         if reviewer_dispatch is not None and (
@@ -1505,10 +1485,16 @@ class CoverConsiderationService:
             return None
 
     def prepare_observation(
-        self, review_case_id: str, report_document: str, *, reask_failed: bool = False
+        self,
+        review_case_id: str,
+        report_document: str,
+        *,
+        reask_failed: bool = False,
+        owner: bool = False,
     ) -> _ObservationRequest:
         """Capture bounded observer inputs while mutable product state is
-        serialized. With ``reask_failed`` a failed answer is not reused."""
+        serialized. With ``reask_failed`` a failed answer is not reused; the
+        ``owner``'s own question goes through the owner's dispatch."""
         report = MetadataReport.from_json(report_document)
         packet = self._packet(report_document, report)
         if packet is None or report.file.format in AUDIO_FILE_FORMATS:
@@ -1539,9 +1525,10 @@ class CoverConsiderationService:
             )
         binding: ReviewerDispatch | None = None
         failure: dict[str, object] | None = None
+        dispatch = self._owner_dispatch if owner else self._reviewer_dispatch
         try:
-            if self._reviewer_dispatch is not None:
-                binding = self._reviewer_dispatch()
+            if dispatch is not None:
+                binding = dispatch()
         except Exception as error:
             failure, dynamic_identity = _dispatch_failure(error, live_identity)
         else:
@@ -2306,11 +2293,7 @@ class CoverConsiderationService:
                 # The current cover names no reason, whichever record it
                 # matched: its card says it is the current one (#1477).
                 match_reason=(
-                    _LINK_REASONS[cast("str", identity_row["outcome"])]
-                    if candidate["incumbent"] is False
-                    and type(identity_row) is dict
-                    and identity_row.get("outcome") in _LINK_REASONS
-                    else "matched_book"
+                    "matched_book"
                     if candidate["reference"] in matched_book
                     else "title_and_author"
                     if candidate["incumbent"] is False
@@ -2365,8 +2348,10 @@ class CoverConsiderationService:
             "reviewer_access_revision": value["reviewer_access_revision"],
             "reviewer_status": value["reviewer_status"],
             "reviewer_engine": value["reviewer_engine"],
-            # A question refused unsent while its service was paused, or at
-            # its daily limit, is unavailable, and says why (#2279, #2773).
+            # A question refused unsent while its service was paused for
+            # credit or for charges it did not confirm, or at its daily or
+            # monthly limit, is unavailable, and says why (#2279, #2773,
+            # ADR-0120).
             "reviewer_failure_code": (
                 failure_code
                 if value["reviewer_engine"] in {"anthropic", "openai", "openrouter"}
@@ -2379,7 +2364,13 @@ class CoverConsiderationService:
                         value["reviewer_status"] == "unavailable"
                         and (
                             failure_code in CREDIT_REFUSALS
-                            or failure_code == "daily_limit"
+                            or failure_code
+                            in {
+                                "daily_limit",
+                                "spending_limit",
+                                "spending_held",
+                                "unconfirmed_charges",
+                            }
                         )
                     )
                 )

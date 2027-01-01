@@ -362,6 +362,7 @@ __all__ = [
     "diagnostics_are_canonical",
     "merge_provider_diagnostics",
     "provider_attempt_diagnostics",
+    "sqlite_error_code",
 ]
 
 
@@ -509,7 +510,13 @@ _PROVIDER_EVENT_FIELDS: dict[str, FieldCheck] = {
 # the source, the lane and closed outcomes, and bounded counts. Never the query
 # text, a title, a record identity, an item id, a URL or a path.
 _OWNER_EVENT_FIELDS: dict[str, FieldCheck] = {
-    "event": one_of("owner_search", "owner_link", "identifier_import"),
+    "event": one_of(
+        "owner_search",
+        "owner_link",
+        "identifier_import",
+        "genre_list_change",
+        "genre_answer_apply",
+    ),
     "adapter": one_of(
         "hardcover", "open_library", "google_books", "inventaire", "audible_catalog"
     ),
@@ -554,14 +561,55 @@ _OWNER_EVENT_FIELDS: dict[str, FieldCheck] = {
         "import_withdrawn",
         "nothing_to_withdraw",
         "unavailable",
+        # Genre list changes (#1347): their closed refusals.
+        "invalid",
+        "name_too_long",
+        "name_unsafe",
+        "library_unknown",
+        "genre_list_changed",
+        "genre_exists",
+        "name_has_meaning",
+        "owner_rows_full",
+        "changes_full",
+        # An answer applied to the works that hold a name (#1347).
+        "stopped",
+        "not_applicable",
+        "genre_group_changed",
+        "genres_ignored",
+        "writes_paused",
+        "not_found",
     ),
     "cards": bounded_integer(0, 10),
     "dropped": bounded_integer(0, 11),
     "more": bounded_integer(0, 1),
     "scope": one_of("work", "edition", "recording"),
-    "action": one_of("link", "replace", "withdraw", "preview", "import"),
+    "action": one_of(
+        "link",
+        "replace",
+        "withdraw",
+        "preview",
+        "import",
+        # A genre list change's kind (#1347).
+        "map_name",
+        "leave_out",
+        "make_unknown",
+        "undo_name",
+        "add_genre",
+        "rename_genre",
+        "remove_genre",
+        "undo_genre",
+        # A press of Apply and its retry (#1347).
+        "apply",
+        "retry",
+    ),
     "rows": bounded_integer(0, 5000),
     "linked": bounded_integer(0, 5000),
+    # The works a genre list change prepared again.
+    "restarted": bounded_integer(0, 1_000_000),
+    # The works one press listed, chose and skipped.
+    "listed": bounded_integer(0, 200),
+    "chosen": bounded_integer(0, 200),
+    "skipped": bounded_integer(0, 200),
 }
 
 
@@ -718,6 +766,7 @@ _STORE_SET_ASIDE_EVENT_FIELDS: dict[str, FieldCheck] = {
         "provider_responses",
         "reviewer_answers",
         "cover_downloads",
+        "mount_census",
     ),
 }
 
@@ -726,6 +775,38 @@ def emit_store_set_aside(event: str, store: str) -> None:
     """One line for one store moved aside, or one copy deleted."""
     line = {"event": event, "store": store}
     _emit_events(_STORE_SET_ASIDE_EVENT_FIELDS, lambda: (line,), {})
+
+
+# The count of the book files on a mount (#1344) has its own allow-list: how
+# the walk or the day's hashing run ended, and the closed code of what stopped
+# it. Never a count, a mount, a library, a path, a file name or a digest.
+_MOUNT_CENSUS_EVENT_FIELDS: dict[str, FieldCheck] = {
+    "event": one_of("mount_census"),
+    "outcome": one_of("complete", "partial", "failed", "hashed"),
+    "code": one_of(
+        "entries",
+        "folders",
+        "depth",
+        "folder_entries",
+        "files",
+        "time",
+        "unreadable_folders",
+        "unreadable_root",
+        "mount",
+        "catalogue",
+        "store",
+        "unexpected",
+        "bytes",
+        "interrupted",
+    ),
+}
+
+
+def emit_mount_census(outcome: str, code: str | None) -> None:
+    """One line for one finished walk or hashing run, or one check that
+    failed."""
+    event = {"event": "mount_census", "outcome": outcome, "code": code}
+    _emit_events(_MOUNT_CENSUS_EVENT_FIELDS, lambda: (event,), {})
 
 
 # Delete restore point in Settings (#2164) has its own allow-list: what the
@@ -1059,3 +1140,43 @@ def provider_recovery_job_events(
             "dispatch_reason": job.dispatch_reason,
         },
     )
+
+
+# SQLite's documented primary (1-28) and extended result codes for errors. Only
+# an integer in this set reaches an event, so the field can never carry a
+# value from the failure itself (#2024).
+# fmt: off
+_SQLITE_ERROR_CODES: frozenset[int] = frozenset(
+    {
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+        23, 24, 25, 26, 27, 28, 257, 261, 262, 264, 266, 267, 270, 275, 279, 283, 284,
+        513, 516, 517, 518, 520, 522, 523, 526, 531, 539, 769, 773, 776, 778, 779, 782,
+        787, 795, 1025, 1032, 1034, 1038, 1043, 1288, 1290, 1294, 1299, 1544, 1546,
+        1550, 1555, 1802, 1811, 2058, 2067, 2314, 2323, 2570, 2579, 2826, 2835, 3082,
+        3091, 3338, 3594, 3850, 4106, 4362, 4618, 4874, 5130, 5386, 5642, 5898, 6154,
+        6410, 6666, 6922, 7178, 7434, 7690, 7946, 8202, 8458, 8714, 8970, 9226,
+    }
+)
+# fmt: on
+
+
+def sqlite_error_code(error: BaseException) -> int | None:
+    """Return the first allow-listed SQLite code on a bounded exception chain."""
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen and len(seen) < 4:
+        seen.add(id(current))
+        try:
+            code = getattr(current, "sqlite_errorcode", None)
+        except Exception:
+            code = None
+        if type(code) is int and code in _SQLITE_ERROR_CODES:
+            return code
+        current = (
+            current.__cause__
+            if current.__cause__ is not None
+            else None
+            if current.__suppress_context__
+            else current.__context__
+        )
+    return None

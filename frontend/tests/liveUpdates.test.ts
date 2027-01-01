@@ -1616,6 +1616,7 @@ describe('live invalidation', () => {
     ])
     expect(invalidationKeys({ sequence: 1, subject: null, topic: 'preparation' })).toEqual([
       ['review-preparation'],
+      ['reviewer-spending'],
     ])
     expect(invalidationKeys({ sequence: 1, subject: null, topic: 'library' })).toEqual([
       ['library'],
@@ -1623,15 +1624,18 @@ describe('live invalidation', () => {
       ['covers'],
       ['duplicates'],
       ['name-variants'],
+      ['genres'],
       ['file-health'],
+      ['file-census'],
       ['upgrade-notice'],
     ])
     expect(invalidationKeys({ sequence: 1, subject: null, topic: 'activity' })).toEqual([
       ['activity'],
+      ['genres', 'works'],
     ])
     // Only a resync, which is the server admitting it cannot say what changed,
     // is answered by asking about everything.
-    expect(invalidationKeys({ sequence: 1, subject: null, topic: 'resync' })).toHaveLength(11)
+    expect(invalidationKeys({ sequence: 1, subject: null, topic: 'resync' })).toHaveLength(14)
   })
 
   it('reads only cases again when many case frames were collapsed into one', () => {
@@ -1688,10 +1692,25 @@ describe('live invalidation', () => {
       ['covers'],
       ['duplicates'],
       ['name-variants'],
+      ['genres'],
       ['file-health'],
+      ['file-census'],
       ['upgrade-notice'],
     ])
     stop()
+  })
+
+  it('defers eviction when the tab hides between a case frame and its flush', () => {
+    const tab = collectionHarness()
+    const key = ['review-case', CASE]
+    tab.client.setQueryData(key, 'earlier detail')
+    tab.send({ sequence: 1, topic: 'case', subject: CASE })
+    tab.hide()
+    tab.flushCoalesced()
+    expect(tab.client.getQueryData(key)).toBe('earlier detail')
+    tab.show()
+    tab.flushCoalesced()
+    expect(tab.client.getQueryData(key)).toBeUndefined()
   })
 
   it('does no hidden-tab work and takes one snapshot-authoritative foreground resync', () => {
@@ -1734,12 +1753,15 @@ describe('live invalidation', () => {
     timers[0]?.()
     expect(invalidate.mock.calls.map(([argument]) => argument?.queryKey)).toEqual([
       ['review-preparation'],
+      ['reviewer-spending'],
       ['library'],
       ['attention'],
       ['covers'],
       ['duplicates'],
       ['name-variants'],
+      ['genres'],
       ['file-health'],
+      ['file-census'],
       ['upgrade-notice'],
       ['restore-point'],
       ['activity'],
@@ -1792,12 +1814,15 @@ describe('live invalidation', () => {
     // are already current and owner input does not read them again (#2117).
     expect(invalidate.mock.calls.map(([argument]) => argument?.queryKey)).toEqual([
       ['review-preparation'],
+      ['reviewer-spending'],
       ['library'],
       ['attention'],
       ['covers'],
       ['duplicates'],
       ['name-variants'],
+      ['genres'],
       ['file-health'],
+      ['file-census'],
       ['upgrade-notice'],
     ])
     stop()
@@ -1861,13 +1886,17 @@ describe('live invalidation', () => {
       timers.delete(resync[0])
       resync[1]()
     }
+    // The monthly limit's figures were deferred with preparation's.
     expect(invalidate.mock.calls.map(([argument]) => argument?.queryKey)).toEqual([
+      ['reviewer-spending'],
       ['library'],
       ['attention'],
       ['covers'],
       ['duplicates'],
       ['name-variants'],
+      ['genres'],
       ['file-health'],
+      ['file-census'],
       ['upgrade-notice'],
     ])
     stop()
@@ -1879,7 +1908,7 @@ describe('live invalidation', () => {
       topic: 'case' as const,
     },
     {
-      expected: [['activity']],
+      expected: [['activity'], ['genres', 'works']],
       topic: 'activity' as const,
     },
   ])('keeps idle-visible $topic invalidation immediate', ({ expected, topic }) => {

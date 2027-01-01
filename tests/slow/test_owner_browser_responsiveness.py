@@ -325,7 +325,10 @@ def test_complete_cover_rendered_owner_journey(tmp_path: Path) -> None:
         try:
             for cold in range(5):
                 with running_owner_fixture(
-                    tmp_path, 2300 if cold == 0 else 0, prepare=True
+                    tmp_path,
+                    2300 if cold == 0 else 0,
+                    prepare=True,
+                    keep_preparing=True,
                 ) as (fixture, origin):
                     if cold == 4:
                         _keep_asked_titles(fixture)
@@ -683,7 +686,7 @@ def test_complete_cover_rendered_owner_journey(tmp_path: Path) -> None:
                                     ).to_be_visible(),
                                 )
                                 page.get_by_role(
-                                    "button", name="Close", exact=True
+                                    "button", name="All works", exact=True
                                 ).click()
                                 status_button = page.get_by_role(
                                     "button",
@@ -749,7 +752,7 @@ def test_complete_cover_rendered_owner_journey(tmp_path: Path) -> None:
     assert external_actors[0]["target_effects"] == 1
     assert external_actors[0]["reserved_case_id"] not in decision_subjects
     assert len(progress) == 30 and progress[-1] > progress[0]
-    assert any(preparation_active)
+    assert all(preparation_active)
     assert all(
         len(values) == (5 if name.startswith("cold_") else 30)
         for name, values in samples.items()

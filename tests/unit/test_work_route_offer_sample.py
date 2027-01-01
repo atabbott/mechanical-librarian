@@ -281,7 +281,7 @@ def test_it_is_read_only_and_prints_links_and_counts_only(tmp_path: Path) -> Non
         AUTHOR,
         NARRATOR,
         "A tide that keeps time.",
-        "Sea Fantasy",
+        "Steampunk",
         "Already written.",
         '"primary"',
         "u1",

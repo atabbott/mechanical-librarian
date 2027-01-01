@@ -1,0 +1,25 @@
+{
+  "body": {
+    "exact_genre_id": null,
+    "exact_token": null,
+    "genres": [],
+    "library": "ebooks",
+    "names": [
+      {
+        "meaning": {
+          "kind": "unknown"
+        },
+        "mine": false,
+        "name": "Synthetic Weird Tales",
+        "token": "f05393f1e46094571a44bcf7b503ff345863cc5d6741add6ddb01da24cd61ed4",
+        "works": 2
+      }
+    ],
+    "names_total": 1,
+    "revision": 0,
+    "schema_version": "review-genre-search-v1"
+  },
+  "method": "GET",
+  "path": "/api/v1/library/genres/search?library=ebooks&q=weird",
+  "status": 200
+}

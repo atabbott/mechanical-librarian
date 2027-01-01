@@ -64,7 +64,6 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFacts,
     TargetFieldState,
     TargetSeries,
-    _provider_candidate_has_work_identity_veto,
     alternative_lane_identity,
     candidate_admission_basis,
     candidate_asins,
@@ -81,6 +80,7 @@ from mechanical_librarian.domain.metadata_report import (
     owner_link_lanes,
     plan_alternative_discovery_title,
     provider_candidate_exact_work_identity_admission,
+    provider_candidate_has_work_identity_veto,
     provider_candidate_identity_title_claims,
     recording_corroboration,
     recording_variant_conflict,
@@ -1057,7 +1057,6 @@ __all__ = [
     "owner_band_recordings",
     "provider_claim_edition_asins",
     "provider_claim_runtime_seconds",
-    "recording_identity_decides",
     "recording_runtime_refused",
     "loose_band_near_miss",
     "loose_band_survivors",
@@ -1090,6 +1089,7 @@ __all__ = [
     "RecordingMatchBasis",
     "asin_lane_admission_basis_replays",
     "lane_queried_asin",
+    "other_recording_asin",
     "recording_admission_basis",
     "recording_match_basis",
 ]
@@ -1516,18 +1516,6 @@ def admitted_audiobook_identity(report: MetadataReport | RecordingEvidence) -> b
     return _source_admitted_identity(report) or bool(owner_band_recordings(report))
 
 
-def recording_identity_decides(report: MetadataReport) -> bool:
-    """Whether the admitted recording may decide anything automatically.
-
-    A recording only the owner's band keeps offers its values and decides
-    none: beside one, no value of the report is automatic, whichever source
-    or file it came from (#2220, ADR-0104).
-    """
-    if type(report) is not MetadataReport:
-        raise CorroborationValueError("provider observation is invalid")
-    return _source_admitted_identity(report) and not owner_band_recordings(report)
-
-
 def candidate_narrator_disjoint(
     candidate: ProviderCandidate,
     local_claims: tuple[LocalClaim, ...],
@@ -1545,6 +1533,32 @@ def candidate_narrator_disjoint(
     return narrator_cast_disjoint(
         (*_recording_narrators(local_claims), *echoed_narrators),
         _candidate_narrators(candidate),
+    )
+
+
+def other_recording_asin(report: MetadataReport, asin: object) -> bool:
+    """Whether a record carrying this ASIN is of another version of the recording.
+
+    Its narrators share no name with the file's, or its title or subtitle says
+    Booktrack: the same reading with music and effects added, which
+    narrator and running time cannot tell apart. It only withholds Automatic
+    (ADR-0073).
+    """
+    echoed = _echoed_narrators(report)
+    return any(
+        candidate_narrator_disjoint(candidate, report.local_claims, echoed)
+        or any(
+            claim.kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}
+            and claim.value is not None
+            and _BOOKTRACK.search(claim.value) is not None
+            for claim in candidate.claims
+        )
+        for observation in report.providers
+        for candidate in observation.candidates
+        if any(
+            claim.kind is ClaimKind.ASIN and claim.value == asin
+            for claim in candidate.claims
+        )
     )
 
 
@@ -1600,6 +1614,7 @@ _SERIES_NOISE: Final = frozenset(
         "sequence",
     }
 )
+_BOOKTRACK: Final = re.compile(r"\bbooktrack\b", re.IGNORECASE)
 _SEQUENCE_NUMBER: Final = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 
 
@@ -1932,7 +1947,7 @@ def listed_translation_admissible(
     local = local_claim_runtime_seconds(local_claims)
     return (
         any(claim.listed_credit is not None for claim in candidate.claims)
-        and not _provider_candidate_has_work_identity_veto(candidate, lifted=True)
+        and not provider_candidate_has_work_identity_veto(candidate, lifted=True)
         and bool(creators)
         and all(
             claim.role == "author"

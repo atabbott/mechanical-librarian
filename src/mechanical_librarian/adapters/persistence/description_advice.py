@@ -7,7 +7,9 @@ import json
 import re
 import sqlite3
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     case_episode,
@@ -32,8 +34,14 @@ from mechanical_librarian.adapters.persistence.review_sql import (
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
     local_operation,
+    released_plain_busy,
 )
 from mechanical_librarian.adapters.providers.visible_text import read_description
+from mechanical_librarian.application.description_advice import description_requests
+from mechanical_librarian.application.review_pipeline import (
+    ReviewPipelineSettlementContention,
+)
+from mechanical_librarian.application.reviewer_contracts import earlier_reviewers
 from mechanical_librarian.application.reviewer_model_families import selection_model
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
@@ -44,8 +52,7 @@ from mechanical_librarian.domain.automatic_decision import (
 )
 from mechanical_librarian.domain.decision_question import DecisionQuestion
 from mechanical_librarian.domain.description_advice import (
-    DESCRIPTION_INSTRUCTION,
-    DESCRIPTION_OUTPUT_SCHEMA,
+    DESCRIPTION_WORDINGS,
     AuthoredDescriptionDecision,
     DescriptionAdviceBinding,
     DescriptionAdviceCandidate,
@@ -58,7 +65,7 @@ from mechanical_librarian.domain.description_advice import (
     automatic_description_floor_met,
     description_digest,
     description_document,
-    description_qualification_manifest,
+    description_qualification_manifests,
 )
 from mechanical_librarian.domain.human_decision import (
     HumanDecisionError,
@@ -97,6 +104,33 @@ _OWNER_KEEPS_ADVICE_OUT_SQL = (
     + library_edit_hold_sql(":case", "'description'")
     + " LIMIT 1"
 )
+
+
+@dataclass(frozen=True, slots=True)
+class _CurrentRequest:
+    """The question a binding's report asks now, and who may have answered it.
+
+    ``digests`` and ``reviewers`` (each a model and its profile's digest)
+    start with what this release asks with; the rest are what earlier
+    releases asked the same question with, whose answers still stand.
+    """
+
+    digests: tuple[str, ...]
+    preferences_digest: str
+    reviewers: tuple[tuple[str, str], ...]
+    engine: str
+    access_revision: int
+
+    def identity(self, digest: str, reviewer: tuple[str, str]) -> str:
+        return description_digest(
+            {
+                "request": digest,
+                "access_revision": self.access_revision,
+                "engine": self.engine,
+                "model": reviewer[0],
+                "profile": reviewer[1],
+            }
+        )
 
 
 class SQLiteDescriptionAdviceRepository(ConnectionScoped):
@@ -228,11 +262,10 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         self,
         binding: DescriptionAdviceBinding,
         engine: str,
-        model: str,
         *,
         owner: bool = False,
-    ) -> tuple[str, str, str, str] | None:
-        """Reconstruct local request identity without an access gate or
+    ) -> _CurrentRequest | None:
+        """Reconstruct the local question without an access gate or
         transport. With ``owner`` the live access revision and description
         settings are not compared: the request still names the binding's
         revision, and its cleanup choices are the current ones."""
@@ -257,7 +290,6 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         access = ReviewerAccessDocument.model_validate_json(access_row[0])
         selection = access.description_rewrite
         settings = self.current_settings()
-        selected = None if selection is None else selection_model(selection)
         if (
             selection is None
             or selection.engine != engine
@@ -269,33 +301,33 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                     != binding.preferences_digest
                 )
             )
-            or selected != model
         ):
             return None
+        selected = selection_model(selection)
         try:
             identity = self._identity(engine, selected)
-            if identity is None or identity[0] != model:
+            if identity is None or identity[0] != selected:
                 return None
             preferences = settings.cleanup()
-            request_digest = description_request_digest(
+            digests = description_request_digests(
                 MetadataReport.from_json(report_row[0]), preferences
             )
         except (OSError, ValueError, RuntimeError):
             return None
-        request_identity = description_digest(
-            {
-                "request": request_digest,
-                "access_revision": binding.access_revision,
-                "engine": engine,
-                "model": model,
-                "profile": identity[1],
-            }
-        )
-        return (
-            request_digest,
+        return _CurrentRequest(
+            digests,
             description_digest(preferences.model_dump()),
-            identity[1],
-            request_identity,
+            (
+                identity,
+                *(
+                    (model, hashlib.sha256(profile).hexdigest())
+                    for model, profile in earlier_reviewers(
+                        "description_rewrite", engine, selected
+                    )
+                ),
+            ),
+            engine,
+            binding.access_revision,
         )
 
     def _attempt_is_current(
@@ -305,10 +337,12 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         engine: str,
         model: str,
     ) -> bool:
-        request = self._current_request(binding, engine, model)
+        request = self._current_request(binding, engine)
         return (
             request is not None
-            and request[3] == request_identity
+            and request.reviewers[0][0] == model
+            and request.identity(request.digests[0], request.reviewers[0])
+            == request_identity
             and self._target_unchanged(binding)
         )
 
@@ -319,32 +353,45 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         *,
         owner: bool = False,
     ) -> bool:
-        """Whether ``candidate`` still answers ``binding``'s request. With
-        ``owner``, the owner's own choice on its case: it is held to the
-        description reviewer's engine, model and profile, its cleanup choices
-        and request, the instruction and schema, and its case, target and
+        """Whether ``candidate`` still answers ``binding``'s request, in this
+        release's wording or an earlier one's, from the reviewer the owner
+        chose or the model an earlier release ran it on (ADR-0112). With
+        ``owner``, the owner's own choice on its case: it is held to that
+        reviewer, its cleanup choices and question, and its case, target and
         policy generation, but not to the reviewer access revision or any
         other description setting, so a save for another reviewer task or
         the automatic-application switch leaves it writing (#2175)."""
         if not self._binding_current(binding, reviewer=not owner, settings=not owner):
             return False
-        request = self._current_request(
-            binding, candidate.engine, candidate.model, owner=owner
-        )
+        request = self._current_request(binding, candidate.engine, owner=owner)
         return (
             request is not None
-            and request
-            == (
+            and (
                 candidate.request_digest,
-                candidate.preferences_digest,
-                candidate.profile_digest,
-                candidate.request_identity,
+                candidate.instruction_digest,
+                candidate.schema_digest,
             )
+            in {
+                (
+                    digest,
+                    hashlib.sha256(wording.instruction.encode()).hexdigest(),
+                    hashlib.sha256(wording.output_schema.encode()).hexdigest(),
+                )
+                for digest, wording in zip(
+                    request.digests, DESCRIPTION_WORDINGS, strict=True
+                )
+            }
+            and candidate.preferences_digest == request.preferences_digest
+            and (candidate.model, candidate.profile_digest) in request.reviewers
             and candidate.access_revision == binding.access_revision
-            and candidate.instruction_digest
-            == hashlib.sha256(DESCRIPTION_INSTRUCTION.encode()).hexdigest()
-            and candidate.schema_digest
-            == hashlib.sha256(DESCRIPTION_OUTPUT_SCHEMA.encode()).hexdigest()
+            # Its attempt's: a kept answer's names the wording and model in
+            # use when it was found, not those that wrote it.
+            and candidate.request_identity
+            in {
+                request.identity(digest, reviewer)
+                for digest in request.digests
+                for reviewer in request.reviewers
+            }
         )
 
     @local_operation
@@ -442,7 +489,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                         "SELECT 1 FROM field_effects WHERE decision_id=? AND "
                         + _REPLACEMENT_BLOCKING_EFFECT_SQL
                         + " LIMIT 1",
-                        (decision_id, False),
+                        (decision_id,),
                     ).fetchone()
                     is not None
                 ):
@@ -459,9 +506,9 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 binding=expected_binding,
                 origin=origin,
                 resolved_policy_id=proposal.resolved_policy_id,
-                qualification_manifest_sha256=description_qualification_manifest(
+                qualification_manifest_sha256=description_qualification_manifests(
                     self.current_settings().cleanup()
-                ),
+                )[0],
                 idempotency_digest=idempotency_digest,
                 occurred_at=now,
             )
@@ -696,15 +743,19 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             for proposal in current_offer(ReviewCase.from_json(row[0]), None)
         )
 
-    def carry_question(self, case: ReviewCase) -> tuple[DecisionQuestion | None, bool]:
+    def carry_question(
+        self, case: ReviewCase, held: str | None
+    ) -> tuple[DecisionQuestion | None, bool]:
         """The description's question on ``case`` that an owner's chosen
         description is given against, and whether the field offers the owner
         a choice with advice (ADR-0108, step 5).
 
         The offer half is the advice request the case's report asks under
-        the current cleanup choices, naming no reviewer; the target half is
-        the description the case read. No question where the report offers
-        nothing to advise. Ledger and case rows only: no reviewer is asked.
+        the current cleanup choices, naming no reviewer: ``held``, the
+        answer's own, where the two differ only in a release's wording. The
+        target half is the description the case read. No question where the
+        report offers nothing to advise. Ledger and case rows only: no
+        reviewer is asked.
         """
         choosable = self._description_choosable(case.review_case_id)
         row = self._connection.execute(
@@ -714,11 +765,12 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         if row is None:
             return None, choosable
         try:
-            offer = description_request_digest(
+            offers = description_request_digests(
                 MetadataReport.from_json(row[0]), self.current_settings().cleanup()
             )
         except (ValueError, RuntimeError):
             return None, choosable
+        offer = held if held in offers else offers[0]
         return DecisionQuestion(offer, case_target_part(case, "description")), choosable
 
     def record_carried_description(
@@ -767,7 +819,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         if row is None or proposal_row is None or generation is None:
             raise HumanDecisionError("stale")
         root_id, root_document, candidate_document = row
-        if self.carry_question(case)[0] != expected:
+        if self.carry_question(case, expected.offer_part)[0] != expected:
             raise HumanDecisionError("stale")
         case_id = case.review_case_id
         competing = [
@@ -788,7 +840,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 "SELECT 1 FROM field_effects WHERE decision_id=? AND "
                 + _REPLACEMENT_BLOCKING_EFFECT_SQL
                 + " LIMIT 1",
-                (decision_id, False),
+                (decision_id,),
             ).fetchone():
                 raise HumanDecisionError("stale")
         try:
@@ -816,9 +868,9 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             resolved_policy_id=ProposalSet.from_json(
                 proposal_row[0]
             ).resolved_policy_id,
-            qualification_manifest_sha256=description_qualification_manifest(
+            qualification_manifest_sha256=description_qualification_manifests(
                 settings.cleanup()
-            ),
+            )[0],
             idempotency_digest=hashlib.sha256(
                 f"carried-description-v1:{root_id}:{case_id}:{episode}".encode()
             ).hexdigest(),
@@ -842,11 +894,11 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         A carried row writes while it is stored as it is and is its case's
         chosen advice, its binding is current but for the reviewer and the
         description settings, the advice request its report asks under the
-        current cleanup choices is still the one it was carried with, and its
-        kept text still reads. It names no reviewer, its candidate is its own
-        verbatim copy, and of the settings it holds only to those cleanup
-        choices, so the automatic-application switch leaves it writing
-        (#2175).
+        current cleanup choices is still the one it was carried with, in any
+        release's wording, and its kept text still reads. It names no
+        reviewer, its candidate is its own verbatim copy, and of the settings
+        it holds only to those cleanup choices, so the automatic-application
+        switch leaves it writing (#2175).
         """
         row = self._connection.execute(
             "SELECT question.offer_digest,d.document,d.candidate_document,"
@@ -874,7 +926,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         ):
             return True, None
         try:
-            if offer != description_request_digest(
+            if offer not in description_request_digests(
                 MetadataReport.from_json(report[0]),
                 self.current_settings().cleanup(),
             ):
@@ -978,7 +1030,9 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 or safety is None
                 or not automatic_safety_row_permits(safety, "description")
                 or decision.qualification_manifest_sha256
-                != description_qualification_manifest(self.current_settings().cleanup())
+                not in description_qualification_manifests(
+                    self.current_settings().cleanup()
+                )
             ):
                 raise FieldEffectError("authority_binding")
         return _written_value(candidate)
@@ -999,16 +1053,18 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         """Persist before dispatch; an ambiguous predecessor never implies retry.
 
         The third element says whether the new attempt is a retry, and whose,
-        so its preparation asks the reviewer rather than reuse a kept answer
+        so the owner's asks the reviewer rather than reuse a kept answer
         (ADR-0112). An explicit `retry` is the owner's; a pending one is the
-        owner's or the product's, as it was recorded (#2833).
+        owner's or the product's, as it was recorded (#2833). One the product
+        repeats for an owner's Retry that a limit or a pause refused is still
+        the owner's.
 
         With `reuse_only` an earlier attempt or candidate is bound as usual,
         but no attempt is created, no retry is taken and a pending request is
         left in place (#1355). The library's next scan is then asked for, so
         its ordinary projection serves that request (#2062).
         """
-        with self._transaction("description_attempt"):
+        with self._recording("description_attempt"):
             if not case_current() or not self._attempt_is_current(
                 request_identity, binding, engine, model
             ):
@@ -1065,6 +1121,15 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 "WHERE c.request_identity=? AND a.state='succeeded' ORDER BY a.rowid DESC LIMIT 1",
                 (request_identity,),
             ).fetchone()
+            if (
+                asked_again == "product"
+                and candidate_row is not None
+                and prior is not None
+                and prior[1] == "failed"
+            ):
+                # An answered question fails later only on the owner's Retry,
+                # which must not get back the answer it was pressed to replace.
+                asked_again = "owner"
             if candidate_row is not None and asked_again is None:
                 candidate = DescriptionAdviceCandidate.from_json(candidate_row[1])
                 self._bind(binding, candidate_row[0], candidate.candidate_id)
@@ -1087,6 +1152,19 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             self._bind(binding, attempt_id, None)
             return attempt_id, None, asked_again
 
+    @contextmanager
+    def _recording(self, step: str) -> Iterator[None]:
+        """One step of an attempt in its own transaction; contention when
+        another connection held the database and nothing changed (#2968)."""
+        transaction = self._transaction(step)
+        try:
+            with transaction:
+                yield
+        except sqlite3.Error as error:
+            if released_plain_busy(error, transaction):
+                raise ReviewPipelineSettlementContention() from error
+            raise
+
     def _bind(
         self,
         binding: DescriptionAdviceBinding,
@@ -1108,7 +1186,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
     def start(
         self, attempt_id: str, now: int, case_current: Callable[[], bool]
     ) -> bool:
-        with self._transaction("description_start"):
+        with self._recording("description_start"):
             row = self._connection.execute(
                 "SELECT request_identity,binding_document,engine,model FROM description_advice_attempts WHERE attempt_id=?",
                 (attempt_id,),
@@ -1145,9 +1223,12 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             "unavailable",
             "invalid_output",
             "daily_limit",
+            "spending_limit",
+            "spending_held",
+            "unconfirmed_charges",
         }:
             raise ValueError("description result failure mismatch")
-        with self._transaction("description_finish"):
+        with self._recording("description_finish"):
             row = self._connection.execute(
                 "SELECT request_identity,binding_document,engine,model FROM description_advice_attempts WHERE attempt_id=? AND state='running'",
                 (attempt_id,),
@@ -1161,13 +1242,15 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                     candidate.attempt_id,
                     candidate.request_identity,
                     candidate.engine,
-                    candidate.model,
-                ) != (
-                    attempt_id,
-                    row[0],
-                    row[2],
+                ) != (attempt_id, row[0], row[2]) or candidate.model not in {
                     row[3],
-                ):
+                    *(
+                        model
+                        for model, _ in earlier_reviewers(
+                            "description_rewrite", row[2], row[3]
+                        )
+                    ),
+                }:
                     raise ValueError("description result binding mismatch")
                 self._connection.execute(
                     "INSERT INTO description_advice_candidates VALUES(?,?,?,?)",
@@ -1179,10 +1262,12 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                     ),
                 )
             self._connection.execute(
-                "UPDATE description_advice_attempts SET state=?,failure=?,updated_at=? WHERE attempt_id=?",
+                # The attempt names the model that wrote what it holds.
+                "UPDATE description_advice_attempts SET state=?,failure=?,model=?,updated_at=? WHERE attempt_id=?",
                 (
                     "succeeded" if candidate is not None else "failed",
                     failure,
+                    row[3] if candidate is None else candidate.model,
                     now,
                     attempt_id,
                 ),
@@ -1401,25 +1486,18 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         }
 
 
-def description_request_digest(
+def description_request_digests(
     report: MetadataReport, preferences: DescriptionPreferences
-) -> str:
+) -> tuple[str, ...]:
     """The digest of the advice request ``report`` asks under these cleanup
-    choices: its sources' descriptions, the instruction and the output
-    schema, with no reviewer named. It is the offer half of an owner's
-    chosen description's question (ADR-0108, step 5). Raises `ValueError`
-    where the report offers nothing to advise."""
-    from mechanical_librarian.application.contained_reviewer_contract import (
-        ContainedReviewRequest,
+    choices, then of the same question in each earlier release's wording: its
+    sources' descriptions, the instruction and the output schema, with no
+    reviewer named. Any of them is the offer half of an owner's chosen
+    description's question (ADR-0108, step 5). Raises `ValueError` where the
+    report offers nothing to advise."""
+    return tuple(
+        request.digest for request in description_requests(report, preferences)
     )
-
-    return ContainedReviewRequest(
-        DESCRIPTION_INSTRUCTION,
-        description_document(
-            DescriptionAdviceInput.from_report(report, preferences).model_dump()
-        ),
-        DESCRIPTION_OUTPUT_SCHEMA,
-    ).digest
 
 
 def advised_description(text: str) -> tuple[str, str | None] | None:
@@ -1538,6 +1616,78 @@ def retry_description_preparations(
             connection, now, review_case_id=review_case_id, retry="product"
         )
     _request_description_scans(connection, now, scans)
+
+
+# A current description the monthly limit held for its read's end or left
+# out, whose case is current, so a release can ask it again: a member of the
+# group asking first weighs (ADR-0120 S9). `:released` is the last release
+# without a press; one left out since then does not go out that way again.
+_SPENDING_DESCRIPTION_SQL = (
+    "FROM current_description_advice p JOIN description_advice_attempts a "
+    "ON a.attempt_id=p.attempt_id JOIN current_review_case_lineages c "
+    "ON c.review_case_id=p.review_case_id WHERE a.state='failed' "
+    "AND a.failure IN ('spending_held','spending_limit') "
+)
+_SPENDING_DESCRIPTION_EXCLUDED_SQL = (
+    "COALESCE(a.failure='spending_limit' AND a.updated_at>=:released,0)"
+)
+
+
+def spending_description_members(
+    connection: sqlite3.Connection, released_at: int | None
+) -> tuple[int, int, int]:
+    """The group's descriptions: how many were held, how many left out at
+    the limit, and how many of those a release without a press leaves out
+    (ADR-0120 S9)."""
+    held, limited, excluded = connection.execute(
+        "SELECT COALESCE(SUM(a.failure='spending_held'),0),"
+        "COALESCE(SUM(a.failure='spending_limit'),0),"
+        "COALESCE(SUM("
+        + _SPENDING_DESCRIPTION_EXCLUDED_SQL
+        + "),0) "
+        + _SPENDING_DESCRIPTION_SQL,
+        {"released": released_at},
+    ).fetchone()
+    return int(held), int(limited), int(excluded)
+
+
+def release_spending_descriptions(
+    connection: sqlite3.Connection, now: int, released_at: int | None
+) -> None:
+    """Ask again each description of the group in the caller's transaction,
+    as `retry_description_preparations` does, in a few statements whatever
+    their number; but, after a release without a press at ``released_at``,
+    none left out since then (ADR-0120 S9)."""
+    members = (
+        "SELECT p.review_case_id "
+        + _SPENDING_DESCRIPTION_SQL
+        + "AND NOT "
+        + _SPENDING_DESCRIPTION_EXCLUDED_SQL
+    )
+    parameters = {"released": released_at, "retry": _RETRY_CODES["product"], "now": now}
+    connection.execute(
+        "INSERT INTO description_preparation_pending "
+        "SELECT review_case_id,:retry,:now FROM current_review_case_lineages "
+        "WHERE review_case_id IN (" + members + ") "
+        "ON CONFLICT(review_case_id) DO UPDATE SET retry=max(retry,excluded.retry),"
+        "requested_at=excluded.requested_at",
+        parameters,
+    )
+    # Each library's latest scan, as `_record_description_preparation` finds
+    # it for one case (#2080).
+    scans = connection.execute(
+        "WITH latest AS (SELECT connection_name,library_name,library_id,"
+        "producer_fingerprint FROM (SELECT *,row_number() OVER (PARTITION BY "
+        "connection_name,library_name ORDER BY requested_at DESC,scan_id DESC) n "
+        "FROM review_preparation_scans) WHERE n=1) "
+        "SELECT DISTINCT c.connection_name,c.library_name,l.library_id,"
+        "l.producer_fingerprint FROM current_review_case_lineages c "
+        "JOIN latest l ON l.connection_name=c.connection_name "
+        "AND l.library_name=c.library_name "
+        "WHERE c.review_case_id IN (" + members + ")",
+        parameters,
+    ).fetchall()
+    _request_description_scans(connection, now, set(scans))
 
 
 # The pending row's `retry`: 0 for none, 1 for the product's and 2 for the
@@ -1713,7 +1863,15 @@ def validate_description_history(connection: sqlite3.Connection) -> None:
             or (state in {"requested", "running", "succeeded"} and failure is not None)
             or (
                 state == "failed"
-                and failure not in {"invalid_output", "unavailable", "daily_limit"}
+                and failure
+                not in {
+                    "invalid_output",
+                    "unavailable",
+                    "daily_limit",
+                    "spending_limit",
+                    "spending_held",
+                    "unconfirmed_charges",
+                }
             )
             or (state == "interrupted" and failure != "interrupted")
         ):

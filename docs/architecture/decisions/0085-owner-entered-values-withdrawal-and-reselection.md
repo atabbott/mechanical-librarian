@@ -12,7 +12,14 @@
   C2 one ledger record of the owner's answer per field, covers included,
   replaces the manual hold, its carry and its Resume, Amendments 1 to 6 are
   restated over it, and a withdrawal restores only an answer from an earlier
-  case)
+  case);
+  [ADR-0118](0118-a-genre-list-for-each-library.md) (accepted 2026-12-27: the
+  genres a source offers are read through the library's genre list, so the
+  subset editor offers listed genres only, and an answer for a genre name
+  applied to the works that hold it is an owner value outside the subset
+  union, Amendment 10);
+  [ADR-0119](0119-one-identity-for-each-series.md) (accepted 2026-12-27:
+  a series Automatic wrote into an empty field may be emptied again)
 
 Amends [ADR-0030](0030-authenticated-review-web-boundary.md) (reversal),
 [ADR-0037](0037-origin-neutral-guarded-field-effects.md) (rollback) and
@@ -521,7 +528,7 @@ title's hold), and
 - Status: accepted (accepted by the owner on 2026-12-24, after choosing the
   behaviour on a decision card that day, "Treat a hand edit as mine"; the
   sentences added after review were accepted by decision cards on 2026-12-24
-  and 2026-12-25).
+  and 2026-12-25, and the sentence on covers on 2026-12-29, #1418).
 
 A value the owner typed in Audiobookshelf itself, after the product wrote or
 kept the field, was one source among others: the next reading of the work
@@ -569,8 +576,9 @@ Only an answer given in Mechanical Librarian, or a pin, held a field.
   stays off it.
 - **Unchanged.** A field the record holds keeps ADR-0108's question check: a
   changed library value asks it again, and Automatic stays off it until
-  Resume. A pin keeps comparing with its own fingerprint. Covers are not
-  checked, as Automatic never replaces a populated cover. A change made by
+  Resume. A pin keeps comparing with its own fingerprint. A cover is
+  checked once the product has written one for the book: where the library holds
+  another cover, Automatic only suggests there. A change made by
   another tool is treated the same way. The change grants no authority: it
   only withholds Automatic's, so it forms no owner decision and plans no
   write.
@@ -622,3 +630,32 @@ trilogy beside the series around it. The write, its read-back and its audit are
 unchanged.
 
 Proof: `tests/unit/test_owner_series.py`.
+
+## Amendment 10: an answer for a genre name applied to the works that hold it (2026-12-28, #1347)
+
+- Status: accepted (accepted by the owner on 2026-12-28; records ADR-0118
+  decisions 7 and 8)
+
+ADR-0118 (accepted) amends this record for the choices in its decisions 7 and
+8 only; this amendment states them here. Applying the owner's answer for a
+genre name makes one ordinary `owner_entered` genres decision for each work
+that holds the name, at most 200 works a request. Its value is the work's own
+genres with every spelling of the name replaced, where the first stood, by the
+one or two genres the name means, or removed when the name is left out; no
+other genre moves or is repeated. A work that would hold more than 32 genres
+is skipped, and so is one whose only genre is the name when the name is left
+out.
+
+That value may lie outside the subset union of the work's offer. It is
+admitted only beside the append-only `genre_answer_application_works` row
+recorded in the same transaction, and the question check reads that row
+before carrying the decision to a later case; without it the same value is
+`owner_value_invalid`. A pinned work, a work whose genres hold an owner
+answer or an Audiobookshelf change, one without write permission, one whose
+case changed or is being prepared again, and one with no case are skipped and
+counted, the holds read again inside each work's transaction. There is no
+batch undo: each work goes back through its own Previous genres. Every other
+many-work edit stays excluded.
+
+Proof: `tests/unit/test_genre_answer.py`,
+`tests/integration/test_genre_answer_apply.py`.

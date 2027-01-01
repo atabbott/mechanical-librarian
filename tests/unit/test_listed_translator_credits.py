@@ -934,11 +934,11 @@ def test_a_structured_translator_still_vetoes() -> None:
         _audible_candidate(_product(authors=(_AUTHOR,))), "translator"
     )
 
-    assert d._provider_candidate_has_work_identity_veto(structured, lifted=True)
+    assert d.provider_candidate_has_work_identity_veto(structured, lifted=True)
     assert not listed_translation_admissible(structured, _TITLE, (_AUTHOR,), _claims())
     listed = _audible_candidate(_product())
-    assert d._provider_candidate_has_work_identity_veto(listed)
-    assert not d._provider_candidate_has_work_identity_veto(listed, lifted=True)
+    assert d.provider_candidate_has_work_identity_veto(listed)
+    assert not d.provider_candidate_has_work_identity_veto(listed, lifted=True)
 
 
 # -- T7 and T8: ebooks, and the local drop -----------------------------------
@@ -1606,10 +1606,12 @@ def test_a_stored_author_the_listing_credits_as_translator_is_kept() -> None:
     assert _alternatives(
         _own_asin_report((_CORIN, _TRANSLATOR)), TargetDestination.AUTHORS
     ) == [(ProposalAssessment.PRESERVES_TARGET, (_CORIN, _TRANSLATOR))]
-    # A stored translator alone is never offered for removal either.
+    # A stored translator alone is never offered for removal either; the
+    # credited author goes after the one the book has, as Audiobookshelf
+    # keeps them (#2880).
     assert _alternatives(
         _own_asin_report((_TRANSLATOR,)), TargetDestination.AUTHORS
-    ) == [(ProposalAssessment.REPLACES_TARGET, (_CORIN, _TRANSLATOR))]
+    ) == [(ProposalAssessment.REPLACES_TARGET, (_TRANSLATOR, _CORIN))]
     # A stored author the listing does not credit is still replaced.
     assert _alternatives(
         _own_asin_report(("Someone Else",)), TargetDestination.AUTHORS

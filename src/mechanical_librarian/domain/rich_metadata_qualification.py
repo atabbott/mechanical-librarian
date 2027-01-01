@@ -11,7 +11,7 @@ from typing import Final, Mapping
 
 # Retained wire name: SHA-256 of the canonical current authority object only.
 F20_QUALIFICATION_CANDIDATE_SHA256: Final = (
-    "99a158c00b299aa80e0ea2fd641d12ba38fc893bdd486b7fd4b9bd19503aa8ab"
+    "f38fbb39f0a978dc4b806f17d13affa1e750a93102d43d0f5d2a5acc9ab7d132"
 )
 F20_RICH_FIELDS: Final = (
     "subtitle",
@@ -27,6 +27,7 @@ F20_OPTION_DISPOSITIONS: Final[Mapping[str, str]] = MappingProxyType(
     {
         "subtitle:fill_empty": "passing_automatic",
         "subtitle:corroborated_split": "not_qualified",
+        "subtitle:replace_descriptive": "passing_automatic",
         "series:primary_narrative": "passing_automatic",
         "series:source_order": "passing_automatic",
         "series:all_qualified": "passing_automatic",
@@ -49,6 +50,7 @@ F20_OPTION_DISPOSITIONS: Final[Mapping[str, str]] = MappingProxyType(
 F20_PASSING_AUTOMATIC_OPTIONS: Final[frozenset[str]] = frozenset(
     {
         "subtitle:fill_empty",
+        "subtitle:replace_descriptive",
         "series:primary_narrative",
         "series:source_order",
         "series:all_qualified",
@@ -65,32 +67,19 @@ F20_PASSING_AUTOMATIC_OPTIONS: Final[frozenset[str]] = frozenset(
 )
 
 
-# An empty ebook ISBN the file itself states is a broader write under the
-# `isbn_form` options above, so each of its two cases waits for its own owner
-# qualification record (ADR-0080 amendment, ADR-0087, #2253). No record exists
-# yet; a record sets the matching digest.
-FILE_STATED_ISBN_QUALIFICATION_SHA256: str | None = None
-FILE_PAGE_ISBN_QUALIFICATION_SHA256: str | None = None
 # Replacing a current ISBN that is not valid, under the evidence that fills an
-# empty one, has its own qualification identity, held the same way for ebooks
-# and audiobooks (ADR-0080 amendment, #2429). No record exists yet.
+# empty one, has its own qualification identity, for ebooks and audiobooks
+# (ADR-0080 amendment, #2429). It waits for its record, and none exists yet.
 MALFORMED_ISBN_REPLACEMENT_QUALIFICATION_SHA256: str | None = None
 
 
-def held_isbn_refusal(reason: str | None, *, replaces_invalid: bool) -> str | None:
-    """The refusal holding an elected ISBN until its record exists, if any.
+def invalid_isbn_replacement_held() -> bool:
+    """Whether replacing an invalid ISBN still waits for its record.
 
-    A replacement of an invalid ISBN waits for its own record first, whatever
-    rule elected it. Read on each ask, like the cover records, so a record
-    activates its case without another edit.
+    Read on each ask, like the cover records, so a record activates it
+    without another edit.
     """
-    if replaces_invalid and MALFORMED_ISBN_REPLACEMENT_QUALIFICATION_SHA256 is None:
-        return "malformed_isbn_unqualified"
-    if reason == "file_stated_isbn" and FILE_STATED_ISBN_QUALIFICATION_SHA256 is None:
-        return "file_isbn_unqualified"
-    if reason == "file_page_isbn" and FILE_PAGE_ISBN_QUALIFICATION_SHA256 is None:
-        return "file_page_isbn_unqualified"
-    return None
+    return MALFORMED_ISBN_REPLACEMENT_QUALIFICATION_SHA256 is None
 
 
 def disposition(field: object, option: object) -> str:
@@ -123,10 +112,8 @@ __all__ = [
     "F20_PASSING_AUTOMATIC_OPTIONS",
     "F20_QUALIFICATION_CANDIDATE_SHA256",
     "F20_RICH_FIELDS",
-    "FILE_PAGE_ISBN_QUALIFICATION_SHA256",
-    "FILE_STATED_ISBN_QUALIFICATION_SHA256",
     "MALFORMED_ISBN_REPLACEMENT_QUALIFICATION_SHA256",
     "disposition",
-    "held_isbn_refusal",
+    "invalid_isbn_replacement_held",
     "public_summary",
 ]

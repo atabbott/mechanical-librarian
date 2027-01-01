@@ -30,7 +30,7 @@ from mechanical_librarian.adapters.library_services.audiobookshelf_catalogue imp
 )
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
 from mechanical_librarian.adapters.persistence.cover_taste_judge import (
-    _recording_decides,
+    recording_decides,
 )
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     _validate_automatic_decision_authority,
@@ -103,7 +103,6 @@ from mechanical_librarian.domain.proposal_set import (
     FILE_STATED_ISBN_REASON,
     ProposalOutcome,
     evaluate_report,
-    file_stated_isbn_witness,
 )
 from mechanical_librarian.domain.shadow_outcome import _kindle_destination
 from tests.support.automatic_decisions import _automatic_decisions
@@ -728,7 +727,7 @@ def test_no_automatic_authority_binds_to_a_kindle_work() -> None:
             cast("object", None),  # type: ignore[arg-type]
         )
     assert str(raised.value) == "authority_binding"
-    assert not _recording_decides(kindle.to_json())
+    assert not recording_decides(kindle, "unknown")
 
 
 def _as_kindle(report: MetadataReport) -> MetadataReport:
@@ -1071,15 +1070,10 @@ def test_a_header_isbn_never_qualifies_as_the_file_stated_isbn(kindle: bool) -> 
 
     if kindle:
         assert IdentifierRelation.ACCEPTED not in relations
-        assert all(
-            file_stated_isbn_witness(report, alternative) is None
-            for alternative in result.alternatives
-        )
         assert result.outcome is not ProposalOutcome.PROPOSE_CHANGE
         assert FILE_STATED_ISBN_REASON not in result.reasons
     else:
         assert relations == {IdentifierRelation.ACCEPTED}
-        (alternative,) = result.alternatives
-        assert file_stated_isbn_witness(report, alternative) is not None
+        assert len(result.alternatives) == 1
         assert result.outcome is ProposalOutcome.PROPOSE_CHANGE
         assert result.reasons == (FILE_STATED_ISBN_REASON,)

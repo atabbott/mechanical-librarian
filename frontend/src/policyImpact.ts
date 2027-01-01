@@ -8,8 +8,9 @@ import { coverNoteLabel, languageName } from './labels'
 import { readableCategory } from './policyFields'
 
 // A language value reads by its name, `English (en)` (#1286).
-// A preview value as Activity states one: a list joined, a series as
-// `Name (sequence)`, never as raw JSON (#1286).
+// A preview value as the case page states one: a list of names joined with
+// ` · `, as displayValue joins it, a series as `Name (sequence)`, never as raw
+// JSON (#1286, #1347).
 const previewValue = (value: unknown, language = false): string => {
   if (value === null || value === undefined || value === '') return 'Not set'
   if (typeof value === 'string') return language ? languageName(value) : value
@@ -18,7 +19,7 @@ const previewValue = (value: unknown, language = false): string => {
   if (Array.isArray(value)) {
     if (!value.length) return 'Not set'
     if (value.every((item) => typeof item === 'string'))
-      return value.map((item) => (language ? languageName(item) : item)).join(', ')
+      return value.map((item) => (language ? languageName(item) : item)).join(' · ')
     const series = value.map((item: unknown) =>
       typeof item === 'object' &&
       item !== null &&
@@ -92,15 +93,9 @@ const refusedInServerWords = new Set([
 ])
 
 // Automatic could name a value but leaves it to the owner, in the stored
-// outcome's words: not offered, only the owner's link, or a file-stated ISBN
-// or the replacement of an invalid ISBN not yet qualified (#2253, #2429).
-const leftToOwner = new Set([
-  'automatic_unqualified',
-  'owner_link_unqualified',
-  'file_isbn_unqualified',
-  'file_page_isbn_unqualified',
-  'malformed_isbn_unqualified',
-])
+// outcome's words: not offered, or the replacement of an invalid ISBN not yet
+// qualified (#2429).
+const leftToOwner = new Set(['automatic_unqualified', 'malformed_isbn_unqualified'])
 
 // The group and the cell already say nothing changes; the note says why.
 const ignored = 'Set to Ignore.'

@@ -41,8 +41,9 @@ from mechanical_librarian.application.cover_taste_switching import (
     TastePreviewWalk,
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
-    recording_identity_decides,
+    admitted_audiobook_identity,
 )
+from mechanical_librarian.domain.cover_qualification_policy import replacement_checked
 from mechanical_librarian.domain.cover_taste import (
     COVER_TASTE_VERDICT_SCHEMA,
     TASTE_JUDGE_FAULTS,
@@ -50,6 +51,7 @@ from mechanical_librarian.domain.cover_taste import (
     TASTE_MIN_ARTS,
     TasteJudgeFailure,
     TasteProfile,
+    avoidable_tie_in,
 )
 from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
 from mechanical_librarian.domain.metadata_report import MetadataReport
@@ -453,14 +455,15 @@ def _preview_answer(
     return False, None
 
 
-def _recording_decides(report_document: str) -> bool:
-    """Whether a switch could be Automatic's: never beside a recording only the
-    owner's link keeps (#2220), nor on an AZW3 or MOBI work (#751), as
-    `_cover_admission_basis` refuses them."""
-    report = MetadataReport.from_json(report_document)
-    if automatic_excluded_format(report.file.format):
+def recording_decides(report: MetadataReport, target_state: object) -> bool:
+    """Whether a switch could be Automatic's: never without an admitted
+    recording, nor on an AZW3 or MOBI work (#751), as `_cover_admission_basis`
+    refuses them, nor over an audiobook's confirmed cover (#1418)."""
+    if automatic_excluded_format(report.file.format) or not replacement_checked(
+        audiobook=report.audio is not None, target_state=target_state
+    ):
         return False
-    return report.audio is None or recording_identity_decides(report)
+    return report.audio is None or admitted_audiobook_identity(report)
 
 
 def taste_preview_walk(
@@ -503,7 +506,12 @@ def taste_preview_walk(
         candidate = taste_switch_candidate(
             value, policy_report, verdict_document, protection
         )
-        if candidate is None or not _recording_decides(value["report_document"]):
+        if candidate is None:
+            continue
+        report = MetadataReport.from_json(value["report_document"])
+        if not recording_decides(
+            report, policy_report.get("actual_target_state")
+        ) or avoidable_tie_in(value["candidates"], candidate, report.cover_sources):
             continue
         verdict = json.loads(verdict_document)
         if any(number not in rules for number in verdict["rules"]):
@@ -695,19 +703,16 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
             cast("str | None", reason),
         )
 
-    def _try_again(self, consideration_id: str, version: int) -> tuple[str] | None:
-        """The pair's waiting Try again, if any."""
+    def _try_again(self, consideration_id: str, version: int) -> tuple[str, str] | None:
+        """The pair's waiting attempt and its trigger, if any."""
         return cast(
-            "tuple[str] | None",
+            "tuple[str, str] | None",
             self._connection.execute(
-                "SELECT judgement_id FROM cover_taste_judgements "
+                "SELECT judgement_id,trigger FROM cover_taste_judgements "
                 "WHERE consideration_id=? AND version=? AND state='requested'",
                 (consideration_id, version),
             ).fetchone(),
         )
-
-    def _try_again_waits(self, consideration_id: str, version: int) -> bool:
-        return self._try_again(consideration_id, version) is not None
 
     def _insert(
         self,
@@ -773,12 +778,12 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
         now: int,
         model: str,
         daily_limit: int,
-    ) -> tuple[str, bool] | None:
-        """Insert the attempt `running` and count it against the day's
-        ceiling before dispatch (J7), with whether it is the pair's first
-        question; None at the ceiling, on a stopped day or for a pair already
-        tried. The upgrade notice counts a first question when it is sent
-        (#2189)."""
+    ) -> tuple[str, bool, bool] | None:
+        """Insert the attempt `running` before dispatch (J7), with whether it
+        is the pair's first question and whether it is the owner's Try again;
+        None at the ceiling, on a stopped day or for a pair already tried. Its charge counts it against the day's
+        ceiling as it is sent (ADR-0120); the upgrade notice counts a first
+        question then too (#2189)."""
         transaction = self._transaction("taste_judge_claim")
         try:
             transaction.begin()
@@ -789,7 +794,11 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
             # Try again asks it again, so the upgrade notice leaves it out.
             # Decided here, so a Try again requested after this claim does
             # not change what this attempt is.
-            first = not self._try_again_waits(consideration_id, version)
+            # A deferred cadence attempt waits too, but only the owner's Try
+            # again is let past a monthly limit's hold (ADR-0120 S11).
+            waiting = self._try_again(consideration_id, version)
+            first = waiting is None
+            owner = waiting is not None and waiting[1] == "retry"
             try:
                 judgement_id = self._insert(
                     consideration_id, version, "running", None, model, now
@@ -797,14 +806,8 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
             except sqlite3.IntegrityError:
                 transaction.commit()
                 return None
-            self._connection.execute(
-                "INSERT INTO reviewer_task_requests(task,day,requests,stopped) "
-                "VALUES(?,?,1,NULL) "
-                "ON CONFLICT(task,day) DO UPDATE SET requests=requests+1",
-                (_TASK, _day(now)),
-            )
             transaction.commit()
-            return judgement_id, first
+            return judgement_id, first, owner
         except BaseException:
             transaction.rollback()
             raise
@@ -839,8 +842,8 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
     @local_operation
     def defer(self, judgement_id: str, now: int) -> None:
         """Leave a judgement its service refused for credit waiting, as a Try
-        again waits, so its field is still due (#2817). Its request stays
-        counted."""
+        again waits, or one refused unsent as its charge opened, so its field is
+        still due (#2817); a request it sent stays counted."""
         self._connection.execute(
             "UPDATE cover_taste_judgements SET state='requested',model=NULL,"
             "updated_at=max(?,updated_at) WHERE judgement_id=? AND state='running'",

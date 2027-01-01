@@ -7,7 +7,6 @@ import os
 import re
 import socket
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import threading
@@ -18,9 +17,8 @@ from dataclasses import replace
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Literal, cast
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from urllib.parse import parse_qs, quote, urlparse
 
 import pytest
@@ -43,28 +41,15 @@ from playwright.sync_api import (
 )
 from scripts.verify_playwright_browser import verify_playwright_browser
 
-from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.review_sessions import (
     SQLiteReviewSessionRepository,
 )
-from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.configuration import (
-    LibraryConfiguration,
     ReviewWebConfiguration,
 )
-from mechanical_librarian.application.cover_consideration import (
-    CoverConsiderationService,
-)
-from mechanical_librarian.application.cover_policy import CoverPolicy
-from mechanical_librarian.application.metadata_report import (
-    MetadataLookup,
-    qualify_provider_observation,
-)
-from mechanical_librarian.application.owner_search import OwnerSearchService
 from mechanical_librarian.application.owner_settings import (
-    FileOwnerSettingsRepository,
     OwnerSettingsOperations,
 )
 from mechanical_librarian.application.review_application import (
@@ -73,38 +58,21 @@ from mechanical_librarian.application.review_application import (
 from mechanical_librarian.application.reviewer_access import (
     REVIEWER_ACCESS_VIEW_SCHEMA,
     REVIEWER_LAB_ACCESS_VIEW_SCHEMA,
-    ReviewerAccessOperations,
     ReviewerAccessView,
     ReviewerEngineStatus,
-    ReviewerLabAccessView,
-)
-from mechanical_librarian.application.reviewer_contracts import (
-    openrouter_profile,
 )
 from mechanical_librarian.domain import audiobook_decision_qualification
-from mechanical_librarian.domain.audio_inspection import (
-    AudioChapter,
-    AudioEmbeddedCover,
-    AudioEvidenceSurface,
-)
-from mechanical_librarian.domain.cover_evidence import CoverArtifact, CoverSourceState
 from mechanical_librarian.domain.human_decision import RECORDED_ONLY_REASON
 from mechanical_librarian.domain.metadata_report import (
-    ClaimKind,
     FileFacts,
     MetadataReport,
-    ProviderQueryKind,
-    TargetDestination,
     TargetFacts,
-    TargetField,
-    TargetFieldState,
     default_target_fields,
 )
 from mechanical_librarian.domain.owner_settings import (
     OWNER_SETTINGS_SCHEMA,
     OwnerSettingsDocument,
 )
-from mechanical_librarian.domain.preparation_presentation import PreparationTrigger
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.setup_state import (
@@ -113,2100 +81,48 @@ from mechanical_librarian.domain.setup_state import (
     claim_token_digest,
 )
 from mechanical_librarian.infrastructure.settings_authority import BootstrapMount
-from mechanical_librarian.interfaces.web import StoreOwnerPassword
 from mechanical_librarian.interfaces.web.react_assets import ReactAssetLoader
 from mechanical_librarian.interfaces.web.setup import create_setup_app
 from tests.browser.text_size import set_root_text
-from tests.support.audiobook_reports import (
-    admitted_audiobook_report,
-    asin_lane_observation,
-    chapter_runtime_report,
-    corroborated_audiobook_report,
-    per_file_audiobook_report,
-    set_aside_sidecars,
+from tests.support.browser_session import (
+    _PASSWORD,
+    _certificate,
+    _closing_context,
+    _login,
+    _opened,
 )
 from tests.support.cover_operations import (
-    automatic_switch,
     cover_operation,
-    list_switch,
     record_cover_operation,
-    retained_source,
 )
-from tests.support.cover_packet_cases import (
-    _report as _cover_report,
-)
-from tests.support.cover_producers import _preview as _cover_preview
-from tests.support.cover_producers import _source as _cover_source
 from tests.support.cover_selections import ALL_COVER_SELECTIONS
-from tests.support.metadata_report_doubles import audio_result
+from tests.support.page_measures import (
+    _FOCUSED,
+    _POLICY_CLIPPED,
+    _POLICY_MID_WORD,
+    _TWO_FRAMES,
+)
 from tests.support.ports import ReservedPort, bind_loopback
-from tests.support.proposal_evidence import _fields as _bibliographic_fields
-from tests.support.proposal_evidence import (
-    bibliographic_report as _bibliographic_report,
-)
-from tests.support.proposal_evidence import (
-    bibliographic_source as _bibliographic_source,
-)
-from tests.support.review_proxy import review_tls_proxy
-from tests.support.review_web_doubles import (
-    FakeActivityApplication,
-    _seeded_projection,
+from tests.support.seeded_review_server import (
+    _DEFAULT_SETTINGS_DOCUMENT,
+    _HOSTILE_DESCRIPTION,
+    _HOSTILE_IMAGE,
+    _PUT_BACK_ARTIFACT,
+    _PUT_BACK_ORIGINAL,
+    OWNER_EDIT,
+    OWNER_TITLE,
+    _BrowserActivityApplication,
+    _consent_applications,
+    _report,
+    _server,
 )
 from tests.support.setup_server import real_setup_server
 from tests.unit.review_app_fixture import create_transport_test_app
 
-_PASSWORD = "synthetic browser password"
 _CLAIM_TOKEN = "synthetic-browser-claim-token-0123456789"
 
 
-class _BrowserActivityApplication(FakeActivityApplication):
-    def __init__(self) -> None:
-        super().__init__()
-        # Library waits for the consent read, so the first page of a process
-        # would otherwise sit on "Loading library…" while this is built (#2215).
-        _seeded_projection()
-
-    def wake(self) -> None:
-        return None
-
-    def case_changed(self, review_case_id: str | None) -> None:
-        return None
-
-
-def _certificate(root: Path) -> tuple[Path, Path]:
-    certificate = root / "browser-test.crt"
-    key = root / "browser-test.key"
-    subprocess.run(
-        [
-            "openssl",
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-nodes",
-            "-keyout",
-            str(key),
-            "-out",
-            str(certificate),
-            "-days",
-            "1",
-            "-subj",
-            "/CN=127.0.0.1",
-            "-addext",
-            "subjectAltName=IP:127.0.0.1",
-        ],
-        check=True,
-        capture_output=True,
-    )
-    return certificate, key
-
-
-def _report():
-    return _bibliographic_report(
-        current_title="Mistborn <img src=x onerror=alert(1)>",
-        providers=(
-            _bibliographic_source(
-                "catalogue",
-                "edition-1",
-                titles=("Mistborn: The Final Empire",),
-                series="Mistborn",
-            ),
-        ),
-    )
-
-
-_DEFAULT_SETTINGS_DOCUMENT = OwnerSettingsDocument.model_validate(
-    {
-        "schema_version": OWNER_SETTINGS_SCHEMA,
-        "revision": 1,
-        "connections": [{"name": "primary", "endpoint": "https://library.invalid"}],
-        "libraries": [
-            {
-                "name": "ebooks",
-                "connection": "primary",
-                "library_id": "library",
-                "media_kind": "ebook",
-            }
-        ],
-    }
-)
-
-
-def _publish_audiobook(
-    repository: Any,
-    chapter_runtime: bool = False,
-    companion_admission: bool = False,
-    sidecars_set_aside: bool = False,
-) -> None:
-    """Publish one audiobook exactly as preparation does, and stop there.
-
-    The row this leaves behind is the whole point: a `report_only` package
-    with no review case, whose evidence the browser could not reach at all
-    until the Library row learned to open it.
-    """
-    inspection = audio_result(
-        (
-            (ClaimKind.ASIN, "B0CW1KL2QD", "sidecar", None),
-            (ClaimKind.CONTRIBUTOR, "Recorded Narrator", "sidecar", "narrator"),
-            (ClaimKind.DURATION, "43200.000", "embedded_tag", None),
-            (ClaimKind.PERFORMANCE_TYPE, "unabridged", "path", None),
-        ),
-        # The one-track manifest the double writes must digest to the file the
-        # report is bound to, exactly as the composed inspector guarantees.
-        content_digest="2" * 64,
-        excerpts={"Recorded Narrator": "narrators: Recorded Narrator"},
-        chapters=(AudioChapter(1, 0, 1_800_000, "Chapter One"),),
-        embedded_cover=AudioEmbeddedCover(True, AudioEvidenceSurface.CONTAINER_STREAM),
-    )
-    report = MetadataReport.create(
-        target=TargetFacts(
-            "primary",
-            "ebooks",
-            "audio-item",
-            default_target_fields("Recorded audiobook"),
-        ),
-        file=FileFacts(0, "1" * 64, "2" * 64, "m4b"),
-        local_claims=inspection.claims,
-        local_reasons=tuple(
-            sorted({f"{claim.basis}_{claim.kind.value}" for claim in inspection.claims})
-        ),
-        # The recording carries its own ASIN, so the per-ASIN answer keeps the
-        # running time it states and the derived media-health section has two
-        # sides to compare. Without it the section renders empty and proves
-        # only that it exists.
-        providers=(
-            qualify_provider_observation(
-                asin_lane_observation(inspection.claims, duration="72000.000"),
-                MetadataLookup(ProviderQueryKind.ASIN, inspection.claims),
-            ),
-        ),
-        # Every reason a file beside the audio is set aside, for Media
-        # health to name (#1795).
-        audio=replace(inspection.audio, sidecars=set_aside_sidecars())
-        if sidecars_set_aside
-        else inspection.audio,
-    )
-    if chapter_runtime:
-        base = chapter_runtime_report(chapter_rows_omitted=True)
-        report = MetadataReport.create(
-            target=report.target,
-            file=base.file,
-            local_claims=base.local_claims,
-            local_reasons=base.local_reasons,
-            providers=base.providers,
-            audio=base.audio,
-        )
-    if companion_admission:
-        report = _companion_admission(report.target.connection, "audio-item")
-    producer = "f" * 64
-    repository.request_review_scan("primary", "ebooks", "library", producer, 10)
-    discovery = repository.claim_review_pipeline_action(11)
-    assert discovery is not None
-    entry = CatalogueEntry(
-        "primary",
-        "ebooks",
-        "library",
-        "audio-item",
-        1,
-        "Recorded audiobook",
-        ("Example Author",),
-        False,
-        False,
-        "singular-supported",
-        report.file.identity,
-        "/audio-item.m4b",
-        "m4b",
-        "audiobooks",
-    )
-    repository.complete_review_discovery(discovery, 1, "a" * 64, (entry,), 12)
-    extraction = repository.claim_review_pipeline_action(13)
-    assert extraction is not None
-    repository.publish(
-        report,
-        lambda: True,
-        None,
-        lambda value, published: value.complete_review_extraction_publication(
-            extraction, published.report_id, 14, 0, "evidence_only"
-        ),
-    )
-
-
-def _companion_admission(connection: str, item: str) -> MetadataReport:
-    """A recording Hardcover lists as an audio edition of the EPUB's book (#1723).
-
-    Its own title differs from the audiobook's, so the owner is told how it
-    was found: by the ISBN the EPUB in its folder states.
-    """
-    from tests.support.companion_recordings import _companion_report
-
-    base = _companion_report()
-    return MetadataReport.create(
-        target=TargetFacts(connection, "ebooks", item, base.target.fields),
-        file=base.file,
-        local_claims=base.local_claims,
-        local_reasons=base.local_reasons,
-        providers=base.providers,
-        audio=base.audio,
-        companion=base.companion,
-    )
-
-
-def _band_admission(item: str) -> MetadataReport:
-    """A recording found once the series name in brackets left its title (#1300).
-
-    The work's Series already names that series, so the case offers no Series
-    choice and the title card says the name is kept there.
-    """
-    from mechanical_librarian.domain.metadata_report import TargetSeries
-    from tests.support.band_admission import band_report
-
-    base = band_report(target_series=(TargetSeries("Example Saga", "1"),))
-    return MetadataReport.create(
-        target=TargetFacts("primary", "ebooks", item, base.target.fields),
-        file=base.file,
-        local_claims=base.local_claims,
-        local_reasons=base.local_reasons,
-        providers=base.providers,
-        audio=base.audio,
-    )
-
-
-def _publish_audiobook_case(
-    repository: Any,
-    chapter_runtime: bool = False,
-    companion_admission: bool = False,
-    band_admission: bool = False,
-    per_file_chapters: bool = False,
-) -> str:
-    """Prepare one recording whose work identity is admitted, through to a case.
-
-    This is the F45 outcome the owner actually meets: the same admission the
-    runtime corroboration band already made, carried through the same
-    evaluator and the same admission an ebook uses (#966).
-    """
-    report = admitted_audiobook_report(
-        connection="primary",
-        library="ebooks",
-        item="audio-case-item",
-        identity="3" * 64,
-        content_digest="4" * 64,
-    )
-    if chapter_runtime:
-        base = chapter_runtime_report()
-        report = MetadataReport.create(
-            target=TargetFacts(
-                "primary", "ebooks", "chapter-case-item", base.target.fields
-            ),
-            file=base.file,
-            local_claims=base.local_claims,
-            local_reasons=base.local_reasons,
-            providers=base.providers,
-            audio=base.audio,
-        )
-    if companion_admission:
-        report = _companion_admission("primary", "admission-case-item")
-    if band_admission:
-        report = _band_admission("band-case-item")
-    if per_file_chapters:
-        report = per_file_audiobook_report(library="ebooks", item="per-file-case-item")
-    repository.publish(report, lambda: True)
-    proposal = evaluate_report(report)
-    repository.publish_proposal(proposal)
-    admitted = json.loads(repository.admit_review_case(proposal))
-    return cast("str", admitted["review_case_id"])
-
-
-def _publish_audiobook_tranche_case(repository: Any) -> str:
-    """Decide one recording's ASIN under a test-supplied F46 record.
-
-    The caller holds the record open around this whole server, so the
-    projection, the decision and the rail all read the same qualified
-    envelope (#967).
-    """
-    from mechanical_librarian.domain.metadata_policy import (
-        DEFAULT_OPTIONS,
-        OPTION_CATALOGUE,
-        MetadataPolicyProfile,
-        human_review_destinations,
-        resolve_policy,
-    )
-
-    report = corroborated_audiobook_report(
-        connection="primary",
-        library="ebooks",
-        item="audio-tranche-item",
-        identity="5" * 64,
-        content_digest="6" * 64,
-    )
-    destinations = {
-        name: "unsupported" if name == "explicit" else "ask"
-        for name in OPTION_CATALOGUE
-    }
-    destinations["asin"] = "automatic"
-    profile = MetadataPolicyProfile.create(
-        "F46 ASIN tranche", dict(DEFAULT_OPTIONS), destinations
-    )
-    resolved = resolve_policy(profile, "ebooks")
-    repository.enter_shadow_preview(1, ())
-    repository.create_metadata_policy_draft(profile.canonical_json)
-    repository.activate_metadata_policy(
-        profile.policy_id,
-        MetadataPolicyProfile.builtin().policy_id,
-        (("ebooks", resolved.resolved_id, resolved.canonical_json),),
-        2,
-        expected_active_generation=1,
-    )
-    repository.activate_qualified_automatic(3)
-    proposal = evaluate_report(
-        report, resolved.resolved_id, human_review_destinations(resolved)
-    )
-    repository.publish(report, lambda: True)
-    repository.publish_proposal(proposal)
-    case_id = json.loads(repository.admit_review_case(proposal))["review_case_id"]
-    outcome = repository.persist_shadow_outcome(case_id, 4)
-    assert outcome not in {"inactive", "stale"}, outcome
-    return cast("str", case_id)
-
-
-def _consent_applications(repository: Any, root: Path, libraries: tuple[str, ...]):
-    """The activity projection and guarded scheduler over fake services for
-    these libraries, so Activity, Library and Policy read the store's consent."""
-    from mechanical_librarian.adapters.field_effect_authority import (
-        PersistedFieldEffectAuthority,
-    )
-    from mechanical_librarian.adapters.field_effect_fakes import (
-        FakeBackupReadiness,
-        FakeCapabilityObserver,
-        FakeDependencyCurrentness,
-        FakeForwardReevaluation,
-        FakeTargetService,
-        PrivateCoverRecoveryStore,
-    )
-    from mechanical_librarian.adapters.field_effect_runtime import (
-        PersistedEffectConsent,
-    )
-    from mechanical_librarian.application.continuous_field_effects import (
-        ContinuousGuardedApplication,
-    )
-    from mechanical_librarian.application.field_effects import (
-        GuardedFieldApplication,
-    )
-
-    authority = PersistedFieldEffectAuthority(repository)
-    capability = FakeCapabilityObserver("c" * 64)
-    services = {
-        ("primary", library): GuardedFieldApplication(
-            repository,
-            FakeTargetService(),
-            FakeBackupReadiness(),
-            capability,
-            authority,
-            FakeDependencyCurrentness(),
-            PersistedEffectConsent(repository),
-            PrivateCoverRecoveryStore(root / "recovery", lambda _: b"old"),
-            FakeForwardReevaluation(),
-            lambda: 1_000,
-        )
-        for library in libraries
-    }
-    activity = ContinuousGuardedApplication(
-        repository,
-        {},
-        {},
-        authority,
-        tuple(services),
-        lambda: 1_000,
-        lambda *_: None,
-        activity_only=True,
-    )
-    application = ContinuousGuardedApplication(
-        repository,
-        services,
-        {key: capability for key in services},
-        authority,
-        tuple(services),
-        lambda: 1_000,
-        lambda *_: None,
-    )
-    return activity, application
-
-
-class _NoSourcesConfiguration:
-    """The served libraries with no metadata source configured, as this
-    harness's settings document has none: Find this book is not offered, and
-    the header reads its book link like any other (#1477)."""
-
-    limits = SimpleNamespace(timeout_seconds=30)
-
-    def select(self, connection: str, library: str) -> tuple[Any, ...]:
-        selected = LibraryConfiguration(
-            library, connection, f"{library}-id", "book", None, ()
-        )
-        return None, selected, None, ()
-
-
-def _owner_search(repository: Any) -> OwnerSearchService:
-    def never(*_args: object, **_kwargs: object) -> Any:
-        raise AssertionError("no source is searched in this harness")
-
-    return OwnerSearchService(
-        configuration=cast(Any, _NoSourcesConfiguration()),
-        works=repository,
-        adapter=never,
-        pacers={},
-        throttling=lambda: {"entries": []},
-        fetch_preview=never,
-        clock=lambda: 1_000,
-        monotonic=time.monotonic,
-    )
-
-
-@contextmanager
-def _server(
-    *,
-    database: Path,
-    hash_path: Path,
-    certificate: Path,
-    key: Path,
-    port: ReservedPort,
-    transport_mode: str = "direct",
-    cover: bool = False,
-    configured_cover_reviewer: bool = False,
-    sole_cover_timeout: bool = False,
-    stale_cover_successor: bool = False,
-    stale_cover_same_case: bool = False,
-    automatic_fixture: bool = False,
-    refusal_fixture: bool = False,
-    synopsis_fixture: str | None = None,
-    work_review_fixture: bool = False,
-    work_route_cover: bool = False,
-    work_series_title: bool = False,
-    synopsis_destination: str = "automatic",
-    ebook_synopsis: bool = False,
-    isbn_fixture: bool = False,
-    library_identity_fixture: bool = False,
-    isbn_destination: str = "automatic",
-    series_fixture: str | None = None,
-    series_destination: str = "automatic",
-    genre_fixture: tuple[str, ...] | None = None,
-    genre_destination: str = "automatic",
-    genre_current: tuple[str, ...] | None = None,
-    genre_others: str = "ask",
-    genre_preview: bool = False,
-    owner_write: bool = False,
-    # The genre work's description stored formatted, with a provider copy
-    # offered, and with it written over by the case (#1995).
-    formatted_description: Literal["offered", "written"] | None = None,
-    owner_recur: bool = False,
-    owner_library_change: bool = False,
-    owner_readback: list[Callable[..., str]] | None = None,
-    language_fixture: tuple[str, ...] | None = None,
-    language_current: str | None = None,
-    language_audio: bool = False,
-    language_destination: str = "automatic",
-    language_option: str = "display_name",
-    author_fixture: str | None = None,
-    author_destination: str = "automatic",
-    isbn_title_fixture: str | None = None,
-    activity_checks_fixture: bool = False,
-    description_fixture: Literal[
-        "ready",
-        "needs_review",
-        "failed",
-        "automatic",
-        "no_change",
-        "no_alternatives",
-        "missing_prices",
-        "unavailable_model",
-        "retry_requested",
-        "retry_running",
-        "retry_failed",
-        "retry_succeeded",
-        "repeated",
-        "hostile",
-        "daily_limit",
-    ]
-    | None = None,
-    long_descriptions: bool = False,
-    provider_recovery: bool = False,
-    retained_decoration: tuple[str, bool] | None = None,
-    retained_component_text: str | None = None,
-    cover_shapes: tuple[tuple[int, int], ...] = ((1, 1), (1, 1)),
-    cover_duplicate: bool = False,
-    put_back: bool = False,
-    cover_incumbent_size: tuple[int, int] | None = None,
-    cohort: int = 0,
-    preparation: bool = False,
-    preparation_terminal: bool = False,
-    audiobook: bool = False,
-    sidecars_set_aside: bool = False,
-    audiobook_case: bool = False,
-    chapter_runtime: bool = False,
-    companion_admission: bool = False,
-    band_admission: bool = False,
-    per_file_chapters: bool = False,
-    audiobook_tranche: bool = False,
-    settings_document: OwnerSettingsDocument | None = _DEFAULT_SETTINGS_DOCUMENT,
-    on_app: Callable[[Any], None] | None = None,
-    owner_password: Literal["file", "store"] | None = None,
-    write_consent: Callable[[Any], tuple[str, ...]] | None = None,
-    # The generation's clock, with the served lapse of the restore point
-    # composed (#2187); by default the clock reads 1,000 and no lapse runs.
-    restore_point_lapse_at: int | None = None,
-):
-    repository = open_repository(database, create=True, cross_thread=True)
-    if (
-        description_fixture in {"automatic", "no_change"}
-        and settings_document is not None
-    ):
-        from mechanical_librarian.domain.description_advice import (
-            DescriptionAdviceSettings,
-        )
-
-        settings_document = settings_document.model_copy(
-            update={
-                "description_advice": DescriptionAdviceSettings(
-                    automatic_application=True
-                )
-            }
-        )
-    if library_identity_fixture and settings_document is not None:
-        settings_document = settings_document.model_copy(
-            update={
-                "libraries": [
-                    settings_document.libraries[0].model_copy(
-                        update={
-                            "name": "audio",
-                            "media_kind": "audiobook",
-                            "display_name": "Listening Room",
-                        }
-                    )
-                ]
-            }
-        )
-    settings = None
-    if settings_document is not None:
-        connection = sqlite3.connect(database)
-        connection.execute(
-            "INSERT INTO owner_settings VALUES(1,?,?)",
-            (
-                settings_document.revision,
-                _canonical_json(settings_document.model_dump()),
-            ),
-        )
-        connection.executemany(
-            "INSERT INTO owner_setting_secrets(field_id,value) VALUES(?,?)",
-            [
-                (f"connection.{item.name}.key", f"synthetic-{item.name}-secret")
-                for item in settings_document.connections
-            ]
-            # A store deployment keeps the verifier beside the settings, and
-            # Settings can change it there.
-            + (
-                [("owner.password.verifier", hash_path.read_text(encoding="utf-8"))]
-                if owner_password == "store"
-                else []
-            ),
-        )
-        connection.commit()
-        connection.close()
-        settings = OwnerSettingsOperations(
-            FileOwnerSettingsRepository(settings_document)
-            if owner_password == "file"
-            else repository.owner_settings_store()
-        )
-    store_password = None
-    if owner_password == "store":
-        store_password = StoreOwnerPassword(repository.owner_settings_store())
-        store_password.seed(hash_path.read_text(encoding="utf-8"))
-    if audiobook_tranche:
-        # The tranche's policy has to reach the automatic posture before any
-        # other case exists, because confirmation requires a settled
-        # transition.
-        _publish_audiobook_tranche_case(repository)
-    origin = (
-        f"http://review-transport.test:{port.number}"
-        if transport_mode == "insecure"
-        else f"http://127.0.0.1:{port.number}"
-        if transport_mode == "http"
-        else f"https://127.0.0.1:{port.number}"
-    )
-    review_configuration = ReviewWebConfiguration(
-        tls_certificate_file=str(certificate) if transport_mode == "direct" else None,
-        tls_private_key_file=str(key) if transport_mode == "direct" else None,
-        trusted_proxy_ips=("127.0.0.1",) if transport_mode == "proxy" else (),
-        canonical_origin=origin,
-        owner_password_hash_file=str(hash_path),
-    )
-    reviewer_access: ReviewerAccessOperations | Mock | None = None
-    if configured_cover_reviewer:
-        from tests.support.reviewer_access_doubles import _OpenRouter
-
-        assert cover
-        reviewer_access = ReviewerAccessOperations(
-            repository.reviewer_access_store(),
-            openrouter_factory=lambda key, model: _OpenRouter(key, model, []),
-        )
-        reviewer_access.configure_openrouter(
-            expected_revision=1, api_key="synthetic-key", model="synthetic/cover-a"
-        )
-    cover_considerations = None
-    # The verified switch a Put back undoes (#1363).
-    switch = None
-    if cover:
-        # Real pixel dimensions, because containment is a property of the
-        # rendered image's intrinsic ratio against its frame and a 1x1 preview
-        # would make every ratio assertion vacuously true (#644).
-        payloads = tuple(
-            _cover_preview(index, width=width, height=height)
-            for index, (width, height) in enumerate(cover_shapes, 1)
-        )
-        if cover_duplicate:
-            # Hardcover (index 3) and Open Library (index 4) offer one image,
-            # which the comparison merges into a single candidate (#1290).
-            payloads = (*payloads[:3], payloads[2], *payloads[4:])
-        sources = (
-            (
-                _cover_source(1, payloads[0], embedded=True),
-                replace(
-                    _cover_source(2, payloads[1]),
-                    state=CoverSourceState.TIMEOUT,
-                    artifact=None,
-                    timeout_scope="attempted",
-                    final_host=None,
-                ),
-            )
-            if sole_cover_timeout
-            else tuple(
-                _cover_source(index, payload, incumbent=index == 1, embedded=index == 2)
-                for index, payload in enumerate(payloads, 1)
-            )
-        )
-        if cover_incumbent_size is not None:
-            # The measured rules read the stored size, not the preview's
-            # (#1363), so a current cover with a fault is sized here.
-            sources = (
-                replace(
-                    sources[0],
-                    artifact=CoverArtifact.create(
-                        b"original-1", payloads[0], "image/png", *cover_incumbent_size
-                    ),
-                ),
-                *sources[1:],
-            )
-        base = _cover_report(sources)
-        incumbent = sources[0].artifact
-        assert incumbent is not None
-        fields = (
-            base.target.fields
-            if sole_cover_timeout
-            else tuple(
-                TargetField(
-                    field.destination,
-                    TargetFieldState.VALUE,
-                    incumbent.artifact_id,
-                )
-                if field.destination is TargetDestination.COVER
-                else field
-                for field in base.target.fields
-            )
-        )
-        if put_back:
-            switch = automatic_switch(
-                base.target, _PUT_BACK_ARTIFACT.artifact_id, incumbent.artifact_id
-            )
-        report = MetadataReport.create(
-            target=TargetFacts(
-                base.target.connection,
-                base.target.library,
-                base.target.item,
-                fields,
-            ),
-            file=base.file,
-            local_claims=base.local_claims,
-            local_reasons=base.local_reasons,
-            providers=(
-                _bibliographic_source(
-                    "catalogue",
-                    "edition-1",
-                    titles=("Synthetic title revised",),
-                    series="Mistborn",
-                ),
-            )
-            if automatic_fixture
-            else base.providers,
-            cover_sources=(
-                (
-                    *base.cover_sources,
-                    retained_source(switch.plan.plan_id, _PUT_BACK_ARTIFACT),
-                )
-                if switch is not None
-                else base.cover_sources
-            ),
-        )
-        artifacts = CoverArtifactStore(database.parent / "cover-artifacts")
-        if put_back:
-            # Report assembly stages the retained original it decodes (#1363).
-            artifacts.stage_preview(_PUT_BACK_ARTIFACT, _PUT_BACK_PREVIEW)
-        for index, (source, payload) in enumerate(
-            zip(sources, payloads, strict=True), 1
-        ):
-            if source.artifact is not None:
-                artifacts.stage(source.artifact, f"original-{index}".encode(), payload)
-        if configured_cover_reviewer:
-            from mechanical_librarian.bootstrap.composition import (
-                _compose_cover_considerations,
-            )
-
-            assert isinstance(reviewer_access, ReviewerAccessOperations)
-            cover_considerations = _compose_cover_considerations(
-                repository,
-                database.parent / "cover-artifacts",
-                review_configuration,
-                reviewer_access,
-            )
-        else:
-            cover_considerations = CoverConsiderationService(
-                repository,
-                read_preview=lambda artifact_id, _variant: (
-                    artifacts.read_preview_digest(
-                        next(
-                            source.artifact.preview_digest
-                            for source in sources
-                            if source.artifact is not None
-                            and source.artifact.artifact_id == artifact_id
-                        )
-                    )
-                ),
-                read_preview_digest=artifacts.read_preview_digest,
-                require_artifact=artifacts.require_artifact,
-                clock=lambda: 1_000,
-                bind_policy=repository.bind_current_cover_authority,
-                reviewer_dispatch=(
-                    reviewer_access.dispatch_cover_observation
-                    if reviewer_access
-                    else None
-                ),
-                reviewer_identity=(
-                    reviewer_access.current_cover_observation_identity
-                    if reviewer_access
-                    else None
-                ),
-                reviewer_revision_current=(
-                    reviewer_access.revision_is_current if reviewer_access else None
-                ),
-                retained_original=repository.retained_cover_original,
-                # The retained copy is checked by tests/unit/test_cover_retention.py;
-                # here it is taken as present.
-                require_retained=lambda _digest: None,
-            )
-            repository.bind_owner_cover_validation(
-                cover_considerations.require_owner_cover
-            )
-            cover_considerations.update_policy(CoverPolicy())
-            # As composition binds it with no provider recovery: a cover's
-            # comparison is current while nothing is fetching (#1363).
-            repository.bind_cover_consideration_currentness(lambda *_identity: False)
-    elif retained_decoration is not None:
-        from tests.support.proposal_evidence import retained_decoration_report
-
-        component, keep = retained_decoration
-        report = retained_decoration_report(
-            component, keep=keep, component_text=retained_component_text
-        )
-    else:
-        report = _report()
-    if refusal_fixture:
-        from types import SimpleNamespace
-
-        from mechanical_librarian.domain.metadata_policy import (
-            human_review_destinations,
-        )
-        from tests.support.automatic_decisions import _automatic_decisions
-        from tests.support.ebook_synopsis import synopsis_report as refusal_report
-
-        report = refusal_report(summaries=("",))
-        assert (
-            _automatic_decisions(
-                SimpleNamespace(repository=repository),
-                report,
-                "description_fill",
-                "safe_plain_text",
-                qualified=True,
-            )
-            == ()
-        )
-        policy = repository.current_resolved_metadata_policy(report.target.library)
-        assert policy is not None
-        proposal_set = evaluate_report(
-            report, policy.resolved_id, human_review_destinations(policy)
-        )
-        case_id = ReviewCase.create(proposal_set, report).review_case_id
-        for index in range(1, 10):
-            base = refusal_report(
-                summaries=(
-                    "A voyage reveals a hidden city."
-                    if index == 9
-                    else "294 pages;22 cm",
-                )
-            )
-            other = MetadataReport.create(
-                target=replace(base.target, item=f"refusal-{index}"),
-                file=base.file,
-                local_claims=base.local_claims,
-                local_reasons=base.local_reasons,
-                providers=base.providers,
-            )
-            proposal = evaluate_report(
-                other, policy.resolved_id, human_review_destinations(policy)
-            )
-            repository.publish(other, lambda: True)
-            repository.publish_proposal(proposal)
-            admitted = json.loads(repository.admit_review_case(proposal))[
-                "review_case_id"
-            ]
-            repository.persist_shadow_outcome(admitted, 4)
-        transition = repository.metadata_policy_transition()
-        assert transition is not None and transition.state == "completed"
-    elif library_identity_fixture:
-        from mechanical_librarian.adapters.persistence.catalogue import open_catalogue
-        from mechanical_librarian.domain.metadata_policy import (
-            human_review_destinations,
-        )
-        from tests.support.audiobook_reports import (
-            publish_audiobook_preview,
-            synthetic_audiobook_isbn_reason_report,
-        )
-
-        report = synthetic_audiobook_isbn_reason_report("conflict")
-        case_id, identity_policy = publish_audiobook_preview(
-            repository,
-            report,
-            ("isbn_form",),
-            selected_options={"isbn_form": "preserve_exact"},
-        )
-        proposal_set = evaluate_report(
-            report,
-            identity_policy.resolved_id,
-            human_review_destinations(identity_policy),
-        )
-        repository.persist_shadow_outcome(case_id, 4)
-        sibling = MetadataReport.create(
-            target=TargetFacts(
-                report.target.connection,
-                report.target.library,
-                "same-title-sibling",
-                tuple(
-                    replace(field, value=("Another Author",))
-                    if field.destination is TargetDestination.AUTHORS
-                    else field
-                    for field in report.target.fields
-                ),
-            ),
-            file=report.file,
-            local_claims=(),
-            local_reasons=report.local_reasons,
-            providers=(),
-            audio=report.audio,
-        )
-        repository.publish(sibling, lambda: True)
-        sibling_proposal = evaluate_report(
-            sibling,
-            identity_policy.resolved_id,
-            human_review_destinations(identity_policy),
-        )
-        repository.publish_proposal(sibling_proposal)
-        repository.admit_review_case(sibling_proposal)
-        entry = CatalogueEntry(
-            "primary",
-            report.target.library,
-            "library",
-            "terminal-item",
-            1,
-            "Retained Terminal Title",
-            ("Retained Writer",),
-            True,
-            False,
-            "singular-supported",
-            "b" * 64,
-            "/synthetic.epub",
-            "epub",
-            "/media",
-        )
-        catalogue_path = database.parent / "catalogue.sqlite"
-        with closing(open_catalogue(catalogue_path, create=True)) as catalogue:
-            catalogue.acquire_refresh()
-            generation = catalogue.publish("a" * 64, (entry,))
-        repository.bind_library_catalogue(catalogue_path, "a" * 64)
-        repository.request_review_scan(
-            "primary", report.target.library, "library", "f" * 64, 10
-        )
-        discovery = repository.claim_review_pipeline_action(11)
-        assert discovery is not None
-        repository.complete_review_discovery(
-            discovery, generation, "a" * 64, (entry,), 12
-        )
-        action = repository.claim_review_pipeline_action(13)
-        assert action is not None
-        repository.fail_review_pipeline_action(
-            action, "unreadable_media", False, 14, "track_1"
-        )
-    elif isbn_fixture:
-        from mechanical_librarian.domain.metadata_policy import (
-            human_review_destinations,
-        )
-        from tests.support.audiobook_reports import publish_audiobook_preview
-        from tests.support.proposal_evidence import _image_unavailable_isbn_report
-
-        report = _image_unavailable_isbn_report(
-            review_choice=isbn_destination == "ignore"
-        )
-        case_id, isbn_policy = publish_audiobook_preview(
-            repository,
-            report,
-            ("tags",),
-            selected_options={"isbn_form": "prefer_isbn13", "tags": "fill_empty"},
-            selected_destinations={"isbn_form": isbn_destination},
-        )
-        proposal_set = evaluate_report(
-            report, isbn_policy.resolved_id, human_review_destinations(isbn_policy)
-        )
-        repository.persist_shadow_outcome(case_id, 4)
-    elif work_route_cover:
-        # A recording-less audiobook whose book Hardcover admits, offering a
-        # work cover over a small current one (#1642).
-        from mechanical_librarian.domain.proposal_set import (
-            audiobook_review_scope,
-            work_route_cover_sources,
-        )
-        from tests.support.hardcover_work_route import (
-            audio_edition,
-            hardcover_work_report,
-            incumbent_cover_source,
-            work_cover_source,
-        )
-
-        payloads = (
-            _cover_preview(1, width=20, height=30),
-            _cover_preview(2, width=40, height=60),
-        )
-        sources = (
-            replace(
-                incumbent_cover_source(200, 300),
-                artifact=CoverArtifact.create(
-                    b"incumbent-original", payloads[0], "image/png", 200, 300, None
-                ),
-            ),
-            work_cover_source(500, 750, preview=payloads[1]),
-        )
-        report = hardcover_work_report(
-            editions=(audio_edition(3),), cover_sources=sources
-        )
-        assert audiobook_review_scope(report) == "work"
-        assert work_route_cover_sources(report) == (sources[1],)
-        artifacts = CoverArtifactStore(database.parent / "cover-artifacts")
-        for source, original, payload in zip(
-            sources, (b"incumbent-original", b"work-original-1"), payloads, strict=True
-        ):
-            assert source.artifact is not None
-            artifacts.stage(source.artifact, original, payload)
-        cover_considerations = CoverConsiderationService(
-            repository,
-            read_preview=lambda artifact_id, _variant: artifacts.read_preview_digest(
-                next(
-                    source.artifact.preview_digest
-                    for source in sources
-                    if source.artifact is not None
-                    and source.artifact.artifact_id == artifact_id
-                )
-            ),
-            read_preview_digest=artifacts.read_preview_digest,
-            require_artifact=artifacts.require_artifact,
-            clock=lambda: 1_000,
-            bind_policy=repository.bind_current_cover_authority,
-        )
-        repository.bind_owner_cover_validation(cover_considerations.require_owner_cover)
-        cover_considerations.update_policy(CoverPolicy())
-        repository.publish(report, lambda: True)
-        proposal_set = evaluate_report(report)
-        repository.publish_proposal(proposal_set)
-        case_id = json.loads(repository.admit_review_case(proposal_set))[
-            "review_case_id"
-        ]
-    elif work_review_fixture:
-        from mechanical_librarian.domain.proposal_set import audiobook_review_scope
-        from tests.support.audiobook_reports import (
-            synthetic_audiobook_product_lookup_report,
-        )
-
-        report = synthetic_audiobook_product_lookup_report(
-            tuple(
-                {
-                    "asin": f"B00000000{index}",
-                    "title": "Synthetic Journey",
-                    "authors": [{"name": "Example Author"}],
-                    "summary": summary,
-                    "genres": [
-                        {"type": "genre", "name": genre}
-                        for genre in (
-                            "Adventure",
-                            "Historical Fiction",
-                            "Sea Stories",
-                            "Exploration",
-                        )
-                    ],
-                    **(
-                        {"seriesPrimary": {"name": "Example Saga", "position": "2"}}
-                        if work_series_title
-                        else {}
-                    ),
-                }
-                for index, summary in enumerate(
-                    (
-                        "A voyage reveals a hidden city.",
-                        "A librarian follows a forgotten expedition across a distant archipelago. "
-                        "The letters left behind describe the lives of sailors, the rituals of "
-                        "island communities, and a city whose history has been deliberately "
-                        "concealed. As storms close the shipping routes, she must decide which "
-                        "account to trust and whether the discoveries belong in the archive or "
-                        "with the people who preserved them.",
-                    ),
-                    1,
-                )
-            ),
-            target_title="Synthetic Journey (Unabridged)"
-            if work_series_title
-            else "Synthetic Journey",
-        )
-        assert audiobook_review_scope(report) == "work"
-        assert (
-            len(
-                next(
-                    result
-                    for result in evaluate_report(report).results
-                    if result.destination.value == "description"
-                ).alternatives
-            )
-            == 2
-        )
-        repository.publish(report, lambda: True)
-        proposal_set = evaluate_report(report)
-        repository.publish_proposal(proposal_set)
-        case_id = json.loads(repository.admit_review_case(proposal_set))[
-            "review_case_id"
-        ]
-    elif synopsis_fixture is not None:
-        from mechanical_librarian.domain.metadata_policy import (
-            human_review_destinations,
-        )
-        from tests.support.audiobook_reports import publish_audiobook_preview
-        from tests.support.audiobook_synopsis import (
-            recording_synopsis_report as synopsis_report,
-        )
-
-        if ebook_synopsis:
-            from tests.support.ebook_synopsis import (
-                publish_synopsis_preview,
-            )
-            from tests.support.ebook_synopsis import (
-                synopsis_report as ebook_report,
-            )
-
-            report = ebook_report(
-                summaries=("(duplicate)", "A voyage reveals a hidden city.")
-            )
-            case_id, synopsis_policy = publish_synopsis_preview(
-                repository, report, synopsis_destination
-            )
-        else:
-            report = synopsis_report(synopsis_fixture)
-            case_id, synopsis_policy = publish_audiobook_preview(
-                repository,
-                report,
-                ("tags",),
-                selected_options={
-                    "description_fill": "replace_safe_plain_text",
-                    "tags": "fill_empty",
-                },
-                selected_destinations={"description_fill": synopsis_destination},
-            )
-        proposal_set = evaluate_report(
-            report,
-            synopsis_policy.resolved_id,
-            human_review_destinations(synopsis_policy),
-        )
-        repository.persist_shadow_outcome(case_id, 4)
-    elif series_fixture is not None:
-        from mechanical_librarian.domain.metadata_policy import (
-            human_review_destinations,
-        )
-        from tests.support.audiobook_reports import publish_audiobook_preview
-        from tests.support.same_name_series import same_name_series_report
-
-        report = same_name_series_report(
-            "ebook" if series_fixture == "long" else series_fixture,
-            ebook_title=("First Journey through the Long Valley " * 6).strip()
-            if series_fixture == "long"
-            else "First Journey",
-        )
-        case_id, series_policy = publish_audiobook_preview(
-            repository,
-            report,
-            ("title_layout",),
-            selected_options={
-                "series": "primary_narrative",
-                "title_layout": "preserve",
-            },
-            selected_destinations={"series": series_destination},
-        )
-        proposal_set = evaluate_report(
-            report, series_policy.resolved_id, human_review_destinations(series_policy)
-        )
-        repository.persist_shadow_outcome(case_id, 4)
-    elif genre_fixture is not None:
-        from tests.support.genre_reports import (
-            formatted_description_report,
-            genre_report,
-            publish_genre_case,
-        )
-
-        report = (
-            formatted_description_report()
-            if formatted_description is not None
-            else genre_report(genres=genre_fixture, current=genre_current)
-        )
-        case_id, proposal_set = publish_genre_case(
-            repository, report, genre_destination, genre_others, preview=genre_preview
-        )
-        if formatted_description == "written":
-            _seed_description_write(repository, database.parent, report, case_id)
-        if owner_write:
-            case_id, report = _seed_owner_write(
-                repository, database.parent, report, case_id, genre_destination
-            )
-        if owner_recur:
-            # The previous title is chosen again and written, so the work
-            # reads as it first did and its first case is current again.
-            case_id, report = _seed_owner_write(
-                repository,
-                database.parent,
-                report,
-                case_id,
-                genre_destination,
-                title="Real Tigers",
-                at=910,
-            )
-    elif language_fixture is not None:
-        from tests.support.language_reports import (
-            language_report,
-            publish_language_case,
-        )
-
-        report = language_report(
-            language_fixture, language_current, audio=language_audio
-        )
-        case_id, proposal_set = publish_language_case(
-            repository, report, language_destination, language_option
-        )
-    elif author_fixture is not None:
-        from tests.support.author_evidence import author_report, publish_author_case
-
-        report = author_report(database.parent / "author-media", author_fixture)
-        case_id, proposal_set = publish_author_case(
-            repository, report, author_destination
-        )
-    elif isbn_title_fixture is not None:
-        from tests.support.evidence_led_titles import (
-            isbn_title_report,
-            publish_title_case,
-        )
-
-        report = isbn_title_report(
-            # One source each: a title two sources state over a third is kept
-            # by the written-form rules (#2250), so the conflict is even.
-            titles=("Example Title", "Another Work")
-            if isbn_title_fixture == "conflict"
-            else ("Example Title",),
-            failed=isbn_title_fixture == "unavailable",
-            current=(
-                "A very long local title with repeated source context " * 8
-            ).strip()
-            if isbn_title_fixture == "long"
-            else "Example Title"
-            if isbn_title_fixture == "conflict"
-            else "Example Series 03 - Example Title",
-        )
-        case_id, proposal_set = publish_title_case(
-            repository,
-            report,
-            "automatic" if isbn_title_fixture in {"automatic", "conflict"} else "ask",
-        )
-    elif activity_checks_fixture:
-        # One preparation's two kept fields, each scheduled to its no-change
-        # result, so every field holds a recorded decision and its check.
-        from types import SimpleNamespace
-
-        from mechanical_librarian.adapters.field_effect_authority import (
-            PersistedFieldEffectAuthority,
-        )
-        from mechanical_librarian.application.continuous_field_effects import (
-            ContinuousGuardedApplication,
-        )
-        from mechanical_librarian.application.field_effects import (
-            GuardedFieldApplication,
-        )
-        from tests.support.automatic_decisions import _automatic_decisions
-        from tests.support.automatic_no_change import _automatic_no_change_inputs
-
-        report, category, option, _ = _automatic_no_change_inputs("unproposed_isbn")
-        case_id = _automatic_decisions(
-            SimpleNamespace(repository=repository),
-            report,
-            category,
-            option,
-            qualified=True,
-            also=(("genres", "fill_empty"),),
-        )[0].review_case_id
-        lane = (report.target.connection, report.target.library)
-        ContinuousGuardedApplication(
-            repository,
-            {lane: cast(GuardedFieldApplication, SimpleNamespace())},
-            {lane: SimpleNamespace()},
-            PersistedFieldEffectAuthority(repository),
-            (lane,),
-            lambda: 10,
-            lambda *_: None,
-        ).schedule()
-    elif description_fixture is not None:
-        case_id = ""  # The real description producer below owns case admission.
-    elif provider_recovery:
-        from tests.support.provider_recovery_rail import publish_provider_failure_case
-
-        case_id, report, _, proposal_set = publish_provider_failure_case(repository)
-    else:
-        repository.publish(report, lambda: True)
-        if retained_decoration is not None:
-            from mechanical_librarian.domain.metadata_policy import (
-                MetadataPolicyProfile,
-                human_review_destinations,
-                resolve_policy,
-            )
-
-            destinations = {
-                name: "unsupported" if value == "unsupported" else "ask"
-                for name, value in MetadataPolicyProfile.builtin().destinations
-            }
-            if automatic_fixture:
-                destinations.update(
-                    title_layout="automatic", subtitle="automatic", series="automatic"
-                )
-            profile = MetadataPolicyProfile.create(
-                "Retained components",
-                dict(MetadataPolicyProfile.builtin().options),
-                destinations,
-            )
-            resolved = resolve_policy(profile, report.target.library)
-            repository.enter_shadow_preview(1, ())
-            repository.create_metadata_policy_draft(profile.canonical_json)
-            repository.activate_metadata_policy(
-                profile.policy_id,
-                MetadataPolicyProfile.builtin().policy_id,
-                (
-                    (
-                        report.target.library,
-                        resolved.resolved_id,
-                        resolved.canonical_json,
-                    ),
-                ),
-                2,
-                expected_active_generation=1,
-            )
-            if automatic_fixture:
-                repository.activate_qualified_automatic(3)
-            proposal_set = evaluate_report(
-                report, resolved.resolved_id, human_review_destinations(resolved)
-            )
-        else:
-            from mechanical_librarian.domain.metadata_policy import (
-                human_review_destinations as _effective_destinations,
-            )
-
-            # A fixture that activated a policy of its own (the F46 tranche)
-            # leaves a current resolution this report has to be evaluated
-            # under, or admission refuses it as changed.
-            current_policy = repository.current_resolved_metadata_policy(
-                report.target.library
-            )
-            proposal_set = (
-                evaluate_report(report)
-                if current_policy is None
-                else evaluate_report(
-                    report,
-                    current_policy.resolved_id,
-                    _effective_destinations(current_policy),
-                )
-            )
-        repository.publish_proposal(proposal_set)
-        case_id = json.loads(repository.admit_review_case(proposal_set))[
-            "review_case_id"
-        ]
-        if retained_decoration is not None and automatic_fixture:
-            repository.persist_shadow_outcome(case_id, 4)
-        if switch is not None:
-            assert cover_considerations is not None
-            _seed_put_back_switch(
-                repository, cover_considerations, report, case_id, switch
-            )
-    if preparation:
-        repository.request_review_scan(
-            "primary",
-            "ebooks",
-            "library",
-            "f" * 64,
-            990,
-            trigger=PreparationTrigger.MANUAL_SCAN,
-        )
-        discovery = repository.claim_review_pipeline_action(991)
-        assert discovery is not None
-        entries = tuple(
-            CatalogueEntry(
-                "primary",
-                "ebooks",
-                "library",
-                f"preparation-{index:02}",
-                1,
-                f"Preparation book {index:02}",
-                ("Synthetic Author",),
-                True,
-                False,
-                "singular-supported",
-                f"{index + 10_000:064x}",
-                f"/synthetic/preparation-{index:02}.epub",
-                "epub",
-                "books",
-            )
-            for index in range(7)
-        )
-        repository.complete_review_discovery(discovery, 1, "e" * 64, entries, 992)
-        assert repository.claim_review_pipeline_action(993) is not None
-        if preparation_terminal:
-            repository._connection.execute(
-                "UPDATE review_preparation_presentation SET work_stage='projection',"
-                "current_work_state='complete',work_outcome='ready',updated_at=1000,"
-                "completion_sequence=ordinal+1 "
-                "WHERE row_kind='work'"
-            )
-            repository._connection.execute(
-                "UPDATE review_preparation_presentation SET cycle_state='completed',"
-                "updated_at=1000 WHERE row_kind='enrollment'"
-            )
-            repository._connection.execute(
-                "UPDATE review_preparation_presentation SET state='completed_clean',"
-                "completed_at=1000,updated_at=1000,active_count=0,read=7,"
-                "searches_finished=7,compared=7,checked=7,ready=7,failed=0,"
-                "completion_count=7 "
-                "WHERE row_kind='run'"
-            )
-            repository._connection.commit()
-    # A cohort large enough that a whole-Library projection is measurably
-    # slower than one exact-case read. #635's acceptance is about what the
-    # next field waits on, and one work cannot tell those two apart.
-    for index in range(cohort):
-        extra = MetadataReport.create(
-            target=TargetFacts(
-                "primary",
-                "ebooks",
-                f"cohort-item-{index:03d}",
-                _bibliographic_fields(
-                    f"Cohort work {index:03d}",
-                    subtitle=TargetField(
-                        TargetDestination.SUBTITLE, TargetFieldState.MISSING
-                    ),
-                    series=TargetField(
-                        TargetDestination.SERIES, TargetFieldState.MISSING
-                    ),
-                ),
-            ),
-            file=FileFacts(0, f"{index:064x}", f"{index + 5_000:064x}"),
-            local_claims=(),
-            local_reasons=("no_opening_claims",),
-            providers=(
-                _bibliographic_source(
-                    "catalogue",
-                    f"edition-{index}",
-                    titles=(),
-                    series="Mistborn",
-                ),
-            ),
-        )
-        repository.publish(extra, lambda: True)
-        if provider_recovery:
-            cohort_policy = repository.current_resolved_metadata_policy(
-                extra.target.library
-            )
-            assert cohort_policy is not None
-            extra_proposal = evaluate_report(
-                extra, cohort_policy.resolved_id, dict(cohort_policy.destinations)
-            )
-        else:
-            extra_proposal = evaluate_report(extra)
-        repository.publish_proposal(extra_proposal)
-        extra_case = json.loads(repository.admit_review_case(extra_proposal))[
-            "review_case_id"
-        ]
-        if provider_recovery:
-            repository.persist_shadow_outcome(extra_case, 3)
-    if audiobook:
-        _publish_audiobook(
-            repository, chapter_runtime, companion_admission, sidecars_set_aside
-        )
-    if audiobook_case:
-        _publish_audiobook_case(
-            repository,
-            chapter_runtime,
-            companion_admission,
-            band_admission,
-            per_file_chapters,
-        )
-    listener_port = ReservedPort() if transport_mode == "proxy" else port
-    session_store = SQLiteReviewSessionRepository.open(
-        database.with_name("review-sessions.sqlite")
-    )
-    unconfigured_reviewer = Mock(spec=ReviewerAccessOperations)
-    unconfigured_reviewer.read.return_value = ReviewerAccessView(
-        revision=1,
-        mapping=None,
-        openrouter_key_configured=False,
-        openrouter=ReviewerEngineStatus(engine="openrouter", state="unconfigured"),
-    )
-    # No service is paused for credit (#2279), and no task is at its daily
-    # limit (#2773).
-    unconfigured_reviewer.paused_services.return_value = ()
-    unconfigured_reviewer.daily_limits.return_value = ()
-    # No lab key and no task on a lab, at the same revision (#2056).
-    unconfigured_reviewer.read_labs.return_value = (
-        ReviewerLabAccessView.model_validate_json(
-            json.dumps({**_LABS_WIRE, "revision": 1})
-        )
-    )
-    if reviewer_access is None:
-        reviewer_access = unconfigured_reviewer
-    if description_fixture is not None:
-        from types import SimpleNamespace
-
-        from mechanical_librarian.application.contained_reviewer_contract import (
-            ContainedReviewRequest,
-            canonical_json,
-        )
-        from mechanical_librarian.application.description_advice import (
-            DescriptionAdviceService,
-        )
-        from mechanical_librarian.domain.description_advice import (
-            DescriptionAdviceBinding,
-            description_digest,
-        )
-        from tests.support.automatic_decisions import _automatic_decisions
-        from tests.support.automatic_no_change import _automatic_no_change_inputs
-        from tests.support.reviewer_access_doubles import _OpenRouter
-
-        report, category, option, _ = _automatic_no_change_inputs(
-            "description_preserved"
-        )
-        if long_descriptions:
-            from tests.support.description_advice import _description_candidate
-
-            current_description = (
-                (
-                    "The local catalogue describes a quiet coastal archive. "
-                    "Its keeper records the letters of families separated by the sea. "
-                )
-                * 9
-            ).strip()
-            proposed_description = (
-                (
-                    "The publisher follows a travelling historian through mountain towns. "
-                    "Each recovered notebook changes her understanding of the journey. "
-                )
-                * 10
-            ).strip()
-            report = MetadataReport.create(
-                target=replace(
-                    report.target,
-                    fields=tuple(
-                        replace(field, value=current_description)
-                        if field.destination is TargetDestination.DESCRIPTION
-                        else field
-                        for field in report.target.fields
-                    ),
-                ),
-                file=report.file,
-                local_claims=report.local_claims,
-                local_reasons=report.local_reasons,
-                providers=tuple(
-                    replace(
-                        provider,
-                        candidates=(
-                            _description_candidate(
-                                "catalogue", "edition-1", "work-1", proposed_description
-                            ),
-                        ),
-                    )
-                    for provider in report.providers
-                ),
-                cover_sources=report.cover_sources,
-            )
-        if description_fixture == "repeated":
-            # Every source repeats the current description (#1905).
-            report = MetadataReport.create(
-                target=replace(
-                    report.target,
-                    fields=tuple(
-                        replace(field, value="A qualified description.")
-                        if field.destination is TargetDestination.DESCRIPTION
-                        else field
-                        for field in report.target.fields
-                    ),
-                ),
-                file=report.file,
-                local_claims=report.local_claims,
-                local_reasons=report.local_reasons,
-                providers=report.providers,
-                cover_sources=report.cover_sources,
-            )
-        if description_fixture == "no_alternatives":
-            report = MetadataReport.create(
-                target=report.target,
-                file=report.file,
-                local_claims=report.local_claims,
-                local_reasons=report.local_reasons,
-                providers=tuple(
-                    replace(
-                        provider,
-                        candidates=tuple(
-                            replace(
-                                candidate,
-                                claims=tuple(
-                                    claim
-                                    for claim in candidate.claims
-                                    if claim.kind is not ClaimKind.DESCRIPTION
-                                ),
-                            )
-                            for candidate in provider.candidates
-                        ),
-                    )
-                    for provider in report.providers
-                ),
-                cover_sources=report.cover_sources,
-            )
-        decisions = _automatic_decisions(
-            SimpleNamespace(repository=repository),
-            report,
-            category,
-            option,
-            qualified=True,
-        )
-        deterministic = next(
-            value for value in decisions if value.destination == "description"
-        )
-        case_id = deterministic.review_case_id
-        description_model = "synthetic/description-a"
-        description_profile = openrouter_profile(description_model)
-        description_calls = []
-        unavailable = False
-
-        class DescriptionOpenRouter(_OpenRouter):
-            def run_description(
-                self, profile, instruction, packet, schema, *, sent=None
-            ):
-                if sent is not None:
-                    sent()
-                return description_runner(profile, instruction, packet, schema, ())
-
-            def probe_description(self):
-                from mechanical_librarian.application.reviewer_contracts import (
-                    OpenRouterReviewerError,
-                )
-
-                if unavailable and description_fixture == "unavailable_model":
-                    raise OpenRouterReviewerError("model_unavailable")
-                result = super().probe_description()
-                return replace(result, prompt_price=None) if unavailable else result
-
-        def description_runner(profile_bytes, instruction, inputs, schema, images):
-            description_calls.append("dispatch")
-            assert profile_bytes == description_profile and images == ()
-            request = ContainedReviewRequest(
-                instruction.decode(), inputs.decode(), schema.decode()
-            )
-            if description_fixture == "failed":
-                return "invalid synthetic output"
-            if description_fixture == "retry_failed" and len(description_calls) > 1:
-                from mechanical_librarian.application.contained_reviewer_contract import (
-                    ContainedReviewerError,
-                )
-
-                raise ContainedReviewerError("setup")
-            text = (
-                "Existing description."
-                if description_fixture == "no_change"
-                else "A synthetic reader explores an old library. Its stories bring distant communities together."
-                if description_fixture == "automatic"
-                else _HOSTILE_DESCRIPTION
-                if description_fixture == "hostile"
-                else "A synthetic reader explores an old library.\nIts stories bring distant communities together. <strong>Authored text stays text.</strong>"
-            )
-            if long_descriptions:
-                text = (
-                    (
-                        "An archivist and a historian uncover the lives behind a scattered collection. "
-                        "Their search connects distant communities through stories of memory and belonging. "
-                    )
-                    * 11
-                ).strip()
-            if len(description_calls) > 1:
-                text = "A new authored description from the explicit retry."
-            return canonical_json(
-                {
-                    "request_sha256": request.digest,
-                    "result": {
-                        "description": text,
-                        "disposition": "needs_review"
-                        if description_fixture == "needs_review"
-                        else "ready",
-                    },
-                }
-            )
-
-        reviewer_access = ReviewerAccessOperations(
-            repository.reviewer_access_store(),
-            openrouter_factory=lambda key, model: DescriptionOpenRouter(key, model, []),
-        )
-        if description_fixture in {"missing_prices", "unavailable_model"}:
-            cover_access = reviewer_access.configure_openrouter(
-                expected_revision=1, api_key="synthetic-key", model="synthetic/cover-a"
-            )
-            description_access = reviewer_access.configure_openrouter(
-                expected_revision=cover_access.revision,
-                api_key="",
-                model="synthetic/description-b",
-                task="description_rewrite",
-            )
-            unavailable = True
-            unavailable_access = reviewer_access.refresh_openrouter(
-                "description_rewrite"
-            )
-            assert unavailable_access.description is not None
-            assert unavailable_access.description.state == "model_unavailable"
-            assert unavailable_access.description.reason == "model_unavailable"
-            assert unavailable_access.description_metadata is None
-            assert unavailable_access.mapping == cover_access.mapping
-            assert unavailable_access.revision == description_access.revision + 1
-            unavailable = (
-                False  # Only a subsequent explicit refresh can recover metadata.
-            )
-        else:
-            reviewer_access.configure_openrouter(
-                expected_revision=1,
-                api_key="synthetic-key",
-                model=description_model,
-                task="description_rewrite",
-            )
-        if description_fixture == "daily_limit":
-            today = int(time.time()) // 86_400
-            repository._connection.executemany(
-                "INSERT INTO reviewer_task_requests(task,day,requests) "
-                "VALUES('description_rewrite',?,5000)",
-                [(today,), (today + 1,)],
-            )
-        store = repository.description_advice_store()
-        store.bind_identity(
-            lambda engine, model: (
-                (model, hashlib.sha256(openrouter_profile(model)).hexdigest())
-                if engine == "openrouter" and model is not None
-                else None
-            )
-        )
-        preferences = store.current_settings()
-        binding = DescriptionAdviceBinding(
-            review_case_id=case_id,
-            report_id=report.report_id,
-            proposal_set_id=deterministic.proposal_set_id,
-            target_fingerprint=report.target.fingerprint,
-            policy_generation=repository._connection.execute(
-                "SELECT generation FROM metadata_policy_state WHERE singleton=1"
-            ).fetchone()[0],
-            access_revision=reviewer_access.read().revision,
-            preferences_digest=description_digest(preferences.model_dump()),
-        )
-        candidate = DescriptionAdviceService(
-            store, reviewer_access, store.current_settings, lambda: 1000
-        ).prepare(report, binding, lambda: store.binding_is_current(binding))
-        if description_fixture in {
-            "no_alternatives",
-            "missing_prices",
-            "unavailable_model",
-        }:
-            assert candidate is None and description_calls == []
-            assert repository._connection.execute(
-                "SELECT count(*) FROM description_advice_candidates"
-            ).fetchone() == (0,)
-            assert repository._connection.execute(
-                "SELECT (SELECT count(*) FROM owner_authored_descriptions)"
-                "+(SELECT count(*) FROM automatic_description_decisions)"
-            ).fetchone() == (0,)
-        if candidate is not None and description_fixture.startswith("retry_"):
-            selected = store.admit(
-                candidate.candidate_id, binding, "human", "a" * 64, 1001
-            )
-            if description_fixture in {"retry_requested", "retry_running"}:
-                attempt = store.begin_attempt(
-                    candidate.request_identity,
-                    binding,
-                    candidate.engine,
-                    candidate.model,
-                    1002,
-                    lambda: store.binding_is_current(binding),
-                    retry=True,
-                )
-                assert attempt is not None
-                if description_fixture == "retry_running":
-                    assert store.start(
-                        attempt[0], 1003, lambda: store.binding_is_current(binding)
-                    )
-            else:
-                DescriptionAdviceService(
-                    store, reviewer_access, store.current_settings, lambda: 1002
-                ).prepare(
-                    report,
-                    binding,
-                    lambda: store.binding_is_current(binding),
-                    retry=True,
-                )
-            retained = store.read(case_id)
-            assert retained["selection"]["decision_id"] == selected.decision_id
-            assert (
-                retained["selected_advice"]["candidate"]["candidate_id"]
-                == candidate.candidate_id
-            )
-            assert retained["state"] == description_fixture.removeprefix("retry_")
-        if candidate is not None and description_fixture in {"automatic", "no_change"}:
-            selected = store.admit(
-                candidate.candidate_id, binding, "automatic_policy", "e" * 64, 1000
-            )
-            if description_fixture == "no_change":
-                assert repository.record_current_field_effect_no_change(selected, 1001)
-            else:
-                from mechanical_librarian.adapters.field_effect_authority import (
-                    PersistedFieldEffectAuthority,
-                )
-                from tests.support.description_advice import _guarded_application
-
-                authority = PersistedFieldEffectAuthority(repository)
-                snapshot = authority.resolve(selected)
-                service, target = _guarded_application(
-                    repository, database.parent, authority
-                )
-                operation = service.plan(
-                    selected,
-                    connection=snapshot.connection,
-                    library=snapshot.library,
-                    work_id=snapshot.work_id,
-                    destination=snapshot.destination,
-                    pre_value=snapshot.pre_value,
-                    desired_value=snapshot.decision_value,
-                    target_fingerprint=snapshot.target_fingerprint,
-                    target_version=snapshot.target_version,
-                    dependency_digests=snapshot.dependency_digests,
-                    capability_digest="c" * 64,
-                )
-                assert operation is not None
-                target.seed(operation.plan)
-                assert service.apply(operation.plan.plan_id).state == "verified"
-                assert target.read(operation.plan).value == candidate.output.description
-    # Seeds the store's consents and names the libraries the guarded
-    # scheduler writes to, so consent is read as the product reads it (#1370).
-    consent_libraries = () if write_consent is None else write_consent(repository)
-    language_activity = None
-    consent_application = None
-    if consent_libraries:
-        language_activity, consent_application = _consent_applications(
-            repository, database.parent, consent_libraries
-        )
-    elif (
-        isbn_fixture
-        or isbn_title_fixture is not None
-        or synopsis_fixture is not None
-        or work_review_fixture
-        or work_route_cover
-        or language_fixture is not None
-        or genre_fixture is not None
-        or series_fixture is not None
-        or activity_checks_fixture
-    ):
-        from mechanical_librarian.adapters.field_effect_authority import (
-            PersistedFieldEffectAuthority,
-        )
-        from mechanical_librarian.application.continuous_field_effects import (
-            ContinuousGuardedApplication,
-        )
-
-        language_activity = ContinuousGuardedApplication(
-            repository,
-            {},
-            {},
-            PersistedFieldEffectAuthority(repository),
-            ((report.target.connection, report.target.library),),
-            lambda: 1_000,
-            lambda *_: None,
-            activity_only=True,
-        )
-    field_application = (
-        consent_application
-        if consent_libraries
-        else _BrowserActivityApplication()
-        if not isbn_fixture
-        and isbn_title_fixture is None
-        and synopsis_fixture is None
-        and not work_review_fixture
-        and not work_route_cover
-        and language_fixture is None
-        and genre_fixture is None
-        and series_fixture is None
-        and not activity_checks_fixture
-        else None
-    )
-    app = create_transport_test_app(
-        repository,
-        review_configuration,
-        session_store=session_store,
-        clock=lambda: restore_point_lapse_at or 1_000,
-        restore_point_lapse=restore_point_lapse_at is not None,
-        close_repository=True,
-        owner_search=_owner_search(repository),
-        policy_libraries=(
-            tuple((library, None) for library in consent_libraries)
-            or (
-                ((report.target.library, None),)
-                if refusal_fixture or work_review_fixture or work_route_cover
-                else ()
-            )
-        ),
-        field_application=field_application,
-        export_projection=field_application
-        if isinstance(field_application, _BrowserActivityApplication)
-        else None,
-        activity_projection=language_activity,
-        react_asset_loader=ReactAssetLoader(Path(os.environ["ML_REACT_ASSET_DIR"])),
-        cover_considerations=cover_considerations,
-        settings=settings,
-        reviewer_access=reviewer_access,
-        owner_password=store_password,
-    )
-    if owner_library_change:
-        owner_changed = False
-
-        @app.middleware("http")
-        async def change_title_before_decision(request, call_next):
-            # The library edits the written title just before the decision
-            # arrives, so the case the owner answered is now stale.
-            nonlocal owner_changed
-            if (
-                request.method == "POST"
-                and request.url.path.endswith("/decisions")
-                and not owner_changed
-            ):
-                owner_changed = True
-                current = ReviewCase.create_from_data(
-                    json.loads(repository.get_review_case(case_id))["case"]
-                )
-                _read_back_title(
-                    repository, report, current, genre_destination, OWNER_EDIT, 910
-                )
-            return await call_next(request)
-
-    if owner_readback is not None:
-        # The library edits the title while the page is open: read the work
-        # back as its successor and announce Library, as a scan does, naming
-        # the successor case or not.
-        def read_back(title: str, named: bool, **others: str) -> str:
-            current = ReviewCase.create_from_data(
-                json.loads(repository.get_review_case(case_id))["case"]
-            )
-            successor_id, _ = _read_back_title(
-                repository, report, current, genre_destination, title, 910, **others
-            )
-            app.state.review_application.updates.publish(
-                "library", successor_id if named else None
-            )
-            return successor_id
-
-        owner_readback.append(read_back)
-
-    stale_cover_published = False
-    if stale_cover_successor or stale_cover_same_case:
-        if cover_considerations is None:
-            raise RuntimeError("stale cover fixture requires cover considerations")
-
-        @app.middleware("http")
-        async def publish_cover_successor_before_decision(request, call_next):
-            nonlocal stale_cover_published
-            if (
-                request.method == "POST"
-                and request.url.path.endswith("/decisions")
-                and not stale_cover_published
-            ):
-                stale_cover_published = True
-                if stale_cover_same_case:
-                    cover_considerations.update_policy(
-                        CoverPolicy(prefer_minimal_composition=True)
-                    )
-                    current_case = ReviewCase.create_from_data(
-                        json.loads(repository.get_review_case(case_id))["case"]
-                    )
-                    cover_proposal = next(
-                        value
-                        for value in current_case.proposals
-                        if value["destination"] == "cover"
-                    )
-                    cover_considerations.ensure(
-                        case_id,
-                        report.to_json(),
-                        cover_proposal,
-                    )
-                    return await call_next(request)
-                successor_report = MetadataReport.create(
-                    target=report.target,
-                    file=FileFacts(0, "c" * 64, "d" * 64, report.file.format),
-                    local_claims=report.local_claims,
-                    local_reasons=report.local_reasons,
-                    providers=report.providers,
-                    cover_sources=report.cover_sources,
-                )
-                repository.publish(successor_report, lambda: True)
-                successor_proposal = evaluate_report(successor_report)
-                repository.publish_proposal(successor_proposal)
-                successor_case_id = json.loads(
-                    repository.admit_review_case(successor_proposal)
-                )["review_case_id"]
-                successor_case = ReviewCase.create_from_data(
-                    json.loads(repository.get_review_case(successor_case_id))["case"]
-                )
-                cover_proposal = next(
-                    value
-                    for value in successor_case.proposals
-                    if value["destination"] == "cover"
-                )
-                cover_considerations.ensure(
-                    successor_case_id,
-                    successor_report.to_json(),
-                    cover_proposal,
-                )
-            return await call_next(request)
-
-    # The composed application, for a cohort that has to announce something the
-    # server would announce rather than assert on what it answered.
-    if on_app is not None:
-        on_app(app)
-    server = uvicorn.Server(
-        uvicorn.Config(
-            app,
-            host="127.0.0.1",
-            port=listener_port.number,
-            log_level="error",
-            access_log=False,
-            ssl_certfile=str(certificate) if transport_mode == "direct" else None,
-            ssl_keyfile=str(key) if transport_mode == "direct" else None,
-            proxy_headers=False,
-            # Longer than any idle gap a test in this module leaves between
-            # requests on one connection, with room to spare. The longest is
-            # the 5,500 ms `page.wait_for_timeout` that proves the activity
-            # poll has settled; every other gap -- `expect()` retries,
-            # `press_sequentially`, viewport changes -- is shorter.
-            #
-            # It has to exceed them because `route.fetch()` is forwarded by
-            # Playwright's Node driver, which keeps its own per-origin
-            # keep-alive pool. That pool is not governed by the browser
-            # context, is not flushed by `context.close()`, and outlives
-            # `page.unroute()`. Under the previous one-second window a pooled
-            # socket idled out, uvicorn closed it server-side, and the driver
-            # selected that same socket inside the close race, reporting
-            # `Route.fetch: socket hang up`. Only the two `route.fetch()`
-            # tests ever showed it; the `route.continue_()` test never did,
-            # because the browser owns that connection. The container gate's
-            # `--cpus=2` widened the window, which is why it failed there
-            # while the same commit passed on macOS (#730).
-            timeout_keep_alive=30,
-        )
-    )
-    # Everything above -- opening the repository, staging cover artifacts,
-    # publishing the report and admitting the case -- ran while the port was
-    # still held. It is given up here because uvicorn binds it inside
-    # `server.run`, and two live binds on one loopback port is what the
-    # operating system exists to refuse.
-    listener_port.release()
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    deadline = time.monotonic() + 10
-    while not server.started and thread.is_alive() and time.monotonic() < deadline:
-        time.sleep(0.01)
-    if not server.started:
-        raise RuntimeError("synthetic review server did not start")
-    try:
-        with (
-            review_tls_proxy(
-                f"http://127.0.0.1:{listener_port.number}",
-                origin,
-                port,
-                certificate,
-                key,
-            )
-            if transport_mode == "proxy"
-            else nullcontext()
-        ):
-            yield origin, str(case_id)
-    finally:
-        server.should_exit = True
-        thread.join(timeout=5)
-        if thread.is_alive():
-            server.force_exit = True
-            thread.join(timeout=5)
-        session_store.close()
-
-
-OWNER_TITLE = "Real Tigers Revisited"
-OWNER_EDIT = "Real Tigers: Library Edition"
-
-
-_PUT_BACK_ORIGINAL = b"synthetic replaced original"
-_PUT_BACK_PREVIEW = _cover_preview(9, width=400, height=600)
-_PUT_BACK_ARTIFACT = CoverArtifact.create(
-    _PUT_BACK_ORIGINAL, _PUT_BACK_PREVIEW, "image/png", 400, 600
-)
 PUT_BACK_REFUSED = "The cover was changed in Audiobookshelf, so it was not put back."
-
-
-def _seed_put_back_switch(
-    repository, considerations, report: MetadataReport, case_id: str, switch
-) -> None:
-    """Record the verified automatic switch whose original is listed (#1363).
-
-    Its write replaced the retained original with the current cover, so the
-    work is in Switched and its prepared comparison offers the original back.
-    """
-    list_switch(
-        repository._connection,
-        switch,
-        _PUT_BACK_ARTIFACT.original_digest,
-        len(_PUT_BACK_ORIGINAL),
-    )
-    case = ReviewCase.create_from_data(
-        json.loads(repository.get_review_case(case_id))["case"]
-    )
-    considerations.ensure(
-        case_id,
-        report.to_json(),
-        next(value for value in case.proposals if value["destination"] == "cover"),
-    )
 
 
 def _end_put_back_stale(database: Path) -> None:
@@ -2242,177 +158,6 @@ def _end_put_back_stale(database: Path) -> None:
             ),
         )
         connection.commit()
-
-
-def _seed_owner_write(
-    repository,
-    root: Path,
-    report,
-    case_id: str,
-    destination: str,
-    *,
-    title: str = OWNER_TITLE,
-    at: int = 900,
-):
-    """Write an owner-entered title through the guarded pipeline over a fake
-    library, then read the work back as its successor case (#1285)."""
-    from mechanical_librarian.adapters.field_effect_authority import (
-        PersistedFieldEffectAuthority,
-    )
-    from mechanical_librarian.domain.human_decision import HumanDecision
-    from tests.support.description_advice import _guarded_application
-
-    case = ReviewCase.create_from_data(
-        json.loads(repository.get_review_case(case_id))["case"]
-    )
-    proposal = next(
-        value for value in case.proposals if value["destination"] == "title"
-    )
-    decision = HumanDecision.create(
-        case,
-        proposal_id=str(proposal["proposal_id"]),
-        target_fingerprint=case.target_fingerprint,
-        destination="title",
-        actor="owner",
-        outcome="owner_entered",
-        selected_value={"kind": "text", "value": title},
-        idempotency_key=f"browser-owner-entered-title-{at}",
-        occurred_at=at,
-        previous=dict(
-            repository.previous_field_values(
-                report.target.connection, report.target.library, report.target.item
-            )
-        ).get("title"),
-    )
-    repository.record_human_decision(decision)
-    authority = PersistedFieldEffectAuthority(repository)
-    service, target = _guarded_application(repository, root, authority)
-    if at == 900:
-        repository.grant_field_effect_consents(
-            report.target.connection, (report.target.library,), ("title",), 12
-        )
-    snapshot = authority.resolve(decision)
-    operation = service.plan(
-        decision,
-        connection=snapshot.connection,
-        library=snapshot.library,
-        work_id=snapshot.work_id,
-        destination=snapshot.destination,
-        pre_value=snapshot.pre_value,
-        desired_value=snapshot.decision_value,
-        target_fingerprint=snapshot.target_fingerprint,
-        target_version=snapshot.target_version,
-        dependency_digests=snapshot.dependency_digests,
-        capability_digest="c" * 64,
-    )
-    assert operation is not None
-    target.seed(operation.plan)
-    assert service.apply(operation.plan.plan_id).state == "verified"
-    return _read_back_title(repository, report, case, destination, title, at + 5)
-
-
-def _seed_description_write(repository, root: Path, report, case_id: str) -> None:
-    """Accept the offered description and write it as its copy over the
-    description the case read, through the guarded pipeline (#1995)."""
-    from mechanical_librarian.adapters.field_effect_authority import (
-        PersistedFieldEffectAuthority,
-    )
-    from mechanical_librarian.domain.human_decision import HumanDecision
-    from tests.support.description_advice import _guarded_application
-
-    case = ReviewCase.create_from_data(
-        json.loads(repository.get_review_case(case_id))["case"]
-    )
-    proposal = next(
-        value for value in case.proposals if value["destination"] == "description"
-    )
-    decision = HumanDecision.create(
-        case,
-        proposal_id=str(proposal["proposal_id"]),
-        target_fingerprint=case.target_fingerprint,
-        destination="description",
-        actor="owner",
-        outcome="accept",
-        selected_value={"kind": "text", "value": "A qualified description."},
-        idempotency_key="browser-formatted-description-write",
-        occurred_at=900,
-    )
-    repository.record_human_decision(decision)
-    authority = PersistedFieldEffectAuthority(repository)
-    service, target = _guarded_application(repository, root, authority)
-    repository.grant_field_effect_consents(
-        report.target.connection, (report.target.library,), ("description",), 12
-    )
-    snapshot = authority.resolve(decision)
-    assert snapshot.decision_form is not None
-    operation = service.plan(
-        decision,
-        connection=snapshot.connection,
-        library=snapshot.library,
-        work_id=snapshot.work_id,
-        destination=snapshot.destination,
-        pre_value=snapshot.pre_value,
-        desired_value=snapshot.decision_value,
-        target_fingerprint=snapshot.target_fingerprint,
-        target_version=snapshot.target_version,
-        dependency_digests=snapshot.dependency_digests,
-        capability_digest="c" * 64,
-    )
-    assert operation is not None
-    assert operation.plan.desired_form == snapshot.decision_form
-    target.seed(operation.plan)
-    assert service.apply(operation.plan.plan_id).state == "verified"
-
-
-def _read_back_title(
-    repository,
-    report,
-    case: ReviewCase,
-    destination: str,
-    title: str,
-    at: int,
-    **others: str,
-):
-    """Publish the work as the library now reads it, with this title and any
-    other field values named, under the policy `publish_genre_case` activated,
-    and admit its successor case."""
-    from mechanical_librarian.domain.metadata_policy import (
-        DEFAULT_OPTIONS,
-        OPTION_CATALOGUE,
-        MetadataPolicyProfile,
-        human_review_destinations,
-        resolve_policy,
-    )
-    from tests.support.owner_values import rewritten
-
-    successor = rewritten(report, title=title, **others)
-    repository.publish(successor, lambda: True, report.report_id)
-    destinations = {
-        name: "unsupported" if name == "explicit" else "ask"
-        for name in OPTION_CATALOGUE
-    } | {"genres": destination}
-    resolved = resolve_policy(
-        MetadataPolicyProfile.create(
-            "Genre evidence",
-            dict(DEFAULT_OPTIONS) | {"genres": "fill_empty"},
-            destinations,
-        ),
-        report.target.library,
-    )
-    assert (
-        resolved.resolved_id
-        == json.loads(repository.get_proposal(case.proposal_set_id))[
-            "resolved_policy_id"
-        ]
-    )
-    successor_proposal = evaluate_report(
-        successor, resolved.resolved_id, human_review_destinations(resolved)
-    )
-    repository.publish_proposal(successor_proposal)
-    admitted = json.loads(repository.admit_review_case(successor_proposal))
-    assert admitted["status"] == "superseded", admitted
-    repository.persist_shadow_outcome(admitted["review_case_id"], at)
-    return admitted["review_case_id"], successor
 
 
 _FILL_AND_ACCENT = """node => {
@@ -2472,28 +217,6 @@ def _open_library_view(page: Page, view: str) -> None:
         page.get_by_role("link", name=view, exact=True).click()
 
 
-def _opened(address: str) -> re.Pattern[str]:
-    """`address`, with or without the search its page writes into it.
-
-    The workspace adds its defaults to the address once it starts, so an exact
-    address holds only until then. Any other search opens another view.
-    """
-    return re.compile(f"^{re.escape(address)}(\\?lens=all(&subview=evidence)?)?$")
-
-
-def _login(page: Page, origin: str) -> None:
-    page.route("**/favicon.ico", lambda route: route.fulfill(status=204, body=""))
-    page.goto(f"{origin}/login")
-    page.get_by_label("Password").fill(_PASSWORD)
-    page.get_by_role("button", name="Sign in").click()
-    page.wait_for_url(_opened(f"{origin}/library"))
-    # Library opens only once its consent read, and the settings read that
-    # names libraries, have answered; it sends its own settings read as it
-    # opens. Returning earlier lets those reads land in a route or a hold the
-    # caller installs next.
-    page.locator("main").get_by_role("heading", name="Library", exact=True).wait_for()
-
-
 @contextmanager
 def _setup_asset_server(
     certificate: Path,
@@ -2542,14 +265,6 @@ def _setup_asset_server(
     finally:
         server.should_exit = True
         thread.join(timeout=5)
-
-
-@contextmanager
-def _closing_context(context: BrowserContext) -> Iterator[None]:
-    try:
-        yield
-    finally:
-        context.close()
 
 
 def _record_page_error(errors: list[str], error: Any) -> None:
@@ -3100,7 +815,13 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 expect(attention_rail.locator("h2")).to_be_focused()
                 page.get_by_role("link", name="Policy", exact=True).click()
                 page.get_by_role("heading", name="Library policy").wait_for()
-                page.get_by_role("button", name="Curation").click()
+                section_picker = page.get_by_role("combobox", name="Policy section")
+                expect(section_picker).to_have_text("Identity")
+                section_picker.click()
+                expect(page.get_by_role("option")).to_have_text(
+                    ["Identity", "Publication", "Curation", "Additional fields"]
+                )
+                page.get_by_role("option", name="Curation").click()
                 page.wait_for_url("**/policy?section=curation")
                 expect(page.locator("#policy-curation")).to_be_focused()
                 # A fresh container activated nothing. The seeded built-in
@@ -3121,20 +842,10 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 ).wait_for()
                 policy_chapters = page.get_by_role("navigation", name="Policy chapters")
                 # A chapter with no draft change carries no count at all.
-                assert policy_chapters.locator("button b").all_inner_texts() == []
+                expect(section_picker).to_have_text("Curation")
                 assert page.locator(".cm-policy-chapter-legend").count() == 0
-                assert (
-                    policy_chapters.evaluate(
-                        "node => getComputedStyle(node).gridTemplateColumns.split(' ').length"
-                    )
-                    == 2
-                )
-                assert (
-                    policy_chapters.get_by_role(
-                        "button", name="Curation"
-                    ).get_attribute("aria-describedby")
-                    is None
-                )
+                expect(policy_chapters).to_be_hidden()
+                assert section_picker.get_attribute("aria-describedby") is None
                 # #1760: the heading needs no intro line.
                 assert (
                     page.get_by_text(
@@ -3149,12 +860,6 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     exact=True,
                 )
                 assert unsupported_description.count() == 0
-                assert (
-                    policy_chapters.get_by_role(
-                        "button", name="Additional fields", exact=True
-                    ).inner_text()
-                    == "Additional fields"
-                )
                 assert (
                     page.evaluate("() => document.documentElement.scrollWidth") <= 390
                 ), page.evaluate(
@@ -3189,8 +894,8 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     expect(representation).to_be_focused()
                     assert page.locator(".cm-dropdown-menu").count() == 0
                 for control in page.locator(
-                    ".cm-policy-sidebar nav button, .cm-segmented button, "
-                    ".cm-dropdown-trigger, .cm-finish-actions button"
+                    ".cm-segmented button:visible, .cm-dropdown-trigger:visible, "
+                    ".cm-finish-actions button:visible"
                 ).all():
                     assert control.bounding_box()["height"] >= 44
                 assert (
@@ -3214,12 +919,12 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     if button.get_attribute("aria-pressed") == "true"
                 )
                 genres.get_by_role("button", name="Ignore").click()
-                assert policy_chapters.locator("button b").all_inner_texts() == ["1"]
+                expect(section_picker).to_have_text("Curation · 1 changed")
                 # An exact revert returns every surface to the clean state: no
                 # chapter count, no dirty status, no validation action. The
                 # tray states it once; only the live region repeats it.
                 genres.get_by_role("button", name=original_mode, exact=True).click()
-                assert policy_chapters.locator("button b").all_inner_texts() == []
+                expect(section_picker).to_have_text("Curation")
                 page.locator(".cm-finish-tray").get_by_text(
                     "Draft matches the active policy", exact=True
                 ).wait_for()
@@ -3239,16 +944,24 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     "button", name="Validate and preview"
                 ).is_disabled()
                 genres.get_by_role("button", name="Ignore").click()
-                assert policy_chapters.locator("button b").all_inner_texts() == ["1"]
+                expect(section_picker).to_have_text("Curation · 1 changed")
+                page.get_by_role("button", name="Discard changes").click()
+                keep_editing = page.get_by_role("button", name="Keep editing")
+                expect(keep_editing).to_be_focused()
+                keep_editing.click()
+                expect(
+                    page.get_by_role("button", name="Discard changes")
+                ).to_be_focused()
                 _assert_primary_fill(
                     page.get_by_role("button", name="Validate and preview"), None
                 )
 
                 def assert_text_zoom_policy_layout(width: int) -> None:
                     page.set_viewport_size({"width": width, "height": 844})
-                    page.wait_for_function(
-                        """() => getComputedStyle(document.querySelector(
-                            '.cm-policy-sidebar nav')).gridTemplateColumns.split(' ').length === 1"""
+                    expect(section_picker).to_be_visible()
+                    expect(policy_chapters).to_be_hidden()
+                    assert section_picker.evaluate(
+                        "node => node.firstElementChild.scrollWidth <= node.firstElementChild.clientWidth"
                     )
                     assert (
                         page.evaluate("() => document.documentElement.scrollWidth")
@@ -3269,12 +982,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
 
                 set_root_text(page, "200%")
                 assert_text_zoom_policy_layout(390)
-                assert (
-                    page.locator(".cm-policy-sidebar nav").evaluate(
-                        "node => getComputedStyle(node).gridTemplateColumns.split(' ').length"
-                    )
-                    == 1
-                )
+                expect(section_picker).to_have_text("Curation · 1 changed")
                 assert (
                     page.evaluate("() => document.documentElement.scrollWidth") <= 390
                 )
@@ -3337,9 +1045,10 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 assert page.get_by_role(
                     "navigation", name="Policy chapters"
                 ).is_visible()
+                expect(section_picker).to_be_hidden()
+                assert policy_chapters.locator("button b").all_inner_texts() == ["1"]
                 # The sticky finish tray sits under the chapter column only and
-                # never covers a sidebar safety control, with the safety group
-                # expanded.
+                # never covers a chapter control. Safety is above the notebook.
                 if not page.locator(".cm-policy-mode").evaluate("node => node.open"):
                     page.locator(".cm-policy-mode summary").click()
                 page.get_by_role("button", name="Enter Preview mode").wait_for()
@@ -3361,7 +1070,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     }"""
                 # At the top of the page the rail starts below the heading. It
                 # still takes the window's height rather than stopping where the
-                # tray would be once stuck, which hid its last safety controls.
+                # tray would be once stuck.
                 page.evaluate("scrollTo(0, 0)")
                 rail_room = page.locator(".cm-policy-sidebar").evaluate(
                     """node => [node.clientHeight, node.scrollHeight,
@@ -3436,14 +1145,12 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 # that is what the panel says. It used to claim "No
                 # intervention needed" directly above its own
                 # `3 Waiting for permission`, which is the claim #639 forbids.
-                page.get_by_role(
-                    "heading", name="Writes are off.", exact=True
-                ).wait_for()
+                page.get_by_role("heading", name="Writes off", exact=True).wait_for()
                 expect(
                     page.get_by_text("Ready for permission", exact=True)
                 ).to_have_count(0)
                 expect(
-                    page.get_by_text("Waiting for permission", exact=True)
+                    page.get_by_text(re.compile(r"\d+ waiting for permission\."))
                 ).to_have_count(1)
                 expect(page.locator(".activity-consent-library")).to_have_count(0)
                 page.get_by_role("button", name="Review write permissions").click()
@@ -3451,14 +1158,12 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     "Backup checked.",
                     exact=True,
                 ).wait_for()
-                page.get_by_role(
-                    "heading", name="3 prepared changes are ready. Writes are off."
-                ).wait_for()
+                page.get_by_role("heading", name="Writes off", exact=True).wait_for()
                 expect(
                     page.get_by_text("Ready for permission", exact=True)
                 ).to_have_count(0)
                 expect(
-                    page.get_by_text("Waiting for permission", exact=True)
+                    page.get_by_text(re.compile(r"\d+ waiting for permission\."))
                 ).to_have_count(1)
                 expect(
                     page.get_by_role("button", name="Confirm write permissions")
@@ -3477,6 +1182,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 for calm in ("No action needed", "No action is required."):
                     expect(page.get_by_text(calm, exact=True)).to_have_count(0)
                 assert activity_requests >= 1
+                page.get_by_role("button", name="Events", exact=True).click()
                 activity_search = page.get_by_role("searchbox", name="Search activity")
                 activity_search.click()
                 activity_search.press_sequentially("ab")
@@ -3526,6 +1232,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     page.get_by_role("option", name="50 per page").click()
                 expect(rows).to_be_focused()
                 page.set_viewport_size({"width": 1440, "height": 900})
+                page.get_by_role("button", name="Events", exact=True).click()
                 activity_search = page.get_by_role("searchbox", name="Search activity")
                 search_node = activity_search.element_handle()
                 assert search_node is not None
@@ -4295,9 +2002,9 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
         badge = page.locator(".attention-toggle strong")
         rail = page.get_by_role("complementary", name="Attention queue")
         handoff = page.locator(".cm-library-handoff h2")
-        expect(status).to_have_text("3 works · 1 not matched · 1 could not finish")
+        expect(status).to_have_count(0)
         expect(badge).to_have_text("1 work")
-        expect(rail.locator("header p")).to_have_text("1 work needs you")
+        expect(rail.locator("header p")).to_have_text("2 questions · 1 work")
         # One work with two open fields is one group with two rows.
         expect(rail.locator(".attention-work-group")).to_have_count(1)
         expect(rail.locator("button.attention-queue-item")).to_have_count(2)
@@ -4305,14 +2012,12 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
         expect(rail.locator(".attention-work-identity strong")).to_have_text(
             "Synthetic Journey"
         )
-        expect(handoff).to_have_text("3 works are in Library. Writes are off.")
+        expect(handoff).to_have_text("3 works are in Library. Writes are off")
         search = page.get_by_role("searchbox")
         search.fill("Retained Terminal")
         expect(page).to_have_url(re.compile(r"q=Retained"))
-        expect(status).to_have_text("Found 0 of 1 work needing you")
-        expect(rail.locator("header p")).to_have_text(
-            "Matching: 0 of 1 work needing you"
-        )
+        expect(status).to_have_count(0)
+        expect(rail.locator("header p")).to_have_text("0 questions · 0 works")
         expect(rail.locator("button.attention-queue-item")).to_have_count(0)
         # The empty queue says why, beside Clear search (#2224).
         expect(rail.locator(".attention-empty p")).to_have_text(
@@ -4320,21 +2025,22 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
         )
         expect(rail.get_by_role("button", name="Clear search")).to_be_visible()
         expect(badge).to_have_text("1 work")
-        expect(handoff).to_have_text("3 works are in Library. Writes are off.")
+        expect(handoff).to_have_text("3 works are in Library. Writes are off")
         search.fill("zzz-no-match")
-        expect(status).to_have_text("Found 0 of 1 work needing you")
+        expect(status).to_have_count(0)
         expect(badge).to_have_text("1 work")
         search.fill("")
         expect(page).not_to_have_url(re.compile(r"q="))
-        expect(status).to_have_text("3 works · 1 not matched · 1 could not finish")
-        expect(rail.locator("header p")).to_have_text("1 work needs you")
+        expect(status).to_have_count(0)
+        expect(rail.locator("header p")).to_have_text("2 questions · 1 work")
         expect(badge).to_have_text("1 work")
-        expect(handoff).to_have_text("3 works are in Library. Writes are off.")
+        expect(handoff).to_have_text("3 works are in Library. Writes are off")
         summary = [query for query in queries if "lens=all" in query]
         assert summary, queries
         assert all("q=" not in query for query in summary), queries
         search.fill("Retained Terminal")
         expect(page).to_have_url(re.compile(r"q=Retained"))
+        rail.get_by_role("button", name="All works", exact=True).click()
         lenses = page.get_by_role("navigation", name="Library lenses")
         # The status shows the lens's count; its words reach screen readers only.
         shown = (
@@ -4723,21 +2429,19 @@ def test_new_lens_is_one_mark_for_every_session_and_moves_at_the_next_visit() ->
                 # A second signed-in browser reads the same mark.
                 with narrow.expect_response("**/api/v1/library/visit"):
                     _login(narrow, origin)
-                expect(
-                    narrow.get_by_role("link", name="New, 2 works", exact=True)
-                ).to_be_visible()
-                assert lens_names(narrow) == ["All", "New2", *rest]
-                at_390 = lens_row(narrow)
-                assert at_390["scrolled"] == 0 and inside(at_390, "count"), at_390
-                # Amendment 1: with New present, Looks wrong is still wholly in
-                # the row's visible width on a phone.
-                assert inside(at_390, "looksWrong"), at_390
+                filters = narrow.get_by_role("combobox", name="Filter works")
+                expect(filters).to_be_visible()
+                expect(filters.locator("option")).to_have_text(
+                    ["All", "New (2)", *rest]
+                )
+                # The phone's picker retains every lens and the new-work count.
+                expect(filters).to_have_value("all")
                 # Opening Library without New has shown nothing.
                 opened = visit()
                 assert opened is not None and opened[:2] == baseline[:2]
 
                 with narrow.expect_response("**/api/v1/library/visit") as shown:
-                    narrow.get_by_role("link", name="New, 2 works", exact=True).click()
+                    filters.select_option("new")
                 assert shown.value.status == 204
                 expect(narrow).to_have_url(f"{origin}/library?lens=new")
                 expect(narrow.locator(status)).to_have_text(
@@ -4788,8 +2492,10 @@ def test_new_lens_is_one_mark_for_every_session_and_moves_at_the_next_visit() ->
                 # The phone, opened again later, agrees without being told.
                 narrow.goto(f"{origin}/library?lens=all")
                 expect(
-                    narrow.get_by_role("link", name="New, 1 work", exact=True)
-                ).to_be_visible()
+                    narrow.get_by_role("combobox", name="Filter works").locator(
+                        'option[value="new"]'
+                    )
+                ).to_have_text("New (1)")
             browser.close()
         assert errors == []
 
@@ -5054,6 +2760,31 @@ def test_load_more_attention_keeps_focus_on_the_first_row_it_added(
                         )
                         == added[1]
                     )
+                if cohort > 24:
+                    page.goto(
+                        f"{origin}/library?lens=all&attention=open&attentionField=isbn"
+                    )
+                    rail.get_by_text("Filters 1", exact=True).click()
+                    expect(
+                        rail.get_by_role("combobox", name="Field", exact=True)
+                    ).to_have_value("isbn")
+                    expect(rows).to_have_count(1)
+                    expect(rows.first).to_contain_text("ISBN")
+                    expect(rail.locator("header p")).to_have_text("1 question · 1 work")
+                    rows.first.click()
+                    expect(rail).to_be_visible()
+                    expect(page.locator(".field-filmstrip")).to_be_visible()
+                    expect(page).to_have_url(re.compile(r"attentionField=isbn"))
+                    # One question leaves nowhere to navigate, only to skip it.
+                    questions = page.get_by_role(
+                        "navigation", name="Question navigation"
+                    )
+                    expect(
+                        questions.get_by_role("button", name="Skip for now")
+                    ).to_be_enabled()
+                    expect(
+                        questions.get_by_role("button", name="Next question")
+                    ).to_have_count(0)
                 context.close()
             browser.close()
 
@@ -8039,13 +5770,6 @@ _SETUP_TASKS = (
     "cover_taste_build",
     "cover_taste_judge",
 )
-# The labs view as the server answers it, from the shared wire fixture.
-_LABS_WIRE = json.loads(
-    (
-        Path(__file__).resolve().parents[2]
-        / "frontend/tests/wire/get-reviewer-access-labs.200.json"
-    ).read_text(encoding="utf-8")
-)["body"]
 
 
 def _setup_labs(family: dict[str, str] | None = None) -> dict[str, object]:
@@ -10040,6 +7764,62 @@ def test_setup_mark_steps_and_provider_names_hold_in_dark_and_enlarged_text() ->
             browser.close()
 
 
+@pytest.mark.parametrize("action", ["Start", "Change the metadata sources"])
+def test_completed_setup_recovers_in_the_other_tab(action: str) -> None:
+    """Once the other tab finishes, no setup form can be submitted again."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        mounts = _found_mounts(root)
+        with (
+            real_setup_server(root, mounts=mounts) as (origin, token_file, _cert),
+            _fake_audiobookshelf() as service,
+            sync_playwright() as playwright,
+        ):
+            browser = playwright.chromium.launch(headless=True)
+            context = browser.new_context(ignore_https_errors=True)
+            with closing(browser), _closing_context(context):
+                first = context.new_page()
+                _claim_real_setup(first, origin, token_file.read_text().strip())
+                first.get_by_label("Audiobookshelf address", exact=True).fill(service)
+                first.get_by_label("Audiobookshelf API key", exact=True).fill(
+                    _FAKE_AUDIOBOOKSHELF_KEY
+                )
+                first.get_by_role("button", name="Verify and continue").click()
+                first.get_by_role("button", name="Continue", exact=True).click()
+                first.get_by_role("heading", name="Choose metadata sources").wait_for()
+                first.get_by_text("Loading your libraries…").wait_for(state="hidden")
+                for box in first.get_by_role("checkbox").all():
+                    box.uncheck()
+                first.get_by_role("button", name="Continue", exact=True).click()
+                first.get_by_role("button", name="Skip for now").click()
+                first.get_by_role("button", name="Start", exact=True).wait_for()
+
+                second = context.new_page()
+                second.goto(origin)
+                second.get_by_role("button", name="Start", exact=True).click()
+                library = re.compile(re.escape(origin) + r"/library(?:\?|$)")
+                expect(second).to_have_url(library, timeout=20_000)
+
+                requests: list[tuple[str, str]] = []
+                first.on(
+                    "request",
+                    lambda request: requests.append(
+                        (request.method, urlparse(request.url).path)
+                    ),
+                )
+                first.get_by_role("button", name=action, exact=True).click()
+                expect(first).to_have_url(library, timeout=10_000)
+                route = "kick-off" if action == "Start" else "change"
+                assert [r for r in requests if r[1].startswith("/api/setup/")] == [
+                    ("POST", f"/api/setup/{route}")
+                ]
+                assert requests[:3] == [
+                    ("POST", f"/api/setup/{route}"),
+                    ("GET", "/api/v1/review-preparation"),
+                    ("GET", "/library"),
+                ]
+
+
 def test_setup_change_in_another_tab_is_named() -> None:
     """#1240 item 1: a token rotated by another tab reads as a change, not expiry."""
     with tempfile.TemporaryDirectory() as directory:
@@ -11773,17 +9553,43 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                         "button", name=choice, exact=True
                     )
 
+                # An added source starts on, focused, and ticked for every
+                # library it serves (#1495).
                 expect(segment("Use Inventaire", "On")).to_have_attribute(
                     "aria-pressed", "true"
                 )
+                expect(segment("Use Inventaire", "On")).to_be_focused()
+                source_libraries = page.get_by_role(
+                    "group", name="Libraries for Inventaire"
+                )
+                expect(
+                    source_libraries.get_by_role("checkbox", checked=True)
+                ).to_have_count(128)
+                saving_scans = page.get_by_text(
+                    "Saving scans 128 newly covered libraries once. Large libraries "
+                    "take hours or days.",
+                    exact=True,
+                )
+                expect(saving_scans).to_be_visible()
+                page.get_by_role("button", name="Review changes").click()
+                expect(
+                    page.get_by_role(
+                        "list", name="Newly covered libraries"
+                    ).get_by_role("listitem")
+                ).to_have_count(128)
+                page.get_by_role("button", name="Hide changes").click()
                 segment("Use Inventaire", "Off").click()
                 expect(segment("Use Inventaire", "Off")).to_have_attribute(
                     "aria-pressed", "true"
                 )
+                expect(source_libraries).to_have_count(0)
                 segment("Use Inventaire", "On").click()
                 expect(segment("Use Inventaire", "On")).to_have_attribute(
                     "aria-pressed", "true"
                 )
+                expect(
+                    source_libraries.get_by_role("checkbox", checked=True)
+                ).to_have_count(128)
                 # The tray floats while there is more to read, and at the end of
                 # the page it rests in its own reserved space covering no row.
                 expect(page.locator(".settings-tray")).to_have_css("position", "sticky")
@@ -11809,6 +9615,7 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 before_save = page.evaluate(heading_top)
                 page.get_by_role("button", name="Save settings").click()
                 expect(page.get_by_text("Settings saved and in use.")).to_be_visible()
+                expect(saving_scans).to_have_count(0)
                 # The notice floats; its arrival moves no heading.
                 assert abs(page.evaluate(heading_top) - before_save) <= 1
                 # Tabbing on after the save never leaves focus under the
@@ -11824,7 +9631,8 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                     set_root_text(page, size)
                     page.set_viewport_size({"width": width, "height": height})
                     page.evaluate("scrollTo(0, 0); document.activeElement?.blur()")
-                    for _ in range(120):
+                    # Past the 128 libraries of the source's own list.
+                    for _ in range(248):
                         page.keyboard.press("Tab")
                         if page.evaluate("document.activeElement === document.body"):
                             break
@@ -11844,30 +9652,41 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 )
                 assert saved_inventaire["enabled"] is True
                 assert saved_inventaire["cover_enabled"] is True
+                assert all(
+                    library["provider_connections"] == ["inventaire"]
+                    for library in saved_settings["libraries"]
+                )
 
                 # #967: the audiobook sources that state a cover asset of
                 # their own carry an owner-visible switch; the two that restate
-                # Audible's carry none, and the heading names the provider
-                # while the instance name stays beside it. #2014: switching a
-                # cover source on turns its cover evidence on, and the owner
-                # can still turn it off.
+                # Audible's carry none. Sole-account headings name only the
+                # provider. #2014, #1495: a
+                # cover source starts on with its cover evidence on, and the
+                # owner can still turn it off.
                 page.get_by_role("button", name="Add Audible").click()
                 page.get_by_role("button", name="Add Audnexus").click()
                 expect(
-                    page.get_by_role("heading", name="Audible audible_catalog")
+                    page.get_by_role("heading", name="Audible", exact=True)
                 ).to_be_visible()
                 expect(
-                    page.get_by_role("heading", name="Audnexus audnexus")
+                    page.get_by_role("heading", name="Audnexus", exact=True)
                 ).to_be_visible()
                 expect(
                     page.get_by_role("group", name="Audnexus cover evidence")
                 ).to_have_count(0)
+                # Adding a source moves focus to its switch a frame later. A key
+                # pressed before that would go to the switch.
+                expect(segment("Use Audnexus", "On")).to_be_focused()
                 audible_cover_on = segment("Audible cover evidence", "On")
-                expect(segment("Use Audible", "Off")).to_have_attribute(
+                expect(segment("Use Audible", "On")).to_have_attribute(
                     "aria-pressed", "true"
                 )
-                expect(audible_cover_on).to_be_disabled()
-                segment("Use Audible", "On").click()
+                # Every library here holds ebooks, which Audible is not asked about.
+                expect(
+                    page.get_by_text(
+                        "None of your libraries can use this source.", exact=True
+                    )
+                ).to_have_count(2)
                 expect(audible_cover_on).to_be_enabled()
                 expect(audible_cover_on).to_have_attribute("aria-pressed", "true")
                 audible_cover_off = segment("Audible cover evidence", "Off")
@@ -11923,12 +9742,17 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 page.get_by_role(
                     "button", name="Keep Audiobookshelf access key"
                 ).click()
-                page.get_by_role(
+                replace_key = page.get_by_role(
                     "button", name="Replace Audiobookshelf access key"
-                ).click()
+                )
+                replace_key.click()
                 expect(
                     page.get_by_label("Replacement Audiobookshelf access key")
-                ).to_be_visible()
+                ).to_be_focused()
+                page.get_by_role(
+                    "button", name="Cancel replacement Audiobookshelf access key"
+                ).click()
+                expect(replace_key).to_be_focused()
 
                 choose_section("Background work")
                 timeout_input = page.get_by_role("spinbutton", name="Request timeout")
@@ -11955,6 +9779,9 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 timeout_input.fill("31")
                 page.get_by_role("button", name="Discard all").click()
                 expect(page.locator(".settings-tray")).to_have_count(0)
+                expect(
+                    page.get_by_role("heading", name="Background work", exact=True)
+                ).to_be_focused()
                 expect(timeout_input).to_have_value("30")
 
                 # The OpenRouter controls open from the cover row once a key
@@ -12138,16 +9965,18 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 assert page.get_by_role("button", name="Save settings").count() == 0
                 choose_section("Metadata sources")
                 expect(
-                    page.get_by_role("heading", name="Audible audible_catalog")
+                    page.get_by_role("heading", name="Audible", exact=True)
                 ).to_be_visible()
                 # Each cover source shows its saved value read-only.
                 for heading in (
-                    "Audible audible_catalog",
-                    "Inventaire inventaire",
+                    "Audible",
+                    "Inventaire",
                 ):
                     expect(
                         page.locator(".settings-record")
-                        .filter(has=page.get_by_role("heading", name=heading))
+                        .filter(
+                            has=page.get_by_role("heading", name=heading, exact=True)
+                        )
                         .locator(".settings-field-row")
                         .filter(has_text="Cover evidence")
                     ).to_contain_text("On")
@@ -12168,6 +9997,9 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 expect(
                     page.get_by_role("heading", name="Settings could not be loaded")
                 ).to_be_visible()
+                expect(page.get_by_role("alert")).to_contain_text(
+                    "The server could not answer. Try again in a moment."
+                )
                 expect(page.get_by_role("button", name="Try again")).to_be_visible()
                 assert unavailable_responses == [(origin + "/api/v1/settings", 503)]
                 assert len(errors) == 1
@@ -12181,6 +10013,7 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 expect(
                     page.get_by_role("heading", name="Settings", exact=True)
                 ).to_be_visible()
+                expect(page.locator(".settings-route")).to_be_focused()
                 assert not errors
             browser.close()
 
@@ -12321,6 +10154,11 @@ def test_retained_decoration_is_visible_through_real_library(component, long_com
                         assert panel_id is not None
                         panel = page.locator("[id='" + panel_id + "']")
                         expect(panel).to_be_visible()
+                        # It opens with a brief movement (#1517): measure it at rest.
+                        panel.evaluate(
+                            "node => Promise.allSettled("
+                            "node.getAnimations().map(({ finished }) => finished))"
+                        )
                         toggle_box = evidence.bounding_box()
                         panel_box = panel.bounding_box()
                         assert toggle_box is not None and panel_box is not None
@@ -12644,16 +10482,6 @@ def test_provider_recovery_rail_explains_exact_automatic_withholding():
             browser.close()
 
 
-# Adviser text that mixes formatting with an event-handler image and a refused
-# element: the whole description is shown as written, and nothing in it runs.
-_HOSTILE_IMAGE = "https://description-hostile.invalid/pixel.png"
-_HOSTILE_DESCRIPTION = (
-    "A synthetic reader explores an old library. <b>Bold words</b> "
-    f'<img src="{_HOSTILE_IMAGE}" onerror="window.__mlDescriptionHostile = 1">'
-    "<script>window.__mlDescriptionHostile = 2</script>"
-)
-
-
 @pytest.mark.parametrize(
     "state",
     (
@@ -12782,15 +10610,23 @@ def test_description_advice_displays_real_persisted_outcomes(state):
                         expect(select).to_be_enabled()
                         # With advice ready no status line sits above Retry,
                         # which keeps its own gap from the choices (#2143).
+                        # Text Automatic could apply says so between the two
+                        # (#3060); the line then takes that gap.
                         retry = page.get_by_role(
                             "button", name="Retry description advice"
                         )
-                        gap = retry.evaluate(
-                            "node => Math.round(node.getBoundingClientRect().top - "
-                            "node.parentElement.previousElementSibling"
-                            ".getBoundingClientRect().bottom)"
+                        hint = page.locator(
+                            ".description-advice-preparation"
+                        ).get_by_text("Automatic can apply them for you too")
+                        expect(hint).to_have_count(1 if state == "ready" else 0)
+                        gaps = retry.evaluate(
+                            "node => { const rows = [node.parentElement"
+                            ".previousElementSibling, ...node.parentElement.children]"
+                            ".map((row) => row.getBoundingClientRect()); return rows"
+                            ".slice(1).map((row, at) => Math.round(row.top - "
+                            "rows[at].bottom)) }"
                         )
-                        assert gap == 14, gap
+                        assert gaps == ([14, 12] if state == "ready" else [14]), gaps
                         card = select.locator("xpath=ancestor::article[1]")
                         shown = card.locator(".description-choice-content strong")
                         expect(shown).to_have_text("Authored text stays text.")
@@ -13752,6 +11588,115 @@ def _attention_destinations(page: Page, case_id: str) -> list[str]:
 _LONG_TITLE = "The Extraordinarily Long-Winded Chronicle of the Silent Orchard"
 
 
+@pytest.mark.parametrize("width", [320, 390])
+def test_finished_run_leaves_the_first_title_in_reach_and_keeps_its_draft(
+    width: int,
+) -> None:
+    with _owner_page(
+        touch=(width, 844), preparation=True, preparation_terminal=True
+    ) as (page, _origin, _case):
+        expect(page.locator(".preparation-summary-progress")).to_be_visible()
+        expect(
+            page.get_by_role("link", name="Review write permissions")
+        ).to_be_visible()
+        first = page.locator(".library-work-row").first
+        title = first.locator(".library-work-title")
+        expect(title).to_be_visible()
+        page.evaluate("document.fonts.ready")
+        bounds = title.bounding_box()
+        assert bounds and bounds["y"] + bounds["height"] <= 844
+        assert page.evaluate("document.documentElement.scrollWidth") <= width
+        first.click()
+        panel = page.get_by_role("region", name="Your value for Title")
+        panel.get_by_role("button", name="Edit current title").click()
+        panel.get_by_role("button", name="Use current title").click()
+        field = panel.get_by_role("textbox")
+        expect(field).to_be_focused()
+        assert field.input_value()
+        field.fill("A small correction")
+        _field_tab(page, "Series").click()
+        expect(field).to_have_count(0)
+        _field_tab(page, "Title").click()
+        expect(field).to_have_value("A small correction")
+        page.get_by_role("button", name="Back to works").click()
+        expect(first.get_by_text("Title draft")).to_be_visible()
+        first.click()
+        expect(field).to_have_value("A small correction")
+        panel.get_by_role("button", name="Discard draft").click()
+        expect(panel.get_by_role("button", name="Edit current title")).to_be_focused()
+        expect(first.get_by_text("Title draft")).to_have_count(0)
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_contextual_publisher_edit_keeps_the_attention_question(width: int) -> None:
+    """The real dialog and guarded request leave Genres unanswered (#1527)."""
+    from tests.support import genre_reports
+    from tests.support.owner_values import rewritten
+
+    report = rewritten(
+        genre_reports.genre_report(genres=("Fantasy",), current=("Drama",)),
+        publisher="Example House",
+    )
+    with (
+        patch.object(genre_reports, "genre_report", return_value=report),
+        _owner_page(touch=(width, 900), genre_fixture=("Fantasy",)) as (
+            page,
+            origin,
+            case_id,
+        ),
+    ):
+        page.goto(f"{origin}/library?lens=attention&preview={case_id}&field=genres")
+        genres = _field_tab(page, "Genres")
+        expect(genres).to_have_attribute("aria-current", "true")
+        before = _attention_destinations(page, case_id)
+        assert "genres" in before
+        panel = page.locator(".automatic-resolution-details")
+        expect(panel).not_to_have_attribute("open", "")
+        panel.locator("summary").click()
+        edit = panel.get_by_role("button", name="Edit Publisher", exact=True)
+        row = panel.locator(
+            ".automatic-resolution-row",
+            has=page.get_by_role("button", name="Edit Publisher", exact=True),
+        )
+        name = row.locator("strong")
+        assert (
+            name.bounding_box()["x"] + name.bounding_box()["width"]
+            <= edit.bounding_box()["x"]
+        )
+        assert edit.bounding_box()["height"] >= 44
+        edit.click()
+        dialog = page.get_by_role("dialog", name="Edit Publisher", exact=True)
+        field = dialog.get_by_role("textbox", name="Your value for Publisher")
+        expect(field).to_be_focused()
+        expect(field).to_have_value("Example House")
+        field.fill("New House")
+        dialog.get_by_role("button", name="Close", exact=True).click()
+        expect(edit).to_be_focused()
+        edit.click()
+        expect(field).to_have_value("New House")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        set_root_text(page, "200%")
+        assert dialog.evaluate("element => element.scrollWidth <= element.clientWidth")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        set_root_text(page, "")
+        with page.expect_response(
+            lambda response: response.url.endswith("/decisions")
+        ) as saved:
+            dialog.get_by_role("button", name="Record this value", exact=True).click()
+        assert saved.value.status == 200
+        assert saved.value.json()["destination"] == "publisher"
+        expect(dialog).to_have_count(0)
+        expect(genres).to_have_attribute("aria-current", "true")
+        expect(genres).to_be_focused()
+        # Publisher leaves its list, so what says it was recorded is in view.
+        expect(genres).to_be_in_viewport(ratio=1)
+        expect(page.get_by_text("Publisher recorded.", exact=True)).to_be_in_viewport(
+            ratio=1
+        )
+        assert _attention_destinations(page, case_id) == before
+        assert parse_qs(urlparse(page.url).query)["field"] == ["genres"]
+
+
 def test_owner_enters_a_title_at_enlarged_text():
     """B1: enter a value, see it recorded, with words whole at every width."""
     from tests.support.widened_text import _widen_text
@@ -13769,7 +11714,7 @@ def test_owner_enters_a_title_at_enlarged_text():
                 ".decision-context", has_text="No source offered a different value."
             )
         ).to_have_count(0)
-        panel.get_by_role("button", name="Enter a value", exact=True).click()
+        panel.get_by_role("button", name="Edit current title", exact=True).click()
         field = panel.get_by_role("textbox", name="Your value for Title")
         expect(field).to_be_focused()
         # The count is said only once the value is too long (#1523).
@@ -13855,9 +11800,9 @@ def test_an_ebook_tags_fill_under_ask_is_an_optional_choice():
 def test_owner_chooses_a_genre_subset_then_withdraws_it():
     """B2 and B3: a union-order subset records; withdrawing returns the field
     to Attention with focus on its heading."""
-    # Drama is both current and proposed, so its option carries two tags.
+    # Horror is both current and proposed, so its option carries two tags.
     with _owner_page(
-        genre_fixture=("Drama", "Fantasy", "Mystery"), genre_current=("Drama",)
+        genre_fixture=("Fantasy", "Horror", "Mystery"), genre_current=("Horror",)
     ) as (page, origin, case_id):
         page.goto(f"{origin}/library?lens=all&preview={case_id}&field=genres")
         panel = page.get_by_role("region", name="Your value for Genres")
@@ -13867,10 +11812,10 @@ def test_owner_chooses_a_genre_subset_then_withdraws_it():
         # Opening the subset puts focus on its first genre, never on body (D1).
         expect(group.get_by_role("checkbox").first).to_be_focused()
         expect(group.locator(".owner-option").first).to_contain_text(
-            "DramaCurrentProposed"
+            "HorrorCurrentProposed"
         )
         group.get_by_role("checkbox", name=re.compile("^Mystery")).check()
-        group.get_by_role("checkbox", name=re.compile("^Drama")).uncheck()
+        group.get_by_role("checkbox", name=re.compile("^Horror")).uncheck()
         group.get_by_role("checkbox", name=re.compile("^Fantasy")).check()
         _owner_layout_holds(page)
         page.set_viewport_size({"width": 1440, "height": 900})
@@ -13968,7 +11913,8 @@ def test_owner_enters_names_one_per_line():
         box = panel.get_by_role("textbox", name="Your value for Authors")
         expect(box).to_be_focused()
         expect(box).to_have_value("Ada Example")
-        expect(panel.get_by_text("One name per line", exact=True)).to_be_visible()
+        # The sentence says how Audiobookshelf keeps the authors (#2880, #2884).
+        expect(panel.get_by_text("One name per line. Authors")).to_be_visible()
         sent: list[dict] = []
         page.on(
             "request",
@@ -14016,7 +11962,7 @@ def test_keyboard_only_triage_journey(width):
     control a pointer would press, and an off-screen control is shown first."""
     height = 844
     with _owner_page(
-        genre_fixture=("Drama", "Fantasy", "Mystery"), genre_current=("Drama",)
+        genre_fixture=("Fantasy", "Horror", "Mystery"), genre_current=("Horror",)
     ) as (page, origin, case_id):
         decisions: list[dict] = []
         page.on(
@@ -14077,11 +12023,14 @@ def test_keyboard_only_triage_journey(width):
         # then follows whichever list is there, so each search settles first.
         expect(page.get_by_text("No works match this search.")).to_be_visible()
         assert "field=" not in page.url and ("preview=" in page.url) == opened
-        page.keyboard.press("Control+A")
+        page.keyboard.press("ControlOrMeta+a")
         page.keyboard.press("Backspace")
         expect(page).not_to_have_url(re.compile(r"[?&]q="))
         expect(row).to_be_visible()
         page.keyboard.press("Tab")
+        if width <= 760:
+            expect(page.get_by_role("combobox", name="Filter works")).to_be_focused()
+            page.keyboard.press("Tab")
         expect(row).to_be_focused()
         if not opened:
             # A compact window lists the works first: J opens the first one.
@@ -14098,7 +12047,7 @@ def test_keyboard_only_triage_journey(width):
 
         # 2 chooses the second card, once.
         proposed = page.get_by_role(
-            "radio", name="Choose proposed value: Drama · Fantasy · Mystery"
+            "radio", name="Choose proposed value: Fantasy · Horror · Mystery"
         )
         if width == 390:
             # Back at the top of the page, the cards are below the window.
@@ -14117,7 +12066,7 @@ def test_keyboard_only_triage_journey(width):
             (
                 "genres",
                 "accept",
-                {"kind": "list", "value": ["Drama", "Fantasy", "Mystery"]},
+                {"kind": "list", "value": ["Fantasy", "Horror", "Mystery"]},
             )
         ]
         # The next field needing a decision opens with focus on its first card.
@@ -14159,7 +12108,7 @@ def test_keyboard_only_triage_journey(width):
             # card at the very top of a short window is in view.
             page.set_viewport_size({"width": width, "height": 480})
             expect(page.locator("html")).to_have_attribute("data-masthead", "static")
-            current = page.get_by_role("radio", name="Choose current value: Drama")
+            current = page.get_by_role("radio", name="Choose current value: Horror")
 
             def place(control, top: int) -> None:
                 """Scroll the page so the control's top edge is there."""
@@ -14230,14 +12179,15 @@ def test_keyboard_only_triage_journey(width):
             ).to_be_focused()
             page.set_viewport_size({"width": width, "height": height})
 
-        # E opens the entry empty: the key itself is not typed into it.
+        # E opens the current title without typing the shortcut into it.
         for name in ("Description", "ISBN", "Title"):
             page.keyboard.press("j")
             expect(_field_tab(page, name)).to_be_focused()
-        press_on("e", page.get_by_role("button", name="Enter a value", exact=True))
+        press_on("e", page.get_by_role("button", name="Edit current title", exact=True))
         entry = page.get_by_role("textbox", name="Your value for Title")
         expect(entry).to_be_focused()
-        expect(entry).to_have_value("")
+        expect(entry).to_have_value("Real Tigers")
+        page.keyboard.press("ControlOrMeta+a")
         page.keyboard.type("Real Lions junk")
         expect(entry).to_have_value("Real Lions junk")
         with page.expect_response(
@@ -14318,8 +12268,8 @@ def test_review_keys_show_nothing_on_a_phone_or_tablet(size):
     for a keyboard attached to the device."""
     with _owner_page(
         touch=size,
-        genre_fixture=("Drama", "Fantasy", "Mystery"),
-        genre_current=("Drama",),
+        genre_fixture=("Fantasy", "Horror", "Mystery"),
+        genre_current=("Horror",),
     ) as (page, origin, case_id):
         assert page.evaluate(
             "matchMedia('(hover: none) and (pointer: coarse)').matches"
@@ -14327,8 +12277,8 @@ def test_review_keys_show_nothing_on_a_phone_or_tablet(size):
         page.goto(f"{origin}/library?lens=all&preview={case_id}&field=genres")
         cards = page.locator('.decision-canvas [role="radio"]')
         names = (
-            "Choose current value: Drama",
-            "Choose proposed value: Drama · Fantasy · Mystery",
+            "Choose current value: Horror",
+            "Choose proposed value: Fantasy · Horror · Mystery",
         )
 
         def named() -> None:
@@ -14607,7 +12557,7 @@ def test_a_work_back_at_its_earlier_title_reads_as_new():
         page.goto(f"{origin}/library?lens=all&preview={case_id}&field=title")
         panel = page.get_by_role("region", name="Your value for Title")
         expect(
-            panel.get_by_role("button", name="Enter a value", exact=True)
+            panel.get_by_role("button", name="Edit current title", exact=True)
         ).to_be_visible()
         # Not "You entered …" with Change and Withdraw from its first episode.
         expect(page.get_by_text(re.compile("^You entered"))).to_have_count(0)
@@ -14654,6 +12604,87 @@ def test_the_previous_title_chosen_after_the_library_changed_is_refused():
         _said_nothing_false_while_moving(page)
 
 
+@pytest.mark.parametrize("press", ("card", "keep_current", "number_key"))
+@pytest.mark.parametrize("width", (1440, 390))
+def test_a_card_pressed_on_a_page_that_missed_an_update_says_so(press, width):
+    """The page hears no update, so its card answers a replaced case. The
+    owner stays on the field of the case that replaced it and reads that
+    nothing was recorded, on a phone too; a card there then records (#2949)."""
+    said = "Not recorded. The work changed. Review it again."
+    with _owner_page(
+        genre_fixture=("Fantasy",),
+        genre_current=("Drama",),
+        owner_write=True,
+        owner_library_change=True,
+    ) as (page, origin, case_id):
+        page.set_viewport_size({"width": width, "height": 844})
+        page.route("**/api/v1/updates**", lambda route: route.abort())
+        page.goto(f"{origin}/library?lens=all&preview={case_id}&field=genres")
+        cards = page.locator(".decision-canvas").get_by_role("radio")
+        proposed = cards.filter(has_text="Fantasy")
+        expect(proposed).to_be_enabled()
+
+        def answer() -> int:
+            with page.expect_response(
+                lambda response: response.url.endswith("/decisions")
+            ) as answered:
+                if press == "card":
+                    proposed.click()
+                elif press == "keep_current":
+                    cards.filter(has_text="Drama").click()
+                else:
+                    proposed.focus()
+                    page.keyboard.press("2")
+            return answered.value.status
+
+        assert answer() == 409
+        page.wait_for_url(lambda url: "preview=" in url and case_id not in url)
+        assert "field=genres" in page.url
+        notice = page.locator(".decision-canvas").get_by_text(said, exact=True)
+        expect(notice).to_have_count(1)
+        expect(page.locator(".decision-canvas > header h3")).to_be_focused()
+        expect(notice).to_be_in_viewport(ratio=1)
+        expect(cards.and_(page.locator('[aria-checked="true"]'))).to_have_count(0)
+        assert answer() == 200
+        expect(page.get_by_text(said, exact=True)).to_have_count(0)
+
+
+@pytest.mark.parametrize("width", (1440, 390))
+def test_a_refused_choice_is_shown_under_choices_taller_than_the_window(width):
+    """Long choices put the line under them below the window: the page goes
+    just far enough to show it, and focus stays on the field (#2949)."""
+    with _owner_page(
+        genre_fixture=("Fantasy",),
+        genre_current=("Drama",),
+        owner_write=True,
+        owner_library_change=True,
+    ) as (page, origin, case_id):
+        page.set_viewport_size({"width": width, "height": 844})
+        page.route("**/api/v1/updates**", lambda route: route.abort())
+        page.goto(f"{origin}/library?lens=all&preview={case_id}&field=genres")
+        page.evaluate(
+            """() => {
+              const tall = new CSSStyleSheet()
+              tall.replaceSync('.decision-canvas article {min-height: 900px !important}')
+              document.adoptedStyleSheets = [tall]
+            }"""
+        )
+        cards = page.locator(".decision-canvas").get_by_role("radio")
+        with page.expect_response(
+            lambda response: response.url.endswith("/decisions")
+        ) as answered:
+            cards.filter(has_text="Fantasy").click()
+        assert answered.value.status == 409
+        page.wait_for_url(lambda url: "preview=" in url and case_id not in url)
+        notice = page.locator(".decision-canvas").get_by_text(
+            "Not recorded. The work changed. Review it again.", exact=True
+        )
+        heading = page.locator(".decision-canvas > header h3")
+        expect(heading).to_be_focused()
+        expect(notice).to_be_in_viewport(ratio=1)
+        expect(heading).not_to_be_in_viewport()
+
+
 @pytest.mark.parametrize("named", (False, True), ids=("unnamed", "named"))
 @pytest.mark.parametrize(
     "library_last", (False, True), ids=("library-first", "library-last")
@@ -14672,7 +12703,7 @@ def test_an_open_entry_moves_to_the_case_that_superseded_it(library_last, named)
     ) as (page, origin, case_id):
         page.goto(f"{origin}/library?lens=all&preview={case_id}&field=title")
         panel = page.get_by_role("region", name="Your value for Title")
-        panel.get_by_role("button", name="Enter a value", exact=True).click()
+        panel.get_by_role("button", name="Edit current title", exact=True).click()
         panel.get_by_role("textbox", name="Your value for Title").fill("Half Typed")
         page.evaluate(_WATCH_ANNOUNCEMENTS)
 
@@ -15390,9 +13421,8 @@ def test_audiobook_work_series_title_owner_journey():
             expect(title).to_have_attribute("aria-checked", "true")
             # Only the book's own fields are offered; the subtitle, cover and
             # recording rows stay out.
-            rail_fields = page.get_by_role("navigation", name="Review fields").locator(
-                "button:not(.field-more)"
-            )
+            rail = page.get_by_role("navigation", name="Review fields")
+            rail_fields = rail.locator("button:not(.field-more)")
             expect(rail_fields).to_have_count(4)
             expect(rail_fields.nth(1)).to_have_attribute("aria-current", "true")
             expect(rail_fields.nth(1)).to_contain_text("Title")
@@ -15407,7 +13437,7 @@ def test_audiobook_work_series_title_owner_journey():
                 ("ASIN", 0),
             ):
                 expect(
-                    page.get_by_role("button", name=re.compile(rf"^{field}\b"))
+                    rail.get_by_role("button", name=re.compile(rf"^{field}\b"))
                 ).to_have_count(count)
             page.goto(f"{origin}/library?lens=all&preview={case_id}&field=series")
             expect(series).to_have_attribute("aria-checked", "true")
@@ -15985,31 +14015,6 @@ def test_ebook_isbn_owner_journey(destination):
         browser.close()
 
 
-# Clipped overflow escapes a check that only reads `overflow: visible` boxes, so
-# this reads every rendered box: one that scrolls its own content, and one that
-# ends past its parent's content edge. Visually hidden text is skipped because
-# an sr-only node always reports a scroll width larger than its 1 px client box.
-_POLICY_CLIPPED = """root => [...root.querySelectorAll('*')].flatMap(node => {
-    if (!(node instanceof HTMLElement) || node.closest('.sr-only')
-        || !node.getClientRects().length) return [];
-    const owner = node.parentElement?.closest('[class]');
-    const name = `${node.tagName}.${node.className} in ${owner?.className ?? 'root'}`
-        + ` "${node.textContent.trim().slice(0, 32)}"`;
-    const found = [];
-    if (getComputedStyle(node).display !== 'inline'
-        && node.scrollWidth > node.clientWidth + 1)
-        found.push(`${name} scrolls ${node.scrollWidth} > ${node.clientWidth}`);
-    const parent = node.parentElement;
-    const style = parent && getComputedStyle(parent);
-    if (parent && node !== root && !['inline', 'contents'].includes(style.display)) {
-        const edge = parent.getBoundingClientRect().right
-            - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
-        const right = node.getBoundingClientRect().right;
-        if (right > edge + 1)
-            found.push(`${name} ends ${right} past ${parent.className} ${edge}`);
-    }
-    return found;
-})"""
 # A label word that renders on two lines has client rects with two tops.
 _POLICY_LABELS = (
     ".cm-policy-sidebar nav button strong, .cm-policy-field > header strong, "
@@ -16019,20 +14024,6 @@ _POLICY_LABELS = (
     ".write-plan-values dt, .write-plan-chooser, .write-plan-count, "
     ".cm-policy-route h1, .cm-policy-route h2"
 )
-_POLICY_MID_WORD = """selector => [...document.querySelectorAll(selector)].flatMap(node => {
-    const words = [];
-    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-    for (let text = walker.nextNode(); text; text = walker.nextNode())
-        for (const match of text.data.matchAll(/[^\\s\\u2010-\\u2014-]+/g)) {
-            const range = document.createRange();
-            range.setStart(text, match.index);
-            range.setEnd(text, match.index + match[0].length);
-            const tops = new Set([...range.getClientRects()]
-                .filter(rect => rect.width > 0).map(rect => Math.round(rect.top)));
-            if (tops.size > 1) words.push(match[0]);
-        }
-    return words;
-})"""
 
 
 def test_recorded_refusal_and_populated_policy_results_use_document_flow(tmp_path):
@@ -16617,7 +14608,11 @@ def test_fetching_transition_browse_and_manual_recovery(
                             works_retry.click()
                     release_resyncs()
                     expect(
-                        page.get_by_role("heading", name="Works", exact=True)
+                        page.get_by_role(
+                            "heading",
+                            name="Attention" if attention else "Works",
+                            exact=True,
+                        )
                     ).to_be_visible()
                     expect(
                         page.get_by_text("Synthetic title", exact=True).first
@@ -16683,7 +14678,7 @@ def test_completed_work_remains_browsable_during_explained_provider_waits(
                 expect(page.get_by_role("main")).to_contain_text(
                     "Prepared synthetic work 0000"
                 )
-                page.goto(origin + "/activity")
+                page.goto(origin + "/activity#activity-library-progress")
                 recovery = page.get_by_role("region", name="Source retries")
                 expect(recovery).to_contain_text(
                     "Too many requests at once; Request quota used up; Did not answer"
@@ -17135,7 +15130,6 @@ _THROTTLE_FILE_SEPARATION = """() => {
     rem: parseFloat(getComputedStyle(document.documentElement).fontSize),
   };
 }"""
-_TWO_FRAMES = "() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
 # Holds the page's pending and new animation frames until `selector` takes
 # focus, then runs them just after that focus and restores ordinary frames.
 _LATE_FRAMES_ON_FOCUS = """selector => {
@@ -17149,11 +15143,6 @@ _LATE_FRAMES_ON_FOCUS = """selector => {
     window.cancelAnimationFrame = cancel;
     for (const callback of [...held.values()]) callback(performance.now());
   }), { once: true });
-}"""
-_FOCUSED = """() => {
-  const active = document.activeElement;
-  return active === null ? 'null'
-    : `${active.tagName}${active.className ? '.' + active.className : ''}`;
 }"""
 
 
@@ -17305,7 +15294,7 @@ def test_an_activation_keeps_each_library_write_permission():
         apps[0].state.review_application._field_application.begin_drain()
         _schedule_accepted_title(stored["repository"], Path(stored["path"]).parent)
         page.goto(f"{origin}/library")
-        expect(page.locator(".cm-library-handoff")).to_contain_text("Writes are on.")
+        expect(page.locator(".cm-library-handoff")).to_contain_text("Writes are on")
         page.get_by_role("link", name="Activity", exact=True).click()
         page.locator(".cm-activity-calm").get_by_text("Writes on").wait_for()
         for phrase in ("Writes are off", "lapsed"):
@@ -17329,7 +15318,7 @@ def test_a_lapsed_write_permission_is_stated_by_its_settings_name(lapsed):
         expect(notice).not_to_contain_text("papers")
         if lapsed == ("papers",):
             # Writes are on only for the library that kept permission.
-            expect(notice).to_contain_text("Writes are on for Reading Room.")
+            expect(notice).to_contain_text("Writes are on for Reading Room")
             expect(
                 notice.get_by_role("link", name="Review write permissions", exact=True)
             ).to_be_visible()
@@ -17344,7 +15333,7 @@ def test_a_lapsed_write_permission_is_stated_by_its_settings_name(lapsed):
         else:
             # With nothing waiting, the write card states the lapse and the
             # status copy is hidden rather than restating it (#1765).
-            card = page.locator(".cm-write-consent")
+            card = page.locator(".activity-write-summary")
             expect(card).to_contain_text(sentence)
             expect(
                 card.get_by_text(
@@ -18310,3 +16299,33 @@ def test_withdrawing_an_answer_given_before_leaving_automatic():
             # field.
             expect(canvas.get_by_text("still holds this field")).to_have_count(0)
         browser.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_attention_review_skips_restore_at_the_end_without_recording(
+    width: int,
+) -> None:
+    """The real two-question work retains its ribbon and restores the last skip."""
+    with _identity_library() as (page, origin, _queries):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.goto(f"{origin}/library?attention=open")
+        rail = page.get_by_role("complementary", name="Attention queue")
+        rail.locator("button.attention-queue-item").first.click()
+        navigation = page.get_by_role("navigation", name="Question navigation")
+        expect(navigation).to_contain_text("This review: 0 answered · 0 skipped")
+        expect(page.locator(".field-filmstrip > button")).not_to_have_count(0)
+        navigation.get_by_role("button", name="Skip for now").click()
+        expect(navigation).to_contain_text("This review: 0 answered · 1 skipped")
+        navigation.get_by_role("button", name="Skip for now").click()
+        expect(navigation).to_contain_text("This review: 0 answered · 2 skipped")
+        expect(navigation).to_contain_text(
+            "Only skipped questions remain in this view."
+        )
+        navigation.get_by_role("button", name="Put back in this review").click()
+        expect(navigation).to_contain_text("This review: 0 answered · 1 skipped")
+        navigation.get_by_role("button", name="Restore skipped questions").click()
+        expect(navigation).to_contain_text("This review: 0 answered · 0 skipped")
+        expect(navigation.get_by_role("button", name="Skip for now")).to_be_enabled()
+        assert page.evaluate(
+            "document.documentElement.scrollWidth <= window.innerWidth"
+        )

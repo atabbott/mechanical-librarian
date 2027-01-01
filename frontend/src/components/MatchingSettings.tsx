@@ -200,7 +200,9 @@ const Editor = ({ http, view }: { http: ReviewHttp; view: SettingsView }) => {
         {draft === 'identifier' ? null : (
           <p>
             A field that needs you also offers values from these records, and covers from them say
-            “Same title and author”. Mechanical Librarian does not choose them for you.
+            “Same title and author”. Mechanical Librarian chooses them for you only to fill an empty
+            description, empty genres or an empty series they agree on, where those are set to
+            Automatic.
           </p>
         )}
       </div>

@@ -12,6 +12,7 @@ import type {
 import { reconciliationKey } from '../src/reviewDecisionController'
 import { reviewKey } from '../src/reviewKey'
 import {
+  attentionItem,
   createHttp,
   detail,
   focusSettled,
@@ -213,7 +214,7 @@ const store = (
   return {
     ...createHttp(),
     getLibrary: vi.fn(async () => options.works ?? library),
-    getAttention: vi.fn(async () => ({ total: 0, items: [] })),
+    getAttention: vi.fn<ReviewHttp['getAttention']>(async () => ({ total: 0, items: [] })),
     getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({
       ...detail,
       id,
@@ -797,7 +798,7 @@ describe('review keys', () => {
     expect(router.state.location.search.field).toBe('title')
   })
 
-  it('does nothing while Attention is open or a masthead control is expanded', async () => {
+  it('does nothing while focus is in Attention or a masthead control is expanded', async () => {
     const user = userEvent.setup()
     const http = store(() => [title])
     await openAt(http, 'title')
@@ -812,6 +813,8 @@ describe('review keys', () => {
     await press('?')
     expanded.remove()
     await user.click(screen.getByRole('button', { name: /^Attention/u }))
+    await focusSettled()
+    screen.getByRole('heading', { name: 'Attention' }).focus()
     await press('2')
     await press('?')
     expect(document.querySelector('dialog')?.open).toBe(false)
@@ -1159,4 +1162,34 @@ describe('review keys', () => {
     expect(document.cookie).not.toContain('ml_review_keys')
     expect(document.documentElement.dataset.reviewKeys).toBe('on')
   })
+})
+
+it('uses question keys in Attention and never chooses from hidden compact detail', async () => {
+  const http = store(() => [title, subtitle])
+  http.getAttention = vi.fn(async () => ({
+    total: 2,
+    items: [attentionItem(), attentionItem({ destination: 'subtitle' })],
+  }))
+  const { router } = renderRoute(
+    '/library?attention=open&attentionDetail=open&preview=case-1&field=title',
+    http,
+  )
+  await screen.findAllByRole('radio')
+  await focusSettled()
+  screen.getByRole('button', { name: 'Next question' }).focus()
+  await press('j')
+  await waitFor(() => expect(router.state.location.search.field).toBe('subtitle'))
+  await press('k')
+  await waitFor(() => expect(router.state.location.search.field).toBe('title'))
+  const workspace = document.querySelector<HTMLElement>('.workspace-detail')
+  if (!workspace) throw new Error('workspace required')
+  workspace.style.display = 'none'
+  document.querySelector<HTMLElement>('.library-header')?.focus()
+  await press('2')
+  await press('u')
+  expect(http.recordDecision).not.toHaveBeenCalled()
+  workspace.style.display = ''
+  screen.getByRole('button', { name: 'Next question' }).focus()
+  await press('2')
+  await waitFor(() => expect(http.recordDecision).toHaveBeenCalledTimes(1))
 })

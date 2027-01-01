@@ -473,7 +473,10 @@ def test_before_decides_as_the_build_before_2250(name: str) -> None:
     assert differs == (
         set()
         if name == "unchanged_existing"
-        else {"authors"}
+        # A record writing the initials undotted carries the book's authors
+        # person by person (#2901), so the title is decided too; so is one
+        # whose every record states it, whoever they name (#2999).
+        else {"authors", "title"}
         if name.startswith("authors")
         else {"title"}
     )
@@ -515,14 +518,17 @@ def test_the_replay_counts_each_change_by_rule_and_compares_answers(
     }
     title = summary["fields"]["title"]["ebook"]
     # Every title but the existing election's asks before (eight of nine);
-    # the edition, the two author books and the cover book still ask after.
-    assert (title["asking_before"], title["asking_after"]) == (8, 4)
+    # the edition and the cover book still ask after. Every record of the
+    # turned-author book states its title, so nothing is left to choose (#2999).
+    # The same holds for the dotted-initials book.
+    assert (title["asking_before"], title["asking_after"]) == (8, 2)
     assert title["settled"] == {
-        "total": 4,
+        "total": 6,
         "reasons": {
             "current_title_most_stated": 1,
             "decoration_tidy_order_inverted_series_prefix": 1,
             "decoration_tidy_sales_blurb_segment": 1,
+            "positive_preservation_evidence": 2,
             "sources_agree_title": 1,
         },
     }
@@ -548,13 +554,13 @@ def test_the_replay_counts_each_change_by_rule_and_compares_answers(
     # The owner took the clean title on one book (agrees) and kept the
     # current title on another (disagrees, also under the written-form key);
     # the other four settled titles have no answer. Automatic decided none
-    # of the six settled fields, since each asked before.
+    # of the settled fields, since each asked before.
     assert summary["owner_answers"]["title"] == {
-        "exact": {"agree": 1, "disagree": 1, "without_value": 0, "none": 2},
-        "written_form": {"agree": 1, "disagree": 1, "without_value": 0, "none": 2},
+        "exact": {"agree": 1, "disagree": 1, "without_value": 0, "none": 4},
+        "written_form": {"agree": 1, "disagree": 1, "without_value": 0, "none": 4},
     }
     assert summary["owner_answers"]["authors"]["exact"]["none"] == 2
-    assert summary["automatic_decisions"]["title"]["exact"]["none"] == 4
+    assert summary["automatic_decisions"]["title"]["exact"]["none"] == 6
     assert summary["owner_answers"]["cover"] == {"none": 1}
     # Both answers were given against the build before #2250's offer, which
     # the decided title no longer offers: regeneration asks them again.
@@ -588,7 +594,9 @@ def test_the_replay_counts_each_change_by_rule_and_compares_answers(
         ("item-agree_accent", "title"),
         ("item-edition_refusal", "title"),
         ("item-authors_dotted", "authors"),
+        ("item-authors_dotted", "title"),
         ("item-authors_turned", "authors"),
+        ("item-authors_turned", "title"),
         ("item-cover", "cover"),
     }
     agreed = rows[("item-tidy_prefix", "title")]

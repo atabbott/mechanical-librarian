@@ -5,6 +5,19 @@ from typing import Any, cast
 
 import pytest
 
+from mechanical_librarian.adapters.field_effect_authority import (
+    PersistedFieldEffectAuthority,
+)
+from mechanical_librarian.adapters.persistence import field_effect_validation
+from mechanical_librarian.adapters.persistence.cover_taste_judge import (
+    recording_decides,
+)
+from mechanical_librarian.application.cover_taste_contract import (
+    TASTE_INSTRUCTION_SHA256,
+)
+from mechanical_librarian.application.cover_taste_judge_contract import (
+    TASTE_JUDGE_INSTRUCTION_SHA256,
+)
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     F46_IDENTITIES_BY_DESTINATION,
     F46_PASSING_AUTOMATIC_OPTIONS,
@@ -18,8 +31,10 @@ from mechanical_librarian.domain.cover_qualification import (
 from mechanical_librarian.domain.cover_qualification_policy import (
     MEASURED_REPLACEMENT_IDENTITY,
     REPLACEMENT_TARGET_STATES,
+    TASTE_REPLACEMENT_IDENTITY,
     UNCONFIRMED_REPLACEMENT_IDENTITY,
     measured_replacement_record,
+    replacement_checked,
     unconfirmed_replacement_record,
 )
 from mechanical_librarian.domain.cover_rules import (
@@ -39,6 +54,7 @@ from mechanical_librarian.domain.deterministic_cover_election import (
     CoverActualTargetState,
     CoverElectionCandidate,
 )
+from mechanical_librarian.domain.field_effect import FieldEffectError
 from tests.support.audiobook_covers import (
     SYNTHETIC_MEASURED_RECORD,
     SYNTHETIC_UNCONFIRMED_RECORD,
@@ -265,9 +281,8 @@ def _stage(state: Any) -> dict[str, Any]:
 
 def test_measured_replacement_without_a_record_is_a_suggestion(tmp_path):
     # The incumbent is under the floor and a square copy clears it: the stage
-    # replaces, but no shipped record qualifies the switch, so it stays a
-    # suggestion and nothing is decided (#1363 D9).
-    assert measured_replacement_record() is None
+    # replaces, but without a record the switch stays a suggestion and
+    # nothing is decided (#1363 D9).
     with audiobook_cover_environment(
         tmp_path / "case", [(200, 200), (600, 600)]
     ) as state:
@@ -300,6 +315,46 @@ def test_a_synthetic_measured_record_admits_the_switch(tmp_path):
             "kind": "cover",
             "value": row["artifact_id"],
         }
+
+
+def test_an_audiobooks_confirmed_cover_is_only_suggested(tmp_path):
+    # The same case and record that switch above, as shipped (#1418).
+    with audiobook_cover_environment(
+        tmp_path / "case",
+        [(200, 200), (600, 600)],
+        measured_record=measured_replacement_record(),
+        confirmed_checked=False,
+    ) as state:
+        assert _stage(state)["outcome"] == "replace"
+        assert state.decisions == []
+        # The taste preview and the Policy preview read the same answer.
+        assert not recording_decides(state.report, "confirmed")
+        assert recording_decides(state.report, "unknown")
+    with audiobook_cover_environment(
+        tmp_path / "unconfirmed",
+        [(200, 200), (600, 600)],
+        unknown_incumbent=True,
+        unconfirmed_record=unconfirmed_replacement_record(),
+        confirmed_checked=False,
+    ) as state:
+        assert len(state.decisions) == 1
+
+
+def test_a_planned_write_refuses_an_audiobooks_confirmed_cover(tmp_path, monkeypatch):
+    # The check runs again at the write, whatever admission let through (#1418).
+    with audiobook_cover_environment(
+        tmp_path / "case",
+        [(200, 200), (600, 600)],
+        measured_record=measured_replacement_record(),
+    ) as state:
+        (decision,) = state.decisions
+        authority = PersistedFieldEffectAuthority(state.repo)
+        assert authority.resolve(decision)
+        monkeypatch.setattr(
+            field_effect_validation, "replacement_checked", replacement_checked
+        )
+        with pytest.raises(FieldEffectError, match="authority_binding"):
+            authority.resolve(decision)
 
 
 def test_measured_record_never_admits_a_kept_cover(tmp_path):
@@ -342,19 +397,45 @@ def test_a_larger_copy_of_the_same_picture_is_a_sharper_copy(tmp_path):
         assert state.decisions[0].candidate_reference == stage["choice"]
 
 
-def test_measured_identity_is_absent_from_every_shipped_manifest():
+TASTE_MANIFEST = (
+    Path(__file__).parents[2]
+    / "docs/reference/cover-taste-replacement-qualification-manifest-v1.json"
+)
+REPLACEMENT_MANIFEST = (
+    Path(__file__).parents[2]
+    / "docs/reference/cover-replacement-qualification-manifest-v1.json"
+)
+
+
+def test_both_replacement_records_are_their_manifest():
+    payload = REPLACEMENT_MANIFEST.read_bytes()
+    record = hashlib.sha256(payload).hexdigest()
+    assert measured_replacement_record() == unconfirmed_replacement_record() == record
+    manifest = json.loads(payload)
+    assert set(manifest["identities"]) == set(REPLACEMENT_TARGET_STATES)
+    assert manifest["excludes"] == {"current_cover": "confirmed", "medium": "audiobook"}
+    assert [
+        (audiobook, state)
+        for audiobook in (False, True)
+        for state in ("confirmed", "unknown")
+        if not replacement_checked(audiobook=audiobook, target_state=state)
+    ] == [(True, "confirmed")]
+
+
+@pytest.mark.parametrize("identity", sorted(REPLACEMENT_TARGET_STATES))
+def test_a_replacement_identity_is_in_no_other_shipped_manifest(identity):
     root = Path(__file__).parents[2]
     shipped = [
         path
         for folder in ("docs/reference", "src")
         for path in (root / folder).rglob("*.json")
     ]
-    assert shipped
-    for path in shipped:
-        assert MEASURED_REPLACEMENT_IDENTITY not in path.read_text(encoding="utf-8")
-    assert MEASURED_REPLACEMENT_IDENTITY not in F46_PASSING_AUTOMATIC_OPTIONS
+    assert [
+        path.name for path in shipped if identity in path.read_text(encoding="utf-8")
+    ] == [REPLACEMENT_MANIFEST.name]
+    assert identity not in F46_PASSING_AUTOMATIC_OPTIONS
     assert all(
-        MEASURED_REPLACEMENT_IDENTITY not in identities
+        identity not in identities
         for identities in F46_IDENTITIES_BY_DESTINATION.values()
     )
 
@@ -401,14 +482,13 @@ def test_retained_audiobook_cover_replacement_stays_refused():
     # so even a current digest cannot rebind it: the sentinel stays refused.
     with pytest.raises(AutomaticDecisionError):
         CoverAutomaticDecision.create(**values)
-    # Rebinding it under the measured identity needs a stage reason and a
-    # qualification record, which no shipped build carries.
+    # Rebinding it under the taste identity needs the verdict that chose it.
     with pytest.raises(AutomaticDecisionError):
         CoverAutomaticDecision.create(
             **{
                 **values,
-                "qualification_identity": MEASURED_REPLACEMENT_IDENTITY,
-                "policy_option": "fixed_source_order:measured_replacement",
+                "qualification_identity": TASTE_REPLACEMENT_IDENTITY,
+                "policy_option": "fixed_source_order:taste_replacement",
                 "reason": "below_floor",
             }
         )
@@ -510,7 +590,7 @@ def test_prospective_unconfirmed_current_cover_checks(
     """A11 (#1362): each issue check and the contradiction, under both settings.
 
     A replacement of a current cover that is not confirmed is admitted only
-    under the unconfirmed identity, whose record no build carries yet.
+    under the unconfirmed identity.
     """
     medium, current, candidates, outcome, reason = _PROSPECTIVE_CHECKS[check]
     election = elect_measured_covers(
@@ -526,7 +606,6 @@ def test_prospective_unconfirmed_current_cover_checks(
     assert (election.outcome, election.reason) == (outcome, reason)
     assert (election.choice is None) is (outcome is CoverOutcome.HOLD)
     assert REPLACEMENT_TARGET_STATES[UNCONFIRMED_REPLACEMENT_IDENTITY] == "unknown"
-    assert unconfirmed_replacement_record() is None
 
 
 def test_an_unconfirmed_switch_is_admitted_only_under_its_own_record(tmp_path):
@@ -556,38 +635,32 @@ def test_an_unconfirmed_switch_is_admitted_only_under_its_own_record(tmp_path):
         assert state.snapshots[0].pre_value is not None
 
 
-def test_unconfirmed_identity_is_absent_from_every_shipped_manifest():
-    root = Path(__file__).parents[2]
-    for path in (
-        path
-        for folder in ("docs/reference", "src")
-        for path in (root / folder).rglob("*.json")
-    ):
-        assert UNCONFIRMED_REPLACEMENT_IDENTITY not in path.read_text(encoding="utf-8")
-    assert UNCONFIRMED_REPLACEMENT_IDENTITY not in F46_PASSING_AUTOMATIC_OPTIONS
-    assert all(
-        UNCONFIRMED_REPLACEMENT_IDENTITY not in identities
-        for identities in F46_IDENTITIES_BY_DESTINATION.values()
-    )
-
-
-def test_the_taste_identity_has_no_record_and_never_fills() -> None:
-    """#1372 PR 5 K1: one taste identity, unqualified until #1418."""
+def test_the_taste_identity_has_its_own_record_and_never_fills() -> None:
+    """#1372 PR 5 K1: one taste identity, whose record names what was tested."""
     from mechanical_librarian.domain import cover_qualification_policy as policy
 
     assert policy.TASTE_REPLACEMENT_IDENTITY == (
         "cover_order:fixed_source_order:taste_replacement"
     )
-    assert policy.taste_replacement_record() is None
-    assert policy.replacement_record(policy.TASTE_REPLACEMENT_IDENTITY) is None
     assert policy.TASTE_REPLACEMENT_TARGET_STATES == {"confirmed", "unknown"}
     # A separate set, so the one-state-per-identity map keeps its readers.
     assert policy.TASTE_REPLACEMENT_IDENTITY not in policy.REPLACEMENT_TARGET_STATES
     assert policy.TASTE_REPLACEMENT_IDENTITY in policy.RECORDED_IDENTITIES
+    payload = TASTE_MANIFEST.read_bytes()
+    record = hashlib.sha256(payload).hexdigest()
+    assert policy.replacement_record(policy.TASTE_REPLACEMENT_IDENTITY) == record
+    manifest = json.loads(payload)
+    assert manifest["identities"] == [policy.TASTE_REPLACEMENT_IDENTITY]
+    assert manifest["excludes"] == {"current_cover": "confirmed", "medium": "audiobook"}
+    # A changed instruction has not been tested, so it needs a new record.
+    assert manifest["instructions"] == {
+        "build": TASTE_INSTRUCTION_SHA256,
+        "judge": TASTE_JUDGE_INSTRUCTION_SHA256,
+    }
     root = Path(__file__).parents[2]
-    for path in (
-        path
+    assert [
+        path.name
         for folder in ("docs/reference", "src")
         for path in (root / folder).rglob("*.json")
-    ):
-        assert policy.TASTE_REPLACEMENT_IDENTITY not in path.read_text(encoding="utf-8")
+        if policy.TASTE_REPLACEMENT_IDENTITY in path.read_text(encoding="utf-8")
+    ] == [TASTE_MANIFEST.name]

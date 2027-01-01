@@ -13,6 +13,7 @@ const RESPONSE_OMISSIONS = [
   ['_ActivityEvidence', 'formatted'],
   ['_HistoryAutomaticItem', 'previous_formatted'],
   ['_HistoryAutomaticItem', 'selected_formatted'],
+  ['_HistoryDecisionItem', 'kept_unoffered'],
   ['_HistoryDecisionItem', 'previous_formatted'],
   ['_HistoryDecisionItem', 'selected_formatted'],
   ['_HistoryDescriptionItem', 'formatted'],

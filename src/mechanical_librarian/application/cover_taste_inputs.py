@@ -108,7 +108,7 @@ def taste_previews(decision: TasteDecisionSource) -> list[TasteCandidateSource]:
     return selected[:TASTE_PREVIEWS_PER_DECISION]
 
 
-def _sealed(
+def seal_taste_previews(
     candidates: list[TasteCandidateSource], read_preview: Callable[[str], bytes]
 ) -> list[tuple[bytes, bytes]] | None:
     """Each preview's canonical PNG and JPEG, or None when any fails re-admission."""
@@ -174,7 +174,7 @@ def assemble_taste_inputs(
         if len(images) + len(previews) > TASTE_MAX_IMAGES:
             capped = True
             break
-        sealed = _sealed(previews, read_preview)
+        sealed = seal_taste_previews(previews, read_preview)
         if sealed is None:
             dropped += 1
             continue
@@ -248,5 +248,6 @@ __all__ = [
     "TasteCandidateSource",
     "TasteDecisionSource",
     "assemble_taste_inputs",
+    "seal_taste_previews",
     "taste_previews",
 ]

@@ -8,6 +8,7 @@ import json
 import sqlite3
 from collections import Counter
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -46,6 +47,7 @@ from mechanical_librarian.application.reviewer_access import (
 from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterFailure,
     OpenRouterReviewerError,
+    QuestionCharge,
 )
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain.metadata_report import (
@@ -62,6 +64,7 @@ from tests.support.cover_taste import _first_version
 from tests.support.description_advice import _description_candidate
 from tests.support.ledger_partition import rewrite
 from tests.support.preparation_pipeline import _pipeline_configuration
+from tests.support.question_charges import charged
 
 MODEL = "synthetic/reviewer"
 KEY = "synthetic-openrouter-key-0000"
@@ -85,14 +88,36 @@ class _Reviewer:
     refusal: list[OpenRouterFailure | None] = field(default_factory=lambda: [None])
     # The pictures each cover question held, in order asked.
     pictures: list[int] = field(default_factory=list)
+    # Each task's worst case and reported cost, in nanodollars, when its
+    # questions are priced (ADR-0120); unpriced otherwise.
+    prices: dict[str, int] | None = None
+    # Called with the task once its question is sent, before it is answered.
+    before_answer: Callable[[str], None] = lambda _task: None
 
-    def _asked(self, task: str, sent: Callable[[], object] | None = None) -> None:
-        # A refused question was still sent (#2189).
-        if sent is not None:
-            sent()
-        self.counts[task] += 1
-        if self.refusal[0] is not None:
-            raise OpenRouterReviewerError(self.refusal[0])
+    def _asked[Answer](
+        self,
+        task: str,
+        charge: QuestionCharge,
+        sent: Callable[[], object] | None,
+        answer: Callable[[], Answer],
+    ) -> Answer:
+        """One question, sent once its charge opened."""
+
+        def ask() -> Answer:
+            # A refused question was still sent (#2189).
+            if sent is not None:
+                sent()
+            self.counts[task] += 1
+            self.before_answer(task)
+            if self.refusal[0] is not None:
+                raise OpenRouterReviewerError(self.refusal[0])
+            return answer()
+
+        if self.prices is None:
+            return charged(charge, ask)
+        return charged(
+            charge, ask, worst_case=self.prices[task], cost=self.prices[task]
+        )
 
     def probe(self) -> OpenRouterAccountStatus:
         return OpenRouterAccountStatus(
@@ -118,13 +143,13 @@ class _Reviewer:
         packet: bytes,
         schema: bytes,
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> str:
-        self._asked("description_rewrite", sent)
         request = ContainedReviewRequest(
             instruction.decode(), packet.decode(), schema.decode()
         )
-        return canonical_json(
+        answer = canonical_json(
             {
                 "request_sha256": request.digest,
                 "result": {
@@ -133,21 +158,33 @@ class _Reviewer:
                 },
             }
         )
+        return self._asked("description_rewrite", charge, sent, lambda: answer)
 
-    def run(self, *args: Any, sent: Callable[[], object] | None = None) -> str:
+    def run(
+        self,
+        *args: Any,
+        charge: QuestionCharge,
+        sent: Callable[[], object] | None = None,
+    ) -> str:
         self.pictures.append(len(args[4]))
-        self._asked("cover_observation", sent)
-        return _observer_result(*args)
+        return self._asked(
+            "cover_observation", charge, sent, lambda: _observer_result(*args)
+        )
 
     def run_taste_judge(
         self,
         _profile: bytes,
         request: AdmittedTasteJudgeRequest,
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
-        self._asked("cover_taste_judge", sent)
-        return TasteJudgeReply(_taste_answer(request), True)
+        return self._asked(
+            "cover_taste_judge",
+            charge,
+            sent,
+            lambda: TasteJudgeReply(_taste_answer(request), True),
+        )
 
     def close(self) -> None:
         return None
@@ -196,6 +233,13 @@ class _Volume:
     # Reviewer access's daily limits on covers and descriptions (#2773).
     cover_daily_requests: int = 5_000
     description_daily_requests: int = 5_000
+    # Each task's price, as the reviewer's `prices` (ADR-0120).
+    prices: dict[str, int] | None = None
+    # What the reviewer does between a question and its answer (#3016).
+    before_answer: Callable[[str], None] = lambda _task: None
+    # The questions asked while the last composition's preparation read,
+    # before any background wake.
+    reading: int = 0
 
     @property
     def database(self) -> Path:
@@ -218,7 +262,12 @@ class _Volume:
             openrouter_factory=cast(
                 "OpenRouterFactory",
                 lambda _key, model: _Reviewer(
-                    model, self.counts, refusal=self.refusal, pictures=self.pictures
+                    model,
+                    self.counts,
+                    refusal=self.refusal,
+                    pictures=self.pictures,
+                    prices=self.prices,
+                    before_answer=self.before_answer,
                 ),
             ),
             clock=lambda: self.now,
@@ -250,9 +299,16 @@ class _Volume:
         )
 
     @contextmanager
-    def composed(self, *, kept: bool) -> Iterator[None]:
+    def composed(
+        self, *, kept: bool, steps: int | None = None, workers: int = 1
+    ) -> Iterator[None]:
         """Open the store and compose preparation over it; read every work
-        and run the background lane until it has nothing to do."""
+        and run the background lane until it has nothing to do. With
+        ``steps``, stop after that many preparation steps, as a process
+        stopped in the middle of a read, with no background wake. What the
+        reviewer was asked while preparation read is kept in ``reading``.
+        With more ``workers``, that many threads prepare at once after the
+        library was read, as the supervisor's lanes do."""
         repository = open_repository(self.database, cross_thread=True)
         recovery = composition.SQLiteProviderRecoveryStore.open(
             self.root / "provider-recovery.sqlite"
@@ -266,18 +322,34 @@ class _Volume:
             database_authority=repository.authority,
             provider_recovery=recovery,
             private_root=self.root / "private" if kept else None,
+            admission=repository.operation_admission,
         )
         try:
             pipeline = self._pipeline(repository, supervisor)
             pipeline.request("primary", "ebooks")
-            for _ in range(128):
+            if workers > 1:
+                assert pipeline.run_next(1)
+                with ThreadPoolExecutor(workers) as pool:
+                    lanes = [
+                        pool.submit(
+                            lambda: all(iter(lambda: pipeline.run_next(1), False))
+                        )
+                        for _ in range(workers)
+                    ]
+                assert all(lane.result() for lane in lanes)
+            for _ in range(128 if steps is None else steps):
                 if not pipeline.run_next(1):
                     break
             else:
-                pytest.fail("preparation did not settle")
+                if steps is None:
+                    pytest.fail("preparation did not settle")
+            self.reading = sum(self.counts.values())
+            if steps is not None:
+                yield
+                return
             background = cast(Any, supervisor)._background_wake
             for step in range(64):
-                if not background(NOW + step, lambda: None):
+                if not background(NOW + step, lambda: None, False):
                     break
             yield
         finally:
@@ -477,3 +549,43 @@ def prepared_volume[V: _Volume](
         repository.close()
     value.counts.clear()
     return value
+
+
+# Under a monthly limit (ADR-0120): the operations over the volume's own
+# database, a limit in whole dollars, and a question already paid for.
+def _access(volume: _Volume, act: Callable[[ReviewerAccessOperations], Any]) -> Any:
+    repository = open_repository(volume.database, cross_thread=True)
+    try:
+        return act(volume.access(repository))
+    finally:
+        repository.close()
+
+
+def _limit(volume: _Volume, dollars: int | None) -> Any:
+    view = _access(volume, lambda access: access.spending())
+    return _access(
+        volume, lambda access: access.set_monthly_limit(dollars, view.revision)
+    )
+
+
+def _spend(volume: _Volume, amount: int) -> None:
+    """A question the month already paid for, settled at ``amount``."""
+    repository = open_repository(volume.database, cross_thread=True)
+    try:
+        store = repository.reviewer_access_store()
+        opened = store.open_question(
+            "description_rewrite",
+            "openrouter",
+            "synthetic/other",
+            store.read()[0].revision,
+            volume.now,
+            5_000,
+            amount,
+            early=True,
+            exempt=True,
+        )
+        assert not isinstance(opened, str)
+        store.settle_question(opened.charge_id, amount)
+        repository._connection.commit()
+    finally:
+        repository.close()

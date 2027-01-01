@@ -24,6 +24,7 @@ stage holds no transaction: while it reads the library, a file or a source.
 from __future__ import annotations
 
 import hashlib
+import json
 import random
 import threading
 from collections.abc import Callable
@@ -36,10 +37,19 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
 )
+from mechanical_librarian.adapters.persistence.review_preparation import (
+    requeue_case_projection,
+)
 from mechanical_librarian.application.catalogue import (
     CatalogueEntry,
     TargetConnectionError,
 )
+from mechanical_librarian.application.configuration import ApplicationConfiguration
+from mechanical_librarian.application.metadata_policy import (
+    PolicyContentionError,
+    current_resolved_policy,
+)
+from mechanical_librarian.application.review_cases import AdmitReviewCase
 from mechanical_librarian.application.review_pipeline import (
     PipelineAction,
     PipelineProgress,
@@ -47,6 +57,10 @@ from mechanical_librarian.application.review_pipeline import (
     ReviewPipelineRepository,
     ReviewPreparationPipeline,
     ReviewPreparationSupervisor,
+)
+from mechanical_librarian.domain.metadata_policy import (
+    MetadataPolicyProfile,
+    resolve_policy,
 )
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.owner_settings import (
@@ -56,12 +70,13 @@ from mechanical_librarian.domain.owner_settings import (
 from mechanical_librarian.domain.preparation_presentation import (
     PreparationTrigger,
 )
-from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
+from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewAdmissionResult
 from tests.support.review_cases import _report
 
 CONNECTION: Final = "primary"
 LIBRARIES: Final = ("ebooks", "fiction", "poetry")
+SOURCE: Final = "inventaire"
 MATCHING_LEVELS: Final = ("identifier", "title_and_creator")
 POLLING_SECONDS: Final = 60
 # Far enough from zero that no step back reaches a time the store refuses.
@@ -98,6 +113,12 @@ OWNER_ACTS: Final = (
     "save_sources",
     "save_description",
     "save_covers",
+    "save_policy",
+    "save_policy",
+    "retry_policy",
+    "hand_back",
+    "confirm_automatic",
+    "confirm_automatic",
 )
 ACTS: Final = (
     *OWNER_ACTS,
@@ -171,10 +192,16 @@ class PreparationStoreModel:
     shelves: dict[str, dict[str, int]] = field(default_factory=dict)
     # Libraries the owner was told would be scanned, and are still owed it.
     owed: set[str] = field(default_factory=set)
+    # Libraries given the source by a save whose scan is not checked yet: at
+    # once, or at Resume when the save was made while paused (#1495).
+    gained: set[str] = field(default_factory=set)
+    # Cases projected since Automatic was last confirmed.
+    decided: set[str] = field(default_factory=set)
     paused: bool = False
     healthy: bool = False
     sources: int = 0
     discoveries: int = 0
+    policies: int = 0
     # The store's bytes at the last start that was checked.
     _started_from: bytes = b""
     _started_at: int = 0
@@ -394,6 +421,14 @@ class PreparationStoreModel:
     ) -> tuple[int, str, tuple[CatalogueEntry, ...]]:
         owed = library in self.owed
         self.owed.discard(library)
+        running = self.root._connection.execute(
+            "SELECT producer_fingerprint FROM review_preparation_scans "
+            "WHERE library_name=? AND state='discovering'",
+            (library,),
+        ).fetchone()
+        if running == (self._producer(library),):
+            # A scan left open through the save, even one paused, is this one.
+            self.gained.discard(library)
         outcome = self._pick(
             "same", "same", "changed", "changed", "gone", "back", "unread", "down"
         )
@@ -492,8 +527,16 @@ class PreparationStoreModel:
         if outcome == "down":
             raise TargetConnectionError("unavailable")
         store = cast(SQLiteMetadataReportRepository, repository)
+        report = MetadataReport.from_json(store.get(report_id))
+        # The product's own step, which stores the policy a library is prepared
+        # under the first time: Settings is the configuration it reads here.
+        policy = current_resolved_policy(
+            cast(ApplicationConfiguration, self.document), store, report.target.library
+        )
         proposal = evaluate_report(
-            MetadataReport.from_json(store.get(report_id)),
+            report,
+            policy.resolved_id,
+            dict(policy.destinations),
             derived_epoch=store.derived_epoch(),
         )
         store.publish_proposal(proposal)
@@ -503,9 +546,11 @@ class PreparationStoreModel:
         self, repository: ReviewPipelineRepository, proposal_set_id: str
     ) -> tuple[str, str | None]:
         store = cast(SQLiteMetadataReportRepository, repository)
+        # Through the product's own admission, which answers a proposal made
+        # before a policy save as stale rather than failing on it.
         result = ReviewAdmissionResult.from_json(
-            store.admit_review_case(
-                ProposalSet.from_json(store.get_proposal(proposal_set_id)), now=self.now
+            AdmitReviewCase(store, lambda _proposal: True).run(
+                proposal_set_id, now=self.now
             )
         )
         if result.status == "stale":
@@ -526,9 +571,12 @@ class PreparationStoreModel:
         assert action.review_case_id is not None
         store = cast(SQLiteMetadataReportRepository, repository)
         store.reconcile_case_level(action.review_case_id, self.now)
+        automatic = store.shadow_posture() == "automatic"
         outcome = store.persist_shadow_outcome(
             action.review_case_id, self.now, staged_action=action
         )
+        if automatic and outcome != "stale":
+            self.decided.add(action.review_case_id)
         return "stale" if outcome == "stale" else "complete"
 
     def _probe_connection(self, _connection: str) -> None:
@@ -623,6 +671,7 @@ class PreparationStoreModel:
     def _do_resume(self, _choice: int) -> None:
         self.process.supervisor.set_paused(False)
         self.paused = False
+        self._require_source_scans()
 
     def _do_dismiss(self, _choice: int) -> None:
         shown = self.root.preparation_presentation(self.now)
@@ -643,11 +692,12 @@ class PreparationStoreModel:
         wanted = names ^ {toggled}
         if not wanted:
             return
-        self._save({"libraries": _libraries(wanted)})
+        self._save({"libraries": _libraries(wanted, self._with_source() & wanted)})
         if toggled in wanted:
             self.owed.add(toggled)
         else:
             self.owed.discard(toggled)
+            self.gained.discard(toggled)
 
     def _do_save_matching(self, choice: int) -> None:
         self._save(
@@ -661,10 +711,42 @@ class PreparationStoreModel:
     def _do_save_unchanged(self, _choice: int) -> None:
         self._save({})
 
-    def _do_save_sources(self, _choice: int) -> None:
-        """A change of sources gives every library another producer."""
+    def _with_source(self) -> set[str]:
+        return {
+            library.name
+            for library in self.document.libraries
+            if library.provider_connections
+        }
+
+    def _do_save_sources(self, choice: int) -> None:
+        """Tick the source for a library, or untick it; one choice in three does
+        so for all of them. Every library then has another producer."""
         self.sources += 1
-        self._save({})
+        names = {library.name for library in self.document.libraries}
+        chosen = names if choice % 3 == 0 else {self._library(choice)}
+        before = self._with_source()
+        after = before ^ chosen
+        self._save({"libraries": _libraries(names, after)})
+        self.owed |= after - before
+        self.gained = (self.gained | (after - before)) & after
+        if not self.paused:
+            self._require_source_scans()
+
+    def _require_source_scans(self) -> None:
+        """Each library given the source has a scan open under its new producer."""
+        for library in sorted(self.gained):
+            # No public read gives the producer a scan runs under.
+            latest = self.root._connection.execute(
+                "SELECT state,producer_fingerprint FROM review_preparation_scans "
+                "WHERE library_name=? ORDER BY requested_at DESC,scan_id DESC LIMIT 1",
+                (library,),
+            ).fetchone()
+            if latest is None or latest not in {
+                (state, self._producer(library))
+                for state in ("queued", "discovering", "processing")
+            }:
+                raise self._failure(f"{library} gained a source and has {latest}")
+        self.gained.clear()
 
     def _do_save_description(self, _choice: int) -> None:
         advice = self.document.description_advice
@@ -675,6 +757,77 @@ class PreparationStoreModel:
     def _do_save_covers(self, _choice: int) -> None:
         covers = self.document.cover_preferences
         self._save({"cover_preferences": {"prefer_edition": not covers.prefer_edition}})
+
+    def _do_save_policy(self, _choice: int) -> None:
+        """Save another Metadata policy: every current book is projected again."""
+        self.policies += 1
+        base = MetadataPolicyProfile.builtin()
+        profile = MetadataPolicyProfile.create(
+            f"Policy {self.policies}", dict(base.options), dict(base.destinations)
+        )
+        active, generation = self.root._connection.execute(
+            "SELECT active_policy_id,generation FROM metadata_policy_state"
+        ).fetchone()
+        self.root.create_metadata_policy_draft(profile.canonical_json)
+        try:
+            self.root.activate_metadata_policy(
+                profile.policy_id,
+                active,
+                tuple(
+                    (library, resolved.resolved_id, resolved.canonical_json)
+                    for library in sorted(
+                        configured.name for configured in self.document.libraries
+                    )
+                    for resolved in (resolve_policy(profile, library),)
+                ),
+                self.now,
+                expected_active_generation=generation,
+            )
+        except PolicyContentionError as error:
+            # The books of the last policy are still being projected.
+            if error.condition != "processing":
+                raise
+
+    def _do_confirm_automatic(self, _choice: int) -> None:
+        """Turn Automatic on, or go back to Preview, as Settings does."""
+        names = tuple(sorted(library.name for library in self.document.libraries))
+        if self.root.shadow_posture() == "automatic":
+            self.root.enter_shadow_preview(self.now, names)
+            self.decided.clear()
+            return
+        transition = self.root.metadata_policy_transition()
+        if transition is not None and transition.state == "completed":
+            self.root.activate_qualified_automatic(self.now)
+
+    def _do_retry_policy(self, _choice: int) -> None:
+        """Retry the books the last policy save skipped, as its notice offers."""
+        transition = self.root.metadata_policy_transition()
+        if (
+            transition is not None
+            and transition.state == "completed_with_failures"
+            and transition.generation > 1
+        ):
+            self.root.retry_metadata_policy_transition(
+                transition.transition_id, self.now
+            )
+
+    def _do_hand_back(self, choice: int) -> None:
+        """Give a field back to Automatic, which projects its book again.
+
+        Only the projection's own request runs: the model records no answer of
+        the owner's to give back.
+        """
+        cases = self.root._connection.execute(
+            "SELECT review_case_id FROM review_preparation_work "
+            "WHERE state='complete' AND review_case_id IS NOT NULL "
+            "AND library_name IN (SELECT value FROM json_each(?)) ORDER BY work_id",
+            (json.dumps([library.name for library in self.document.libraries]),),
+        ).fetchall()
+        if cases:
+            with self.root._connection:
+                requeue_case_projection(
+                    self.root._connection, cases[choice % len(cases)][0], self.now
+                )
 
     def _save(self, change: dict[str, object]) -> None:
         """Save Settings and put a new generation in front of the store.
@@ -775,7 +928,33 @@ class PreparationStoreModel:
         checked = self.root.owner_settings_store().read().matching_check
         if checked is None or checked.checking:
             raise self._failure(f"Book matching is still being checked: {checked}")
+        self._require_current_policy()
         self._require_next_start()
+
+    def _require_current_policy(self) -> None:
+        """The last policy save finished, no book in Review is under another, and
+        Automatic, once confirmed, has decided each of them."""
+        transition = self.root.metadata_policy_transition()
+        if transition is not None and transition.state == "processing":
+            raise self._failure(f"a policy save never finished: {transition}")
+        # What a case was proposed under is the contract; no public read names it.
+        cases = self.root._connection.execute(
+            "SELECT current.library_name,current.item_id,"
+            "json_extract(proposal.document,'$.resolved_policy_id'),"
+            "current.review_case_id "
+            "FROM current_review_packages current JOIN proposal_sets proposal "
+            "ON proposal.proposal_set_id=current.proposal_set_id "
+            "WHERE current.review_case_id IS NOT NULL"
+        ).fetchall()
+        configured = {library.name for library in self.document.libraries}
+        automatic = self.root.shadow_posture() == "automatic"
+        for library, item, policy, case_id in cases:
+            if library in configured and policy != self.root.current_resolved_policy_id(
+                library
+            ):
+                raise self._failure(f"{item} is in Review under a replaced policy")
+            if automatic and library in configured and case_id not in self.decided:
+                raise self._failure(f"{item} was never decided in Automatic")
 
     def _states(self) -> dict[str, PipelineProgress | None]:
         progresses, _paused = self.process.pipeline.status()
@@ -804,14 +983,16 @@ def run(path: Path, steps: tuple[Step, ...]) -> PreparationStoreModel:
     return model
 
 
-def _libraries(names: set[str] | tuple[str, ...]) -> list[dict[str, object]]:
+def _libraries(
+    names: set[str] | tuple[str, ...], with_source: set[str]
+) -> list[dict[str, object]]:
     return [
         {
             "name": name,
             "connection": CONNECTION,
             "library_id": f"lib-{name}",
             "media_kind": "ebook",
-            "provider_connections": [],
+            "provider_connections": [SOURCE] if name in with_source else [],
             "mount": name,
         }
         for name in sorted(names)
@@ -826,7 +1007,8 @@ def _settings(revision: int, libraries: tuple[str, ...]) -> OwnerSettingsDocumen
             "connections": [
                 {"name": CONNECTION, "endpoint": "https://library.example.invalid"}
             ],
-            "libraries": _libraries(libraries),
+            "providers": [{"name": SOURCE, "adapter": SOURCE, "enabled": True}],
+            "libraries": _libraries(libraries, set()),
         }
     )
 

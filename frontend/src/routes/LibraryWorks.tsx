@@ -1,6 +1,7 @@
+import { useWorkDrafts } from '../sessionDraft'
 import { useLayoutEffect, useRef } from 'react'
 import type { ComponentPropsWithRef, RefObject, SyntheticEvent } from 'react'
-import { Link, createLink } from '@tanstack/react-router'
+import { Link, createLink, useNavigate } from '@tanstack/react-router'
 
 import { BuildMismatchError } from '../api/http'
 import type {
@@ -102,7 +103,26 @@ const providerSummary = (outcomes: readonly ProviderOutcomeView[]) => {
     .join(' · ')
 }
 
-// The lens links, in one row that scrolls sideways.
+const shownLenses = (search: LibrarySearch, newCount: number): readonly LibraryLens[] => [
+  'all',
+  ...(newCount > 0 || search.lens === 'new' ? ['new' as const] : []),
+  'flagged',
+  'needs_attention',
+  'no_attention_needed',
+  'not_matched',
+  'preparation_failed',
+]
+
+const lensSearch = (search: LibrarySearch, lens: LibraryLens): LibrarySearch => ({
+  lens,
+  ...(search.q ? { q: search.q } : {}),
+  ...(search.preview ? { preview: search.preview } : {}),
+  ...(search.work ? { work: search.work } : {}),
+  ...(search.field ? { field: search.field } : {}),
+  ...(search.preparation ? { preparation: search.preparation } : {}),
+})
+
+// The desktop lens links, in one row that scrolls sideways.
 const LibraryLenses = ({
   search,
   newCount,
@@ -179,28 +199,11 @@ const LibraryLenses = ({
   }, [search.lens, newShown])
   return (
     <nav className="lenses" aria-label="Library lenses" ref={lensRow}>
-      {(
-        [
-          'all',
-          ...(newShown ? (['new'] as const) : []),
-          'flagged',
-          'needs_attention',
-          'no_attention_needed',
-          'not_matched',
-          'preparation_failed',
-        ] as const
-      ).map((lens) => (
+      {shownLenses(search, newCount).map((lens) => (
         <LensLink
           key={lens}
           to="/library"
-          search={{
-            lens,
-            ...(search.q ? { q: search.q } : {}),
-            ...(search.preview ? { preview: search.preview } : {}),
-            ...(search.work ? { work: search.work } : {}),
-            ...(search.field ? { field: search.field } : {}),
-            ...(search.preparation ? { preparation: search.preparation } : {}),
-          }}
+          search={lensSearch(search, lens)}
           preload="intent"
           onPointerEnter={() => lensIntent(lens)}
           onFocus={() => lensIntent(lens)}
@@ -309,9 +312,16 @@ const LibraryWorkRow = ({
   lens: LibraryLens
   selectedWorkRow: boolean
   retained: boolean
-  select: (work: LibraryWorkView) => Promise<void>
+  select: (work: LibraryWorkView, field: string | undefined) => Promise<void>
   workIntent: (work: LibraryWorkView) => void
 }) => {
+  const draftFields = useWorkDrafts(work.reviewCaseId)
+  const pendingDraft =
+    draftFields.length === 1 && draftFields[0] === 'title'
+      ? 'Title draft'
+      : draftFields.length
+        ? 'Unsaved draft'
+        : null
   const needsAttention = work.attentionCount > 0
   // A published report is not a failure. The row for a work
   // that stopped before producing one has nothing to open and
@@ -388,6 +398,7 @@ const LibraryWorkRow = ({
           >
             {status}
           </StatusPill>
+          {pendingDraft ? <StatusPill tone="notice">{pendingDraft}</StatusPill> : null}
           {pinned ? <StatusPill>{pinned}</StatusPill> : null}
           {work.link ? (
             <StatusPill id={linkId} tone={linkTone(work.link.state)}>
@@ -442,11 +453,12 @@ const LibraryWorkRow = ({
             className={`library-work-row${selectedWorkRow ? ' active' : ''}`}
             aria-current={selectedWorkRow ? 'true' : undefined}
             aria-disabled={retained || undefined}
-            aria-label={`${work.title}. ${authorLine(work)}. ${origin}. ${status}${pinned ? `. ${pinned}` : ''}`}
+            aria-label={`${work.title}. ${authorLine(work)}. ${origin}. ${status}${pendingDraft ? `. ${pendingDraft}` : ''}${pinned ? `. ${pinned}` : ''}`}
             aria-describedby={
               [preparationId, summaryId, flagsId, linkId].filter(Boolean).join(' ') || undefined
             }
-            onClick={() => void select(work)}
+            data-work-row={work.workId}
+            onClick={() => void select(work, draftFields[0])}
             onPointerEnter={() => workIntent(work)}
             onFocus={() => workIntent(work)}
           >
@@ -540,6 +552,58 @@ const WorksNotLoaded = ({
   )
 }
 
+/** Where a compact list was left for a work: its scope, scroll position and row. */
+export interface ListPosition {
+  list: string
+  top: number
+  workId: string
+}
+
+// Own the compact list's round trip independently of row rendering.
+const useCompactListReturn = (
+  search: LibrarySearch,
+  select: (work: LibraryWorkView, field?: string) => Promise<void>,
+  // Library holds the position: opening Attention unmounts this list.
+  returnPositionRef: RefObject<ListPosition | null>,
+) => {
+  const column = useRef<HTMLElement>(null)
+  const mounted = useRef(false)
+  const listIdentity = JSON.stringify([search.lens, search.q, search.cursor])
+  const selection = search.preview ?? search.work ?? search.preparation
+  // Keep the list's exact position and originating row for both Back to works
+  // and browser Back. A different filter or page has no claim on it, and nor
+  // has a list that Attention gives way to with no work open.
+  useLayoutEffect(() => {
+    const returning = mounted.current
+    mounted.current = true
+    const kept = returnPositionRef.current
+    if (!kept || selection) return
+    returnPositionRef.current = null
+    if (!returning || kept.list !== listIdentity) return
+    let restoreFrame = 0
+    const frame = requestAnimationFrame(() => {
+      restoreFrame = requestAnimationFrame(() => {
+        const row = Array.from(
+          column.current?.querySelectorAll<HTMLElement>('[data-work-row]') ?? [],
+        ).find((item) => item.dataset.workRow === kept.workId)
+        if (!row?.getClientRects().length) return
+        row.focus({ preventScroll: true })
+        window.scrollTo({ top: kept.top })
+      })
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+      cancelAnimationFrame(restoreFrame)
+    }
+  }, [listIdentity, selection, returnPositionRef])
+  const selectFromList = (work: LibraryWorkView, field: string | undefined) => {
+    if (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 1024px)').matches)
+      returnPositionRef.current = { list: listIdentity, top: window.scrollY, workId: work.workId }
+    return select(work, field)
+  }
+  return { column, selectFromList }
+}
+
 /**
  * Library's works column: the preparation summary, the count, the lenses, the
  * search, the works themselves with their empty and failed states, and the
@@ -568,12 +632,15 @@ export const LibraryWorks = ({
   runSearch,
   submitSearch,
   select,
+  returnPositionRef,
   movePage,
   lensIntent,
   workIntent,
   pageIntent,
 }: {
   search: LibrarySearch
+  /** Where the compact list was left, kept while Attention replaces it. */
+  returnPositionRef: RefObject<ListPosition | null>
   data: LibraryView | undefined
   works: readonly LibraryWorkView[]
   /** `data` is the previous key's result, shown busy until the URL's own read settles. */
@@ -598,16 +665,18 @@ export const LibraryWorks = ({
   queryText: string
   runSearch: (value: string) => void
   submitSearch: (event: SyntheticEvent<HTMLFormElement, SubmitEvent>) => void
-  select: (work: LibraryWorkView) => Promise<void>
+  select: (work: LibraryWorkView, field?: string) => Promise<void>
   movePage: (cursor: string | undefined) => void
   lensIntent: (lens: LibrarySearch['lens']) => void
   workIntent: (work: LibraryWorkView) => void
   pageIntent: (cursor: string | undefined) => void
 }) => {
+  const navigate = useNavigate({ from: '/library' })
   const searchInput = useRef<HTMLInputElement>(null)
   const worksHeading = useRef<HTMLHeadingElement>(null)
+  const { column, selectFromList } = useCompactListReturn(search, select, returnPositionRef)
   return (
-    <section className="library-works" aria-labelledby="library-works-title">
+    <section className="library-works" aria-labelledby="library-works-title" ref={column}>
       {presentation ? (
         <PreparationSummary
           presentation={presentation}
@@ -631,15 +700,38 @@ export const LibraryWorks = ({
         />
       </div>
       <LibraryLenses search={search} newCount={summaryCounts?.new ?? 0} lensIntent={lensIntent} />
-      <ListSearch
-        id="library-query"
-        label="Search title, author, identifier, library, or format"
-        placeholder="Search works…"
-        value={queryText}
-        onChange={runSearch}
-        onSubmit={submitSearch}
-        inputRef={searchInput}
-      />
+      <div className="library-search-filters">
+        <ListSearch
+          id="library-query"
+          label="Search title, author, identifier, library, or format"
+          placeholder="Search works…"
+          value={queryText}
+          onChange={runSearch}
+          onSubmit={submitSearch}
+          inputRef={searchInput}
+        />
+        <label className="library-lens-picker">
+          <span className="sr-only">Filter works</span>
+          <select
+            value={search.lens}
+            onChange={(event) => {
+              const lens = shownLenses(search, summaryCounts?.new ?? 0).find(
+                (value) => value === event.target.value,
+              )
+              if (lens) void navigate({ search: lensSearch(search, lens), resetScroll: false })
+            }}
+          >
+            {shownLenses(search, summaryCounts?.new ?? 0).map((lens) => (
+              <option key={lens} value={lens}>
+                {lensLabels[lens]}
+                {lens === 'new' && summaryCounts?.new
+                  ? ` (${summaryCounts.new.toLocaleString('en-US')})`
+                  : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
       <div className="library-work-list" aria-busy={retained || undefined}>
         {!data ? (
           <WorksNotLoaded failed={failed} error={error} retry={retry} worksHeading={worksHeading} />
@@ -693,7 +785,7 @@ export const LibraryWorks = ({
                     (search.preview === work.reviewCaseId || openRow?.workId === work.workId))
               }
               retained={retained}
-              select={select}
+              select={selectFromList}
               workIntent={workIntent}
             />
           ))

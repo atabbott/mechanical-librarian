@@ -1,7 +1,7 @@
-import { invalidateForegroundQueries } from '../queryWork'
+import { invalidateBackgroundQueries, invalidateForegroundQueries } from '../queryWork'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { useMutation } from '@tanstack/react-query'
-import { useNavigate, useRouter, useRouterState } from '@tanstack/react-router'
+import { Link, useNavigate, useRouter, useRouterState } from '@tanstack/react-router'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   AmbiguousMutationError,
@@ -13,26 +13,28 @@ import {
 import type {
   ActivityCommandPath,
   ActivityEventView,
-  ActivityLibraryView,
   ActivitySearch,
   ActivityView,
 } from '../api/http'
 import { activityOutcome, ledgerRows } from '../activityState'
 import { Button } from '../components/Button'
+import { SegmentedControl } from '../components/SegmentedControl'
 import { StatusPill } from '../components/StatusPill'
 import { UpgradeNotice } from '../components/UpgradeNotice'
 import { Dropdown } from '../components/Dropdown'
 import { useRouteReadyFocus } from '../focus'
-import { destinationLabel, destinationPhrase, writeHoldReasons, writeHoldSubject } from '../labels'
+import { destinationLabel, writeHoldReasons, writeHoldSubject } from '../labels'
 import { useLibraryName } from '../libraryNames'
 import {
+  confirmedReadiness,
   consentBasis,
-  destinationReason,
+  preparedChanges,
   readWriteConsent,
   writesEnabled,
   writesOffSentence,
 } from '../writeConsent'
 import {
+  activityQuery,
   activityRoute,
   normalizeActivitySearch,
   PreparationNotice,
@@ -49,11 +51,14 @@ import {
 } from '../activityLabels'
 import { ActivityEventRow, PageJump, RowTime } from './ActivityLedgerRow'
 import { ActivityStatusCopy, ProviderRecoveryPanel, writesFailingPill } from './ActivityStatus'
-import { activityPauseCopy } from '../reviewerPauses'
-import { activityLimitCopy, dailyLimitPill, useHoldingLimits } from '../reviewerLimits'
+import { useReviewerConditions } from '../reviewerConditions'
+import { runWorks } from '../providerThrottling'
 import { focusAfterRetry } from '../focusAfterRetry'
 import { readinessUnavailableCopy } from './ActivityPermissionCheck'
+import { ActivityWriteSummary } from './ActivityWriteSummary'
 import { ActivityWritePermissions } from './ActivityWritePermissions'
+import { ActivityFilters } from './ActivityFilters'
+import type { ActivitySearchUpdate } from './ActivityFilters'
 import { ActivityLibraryProgress } from './ActivityLibraryProgress'
 import type { PermissionCheck } from './ActivityPermissionCheck'
 // The activity response is validated into `ActivityDisplayView` at the
@@ -63,22 +68,21 @@ import type { PermissionCheck } from './ActivityPermissionCheck'
 class ConsentBasisChanged extends Error {}
 class ConsentBasisUnavailable extends Error {}
 class ConsentBasisStale extends Error {}
-const typeOptions = [
-  { id: 'all', label: 'All' },
-  { id: 'review', label: 'Your choices' },
-  { id: 'metadata', label: 'Automatic choices' },
-  { id: 'policy', label: 'Policy changes' },
-  { id: 'safety', label: 'Holds and retries' },
-] as const
-type ActivitySearchUpdate = Partial<Omit<ActivitySearch, 'q'>> & { q?: string | undefined }
 const locationIdentity = (location: { href: string; state: { __TSR_key?: string } }) =>
   `${location.href}\u0000${location.state.__TSR_key ?? ''}`
 export default function ActivityPage({ initial }: { initial: ActivityView }) {
-  const { http, queryClient } = useReviewContext()
+  const { http, queryClient, updates } = useReviewContext()
   const router = useRouter()
   const navigate = useNavigate({ from: activityRoute.fullPath })
   const search = activityRoute.useSearch()
   const resolvedLocation = useRouterState({ select: (state) => state.resolvedLocation })
+  const hash = useRouterState({ select: (state) => state.location.hash })
+  const view =
+    hash === 'activity-consent'
+      ? 'permissions'
+      : hash === 'activity-library-progress'
+        ? 'progress'
+        : 'events'
   const [queryText, setQueryText] = useState(search.q ?? '')
   const queryCommit = useRef<number | null>(null)
   const queryDraftVersion = useRef(0)
@@ -195,24 +199,21 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
       if (outer !== null) cancelAnimationFrame(outer)
       if (inner !== null) cancelAnimationFrame(inner)
     }
-  }, [focusRequest, search.eventType, search.page, search.pageSize, search.q, search.rangeDays])
+  }, [
+    focusRequest,
+    search.eventType,
+    search.page,
+    search.pageSize,
+    search.q,
+    search.rangeDays,
+    search.result,
+  ])
   const routeIdentity = 'activity'
   useRouteReadyFocus(routeIdentity)
   const live = useLiveStream() === 'live'
   const query = useQuery({
-    queryKey: [
-      'activity',
-      search.q ?? null,
-      search.eventType,
-      search.rangeDays,
-      search.page,
-      search.pageSize,
-    ],
-    queryFn: (queryContext) =>
-      http.getActivity(search, queryContext.signal, queryWorkClass(queryContext)),
+    ...activityQuery(http, search),
     initialData: initial,
-    staleTime: 4_000,
-    retry: false,
     // Five seconds was the only reason a write that started between polls ever
     // became visible. It survives as the fallback for a stream that is down;
     // while one is up, the write lane announces each transition itself (#641).
@@ -226,10 +227,16 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   )
   const throttled = throttles.length > 0
   const throttleRemedy = throttles.some((entry) => entry.remedy !== null)
-  // A reviewer service out of credit is said after a limiting source (#2279).
-  const reviewerPause = activityPauseCopy(preparation?.reviewer_pauses ?? [], new Date())
   const connectionConditions = preparation?.connections ?? []
   const connection = connectionConditions.find((item) => item.state !== 'recovered')
+  // A paused or held run keeps its active libraries, but nothing is running.
+  const running =
+    preparation?.active === true &&
+    !preparation.recovery_required &&
+    !preparation.paused &&
+    preparation.presentation?.state !== 'blocked' &&
+    !connection
+  const preparing = runWorks(preparation)
   const ledger = data.ledger
   const rows = ledgerRows(data.events)
   const eventsElement = useRef<HTMLDivElement | null>(null)
@@ -281,6 +288,15 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   const unrecognisedFilter = search.filter === 'unrecognised'
   const [filterNotice, setFilterNotice] = useState('')
   useEffect(() => {
+    if (resolvedLocation?.hash !== 'activity-ledger-title' || !search.result) return
+    const frame = requestAnimationFrame(() => {
+      const heading = document.getElementById('activity-ledger-title')
+      heading?.focus({ preventScroll: true })
+      heading?.scrollIntoView({ block: 'start' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [resolvedLocation, search.result])
+  useEffect(() => {
     const frame = requestAnimationFrame(() =>
       setFilterNotice(
         unrecognisedFilter ? 'That activity filter is not recognised. Showing all events.' : '',
@@ -299,7 +315,10 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     queryKey: ['activity-permissions', permissionRequest],
     queryFn: async (context): Promise<PermissionCheck> => {
       const [readiness, policy] = await Promise.all([
-        http.getActivityPermissionReadiness(context.signal, queryWorkClass(context)),
+        confirmedReadiness(
+          () => http.getActivityPermissionReadiness(context.signal, queryWorkClass(context)),
+          context.signal,
+        ),
         http.getPolicyState(context.signal, queryWorkClass(context)),
       ])
       return {
@@ -365,7 +384,9 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     consentBasis(data, draft.check.policyId) !== draft.check.basis
   )
     discardChangedDraft()
+  const discardedRef = useRef(discarded)
   useEffect(() => {
+    discardedRef.current = discarded
     if (!discarded) return
     // Focus that was in the panel, or fell when its controls unmounted, goes to
     // the one control that can start the next check.
@@ -389,17 +410,131 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     })
     return () => cancelAnimationFrame(frame)
   }, [query.isFetching])
+  // Preparing a change announces no activity, so while a checked library has
+  // none, preparation's own updates have Activity read again, at most once in
+  // five seconds (#2995). So does the check itself, once: a change prepared
+  // while it ran announced itself before anything here listened.
+  const awaitingFirstChange =
+    consentOpen &&
+    permission?.configured_libraries.some((item) => preparedChanges(item) === 0) === true
+  const checkedAt = draft?.checkedAt
+  useEffect(() => {
+    if (!updates || !awaitingFirstChange || checkedAt === undefined) return
+    let timer: number | null = null
+    const readSoon = () => {
+      timer ??= window.setTimeout(() => {
+        timer = null
+        if (document.visibilityState !== 'hidden')
+          void invalidateBackgroundQueries(queryClient, { queryKey: ['activity'] })
+      }, 5_000)
+    }
+    readSoon()
+    const stop = updates.subscribe((update) => {
+      if (update.topic === 'preparation' || update.topic === 'library') readSoon()
+    })
+    return () => {
+      stop()
+      if (timer !== null) window.clearTimeout(timer)
+    }
+  }, [awaitingFirstChange, checkedAt, queryClient, updates])
+  // A library with nothing prepared when it was checked can't be ticked. Once
+  // Activity shows its first prepared change, the check runs again by itself,
+  // once for each library until the owner presses it (#2995).
+  const recounted = useRef(new Set<string>())
+  useEffect(() => {
+    if (!draft || permissionRequest === null || permissions.isFetching) return
+    if (query.dataUpdatedAt <= draft.checkedAt) return
+    const empty = new Set(
+      draft.check.configured_libraries
+        .filter((item) => preparedChanges(item) === 0)
+        .map((item) => item.library),
+    )
+    const prepared = data.configured_libraries
+      .filter((item) => preparedChanges(item) > 0 && empty.has(item.library))
+      .map((item) => item.library)
+      .filter((library) => !recounted.current.has(library))
+    if (!prepared.length) return
+    const frame = requestAnimationFrame(() => {
+      for (const library of prepared) recounted.current.add(library)
+      setPermissionRequest(++nextPermissionRequest.current)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [data, draft, permissionRequest, permissions.isFetching, query.dataUpdatedAt])
   const checkPermissions = () => {
     openingPermissionCheck.current = false
+    recounted.current.clear()
     setDiscarded(null)
     setPermissionRequest(++nextPermissionRequest.current)
+  }
+  const openView = (hash: string) => {
+    if (queryCommit.current !== null) {
+      window.clearTimeout(queryCommit.current)
+      queryCommit.current = null
+    }
+    ++focusVersion.current
+    pendingLocalNavigations.current.push({ q: queryText, draftVersion: queryDraftVersion.current })
+    void navigate({
+      search: (current) => {
+        const next = { ...current }
+        if ((current.q ?? '') !== queryText) next.page = 1
+        if (queryText) next.q = queryText
+        else delete next.q
+        return next
+      },
+      hash,
+      resetScroll: false,
+      hashScrollIntoView: false,
+    })
   }
   const openConsentReview = () => {
     consentTrigger.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null
-    setConsentOpen(true)
-    checkPermissions()
+    openView('activity-consent')
   }
+  const closedReview = useRef(false)
+  const entered = useRef(false)
+  useEffect(
+    () => () => {
+      entered.current = false
+    },
+    [],
+  )
+  useEffect(() => {
+    if (view !== 'permissions') return
+    const frame = requestAnimationFrame(() => {
+      setConsentOpen(true)
+      // A cleared selection says why and asks for the next check; starting one
+      // here would leave its result behind that sentence.
+      if (!openingPermissionCheck.current && !discardedRef.current)
+        setPermissionRequest((current) => current ?? ++nextPermissionRequest.current)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [view])
+  useEffect(() => {
+    const arriving = !entered.current
+    entered.current = true
+    if (closedReview.current) {
+      closedReview.current = false
+      return
+    }
+    // Back to Events carries no hash. Only focus the closed view dropped moves.
+    if (
+      view === 'events' &&
+      !router.state.location.hash &&
+      (arriving || document.activeElement !== document.body)
+    )
+      return
+    const target =
+      view === 'permissions'
+        ? 'activity-consent'
+        : view === 'progress'
+          ? 'activity-library-progress'
+          : 'activity-ledger-title'
+    // The selected view is already mounted. Focus it before an interaction
+    // can move focus elsewhere; a delayed frame could undo that newer action.
+    // The shell and route-ready callbacks preserve focus moved into this view.
+    document.getElementById(target)?.focus({ preventScroll: true })
+  }, [view, router])
   useEffect(() => {
     if (!consentOpen) return
     const section = document.getElementById('activity-consent')
@@ -407,6 +542,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     section?.scrollIntoView({ block: 'nearest' })
   }, [consentOpen])
   const closeConsentReview = (succeeded = false) => {
+    closedReview.current = router.state.location.hash === 'activity-consent'
     openingPermissionCheck.current = false
     setConsentOpen(false)
     setDiscarded(null)
@@ -420,7 +556,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
         trigger?.isConnected && !trigger.matches(':disabled')
           ? trigger
           : document.querySelector<HTMLElement>(
-              succeeded ? '.cm-activity-route > .activity-command-status' : '[data-route-focus]',
+              succeeded ? '.cm-activity-route > .activity-command-status' : '[data-consent-entry]',
             )
       target?.focus({ preventScroll: true })
       if (target !== trigger) target?.scrollIntoView({ block: 'nearest' })
@@ -432,10 +568,6 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   const enabled = data.enabled_libraries
   const capability = (library: string) =>
     permission?.capabilities.find((item) => item.library === library)
-  // What permission would write, as the review's library line says: a change
-  // an earlier version decided is never written, so it offers nothing (#1261).
-  const preparedCount = (library: ActivityLibraryView) =>
-    (library.prepared?.total ?? 0) - (library.prepared?.stale_manifest ?? 0)
   const consentCandidates = configured.filter((item) =>
     (capability(item.library)?.destinations ?? []).some(
       (destination) => destination.state === 'allowed' && !destination.consented,
@@ -447,7 +579,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
       permission?.backup_ready === true &&
       !connection &&
       ['allowed', 'partially_allowed'].includes(state) &&
-      preparedCount(item) > 0
+      preparedChanges(item) > 0
     )
   })
   const selectableNames = new Set(selectable.map((item) => item.library))
@@ -489,8 +621,8 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     retry: false,
     // A new command starts silent, so even an identical outcome is announced.
     onMutate: () => setStatus(''),
-    onSuccess: async () => {
-      closeConsentReview(true)
+    onSuccess: async (_result, command) => {
+      if (command.path === 'activity/consent') closeConsentReview(true)
       setStatus('The change was made.')
       await invalidateForegroundQueries(queryClient, { queryKey: ['activity'] })
     },
@@ -520,7 +652,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
         await invalidateForegroundQueries(queryClient, { queryKey: ['activity'] })
         return
       }
-      discardPermissions()
+      if (command.path === 'activity/consent') discardPermissions()
       if (
         error instanceof AmbiguousMutationError ||
         error instanceof BuildMismatchError ||
@@ -557,10 +689,24 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   const commandStatusRef = useRef<HTMLParagraphElement>(null)
   const pageHeading = useRef<HTMLElement>(null)
   useEffect(() => {
-    if (!mutation.isError || !status) return
-    commandStatusRef.current?.focus({ preventScroll: true })
-    commandStatusRef.current?.scrollIntoView({ block: 'center' })
-  }, [mutation.isError, status])
+    const target = commandStatusRef.current
+    if (!status || !target) return
+    // A native disabled command can drop focus to body while it runs. On
+    // success, recover only that lost focus, never a newer choice or a status
+    // inside controls closed by switching views. Consent has its own handoff.
+    if (
+      !mutation.isError &&
+      (!mutation.isSuccess ||
+        mutation.variables.path === 'activity/consent' ||
+        document.activeElement !== document.body ||
+        target.closest('details:not([open]), [hidden]'))
+    )
+      return
+    // Switching views closes Write controls; a failure inside them still shows.
+    target.closest('details')?.setAttribute('open', '')
+    target.focus({ preventScroll: true })
+    target.scrollIntoView({ block: 'center' })
+  }, [mutation.isError, mutation.isSuccess, mutation.variables?.path, status])
   const selectedGrants = selectable.flatMap((library) => {
     const name = library.library
     return selected.has(name)
@@ -600,6 +746,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     if (resetsPage) requestedPage.current = 1
     const base: ActivitySearch = {
       eventType: next.eventType ?? search.eventType,
+      ...(search.result && !Object.hasOwn(next, 'eventType') ? { result: search.result } : {}),
       rangeDays: next.rangeDays ?? search.rangeDays,
       pageSize: next.pageSize ?? search.pageSize,
       page: resetsPage ? 1 : (next.page ?? 1),
@@ -629,14 +776,17 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
       changeSearch({ q: value || undefined }, 'search')
     }, 150)
   }
-  const clearFilters = () => {
+  const resetQuery = () => {
     ++queryDraftVersion.current
     if (queryCommit.current !== null) {
       window.clearTimeout(queryCommit.current)
       queryCommit.current = null
     }
     setQueryText('')
-    changeSearch({ q: undefined, eventType: 'all' }, 'clear-filters')
+  }
+  const clearFilters = () => {
+    resetQuery()
+    changeSearch({ q: undefined, eventType: 'all' }, 'events')
   }
   const goToPage = (target: number | ((page: number) => number), focusKey?: string) => {
     const requested = typeof target === 'function' ? target(requestedPage.current) : target
@@ -656,6 +806,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     // filter flag along with the notice it raised.
     const next: ActivitySearch = {
       eventType: search.eventType,
+      ...(search.result ? { result: search.result } : {}),
       rangeDays: search.rangeDays,
       pageSize: search.pageSize,
       page: clamped,
@@ -694,8 +845,8 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   const enabling = mutation.isPending && mutation.variables.path === 'activity/consent'
   // Library states the same offer compactly, from this same reading, so the two
   // routes into the decision can never disagree about it (#639).
-  // A lapse is stated by Settings name; the live card waits for that read so
-  // it is announced once (#1370).
+  // A lapse is stated by Settings name; the summary announces nothing until
+  // that read settles, so it is announced once (#1370).
   // Every library is named as Settings names it: in the ledger, the consent
   // card, permission review and the authority controls alike (#1286).
   const names = useLibraryName(
@@ -728,22 +879,20 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     // permission given now covers the work preparation is still finding.
     connectionUnavailable: Boolean(connection),
   })
-  const offer = consent.scopes
   // Beside a library that holds permission, writes are off only for the ones
   // still waiting, so the heading says which is which (#1286).
   const writesOff = writesOffSentence(
     permission ? { ...data, ...permission } : data,
     enabled.map((item) => item.library),
     names.name,
+    data.paused,
   )
   // A library that already writes makes the off line say "Nothing else", as
   // Library's write notice does.
   const writing = (permission ?? data).capabilities.some((item) =>
     item.destinations.some(writesEnabled),
   )
-  const offeredChanges = consent.changes
   const consentState = consent.state
-  const consentBlocked = consent.blocked
   const consentActionable = consent.actionable
   // One reading of "prepared work is waiting on the owner", shared by the
   // masthead pill, the status panel and the current waiting item. #639 asks
@@ -754,10 +903,10 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   // Guarded work continues automatically only while some library holds write
   // permission; with none, the status says writes are off and why (#1370).
   const writesHeld = enabled.length > 0 || !needsConsent
-  // A reviewer task at its daily limit is said after a reviewer out of credit,
-  // and not while writes are off, which is the owner's to change (#2773).
-  const holdingLimits = useHoldingLimits(preparation?.reviewer_limits ?? [])
-  const reviewerLimit = writesHeld ? activityLimitCopy(holdingLimits, new Date()) : null
+  // A reviewer service out of credit is said after a limiting source (#2279).
+  const reviewer = useReviewerConditions(http, preparation, writesHeld)
+  const reviewerPause = reviewer.pause
+  const reviewerLimit = reviewer.limit
   // Changes that only preparation can move wait for the owner while they have
   // it paused; with writes off, permission comes first (#2260).
   const preparationPaused =
@@ -766,7 +915,6 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
       : null
   // Prepared changes ready to write wait for Resume writes while paused, and
   // Resume writes is offered only beside a library holding permission (#2260).
-  const pausedReady = consentState === 'enabled' && data.paused && enabled.length > 0
   // The current waiting item's one line. A write already under way finishes
   // while paused (#2607); with no library holding permission, resuming writes
   // would not write it, so the row says nothing of resuming.
@@ -781,8 +929,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   // otherwise by the status paragraph, even beside a library that kept its
   // permission. The paragraph is not a live region, so until Settings settles
   // it names the library by its slug rather than reading calm (#1370).
-  const cardLapse =
-    consentActionable && names.ready && consentState === 'off' && consent.lapsed !== null
+  const cardLapse = consentActionable && consentState === 'off' && consent.lapsed !== null
   const lapse = cardLapse ? null : consent.lapsed
   // The disclosure holds pause, removal and recovery only; reviewing write
   // permissions has one entry, outside it (#1279).
@@ -815,7 +962,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   // directly above, so the status panel adds no heading of its own (#1765).
   // That notice does not say writes are failing (#2711).
   const statusCopy = showOperationalSummary && (!connection || data.writes_failing)
-  const consentFeedback = consentOpen && mutation.variables?.path === 'activity/consent'
+  const consentFeedback = view === 'permissions' && mutation.variables?.path === 'activity/consent'
   // Pause, resume and revoke report beside the controls that issued them. The
   // authority and page lines both stay mounted, so a live region is never
   // created at the moment it is filled; only the line that owns the outcome
@@ -824,19 +971,6 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     hasAuthority &&
     mutation.variables !== undefined &&
     mutation.variables.path !== 'activity/consent'
-  // The entry moves between the card and the status section as the state
-  // changes; focus on the one that left follows it to the one that arrived.
-  const focusedEntry = useRef<Element | null>(null)
-  useEffect(() => {
-    const last = focusedEntry.current
-    if (!last || (last.isConnected && last.hasAttribute('data-consent-entry'))) return
-    const active = document.activeElement
-    if (active !== last && active !== document.body) return
-    ;(
-      document.querySelector<HTMLElement>('[data-consent-entry]') ??
-      document.querySelector<HTMLElement>('[data-route-focus]')
-    )?.focus({ preventScroll: true })
-  }, [cardOffers, statusEntry])
   const commandStatus = (owner: boolean) => (
     <p
       className="activity-command-status"
@@ -847,490 +981,63 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
       {owner ? status : ''}
     </p>
   )
-  return (
-    <div
-      className="cm-activity-route"
-      onFocusCapture={(event) => {
-        ++focusVersion.current
-        focusedEntry.current = event.target.hasAttribute('data-consent-entry') ? event.target : null
-      }}
-    >
-      <header ref={pageHeading} className="cm-page-heading" tabIndex={-1} data-route-focus>
-        <div>
-          <h1>Activity</h1>
-        </div>
-        <StatusPill className="cm-activity-calm">
-          {data.writes_failing
-            ? writesFailingPill
-            : connection?.state === 'checking'
-              ? 'Checking connection'
-              : connection?.state === 'paused'
-                ? 'Connection failed'
-                : recoveryCount
-                  ? 'On hold'
-                  : ownerAction
-                    ? 'Action needed'
-                    : throttleRemedy
-                      ? 'Action needed'
-                      : throttled
-                        ? 'A source is limited'
-                        : permissionNeeded || pausePill
-                          ? 'Action needed'
-                          : preparationPill
-                            ? preparationPausedPill
-                            : limitPill
-                              ? dailyLimitPill
-                              : consentState === 'enabling'
-                                ? 'Turning writes on'
-                                : consentState === 'applying' ||
-                                    (consentState === 'enabled' && !data.paused)
-                                  ? 'Writes on'
-                                  : // With no library holding permission, Resume
-                                    // writes would write nothing: permission is the
-                                    // next step, so writes read as off.
-                                    !writesHeld
-                                    ? 'Writes are off'
-                                    : data.paused
-                                      ? 'Writes paused'
-                                      : consent.lapsed
-                                        ? 'Action needed'
-                                        : 'No action needed'}
-        </StatusPill>
-      </header>
-      <UpgradeNotice http={http} focusAfterDismiss={pageHeading} />
-      <section className="cm-activity-ledger" aria-labelledby="activity-ledger-title">
-        <header className="cm-activity-ledger-heading">
-          <div>
-            <h2 id="activity-ledger-title" tabIndex={-1}>
-              Events
-            </h2>
-          </div>
-          <label className="cm-activity-range">
-            <span>Date range</span>
-            <Dropdown
-              compact
-              focusKey="date-range"
-              ariaLabel="Activity date range"
-              value={String(search.rangeDays)}
-              options={[
-                { value: '7', label: 'Last 7 days' },
-                { value: '30', label: 'Last 30 days' },
-                { value: '90', label: 'Last 90 days' },
-              ]}
-              onChange={(value) =>
-                changeSearch(
-                  { rangeDays: Number(value) as ActivitySearch['rangeDays'] },
-                  'date-range',
-                )
-              }
-            />
-          </label>
-        </header>
-        <div className="cm-activity-tools">
-          <label className="cm-activity-search">
-            <span>Search activity</span>
-            <input
-              data-activity-focus="search"
-              aria-label="Search activity"
-              type="search"
-              dir="auto"
-              value={queryText}
-              placeholder="Work, field or result"
-              onChange={(event) => changeQuery(event.target.value)}
-            />
-          </label>
-          <div className="cm-activity-filters" role="group" aria-label="Filter activity by type">
-            {typeOptions.map((item) => (
-              <button
-                data-activity-focus={`type-${item.id}`}
-                key={item.id}
-                aria-pressed={search.eventType === item.id}
-                onClick={() => changeSearch({ eventType: item.id }, `type-${item.id}`)}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <p className="cm-activity-filter-notice" role="status">
-          {filterNotice}
-        </p>
-        <div className="cm-activity-columns" aria-hidden="true">
-          <span>When</span>
-          <span>Type</span>
-          <span>Work and field</span>
-          <span>Change</span>
-          <span>Result</span>
-          <span />
-        </div>
-        <div
-          className="cm-activity-events"
-          ref={eventsElement}
-          onFocus={(event) => {
-            // A member's list is `activity-checks-{key}`, never a field's own
-            // inner list; its toggle's focus key is `checks-{key}`.
-            const list = event.target.closest('.cm-activity-event-group > .cm-activity-checks')
-            // A control inside a row's Details falls back to that row's Details.
-            const details = event.target
-              .closest('article')
-              ?.querySelector<HTMLElement>(':scope > [data-activity-focus^="details-"]')
-            ledgerFocus.current = {
-              control: event.target,
-              toggle: list ? list.id.replace(/^activity-/u, '') : undefined,
-              row: details?.dataset.activityFocus,
-            }
-          }}
-          onBlur={(event) => forgetLeftControl(event.target)}
-        >
-          {data.events.length ? (
-            rows.map((row, index) => {
-              const first = row.kind === 'event' ? row.event : row.members[0]
-              if (!first) return null
-              const day = dayHeading(first.occurred_at)
-              const previous = rows[index - 1]
-              const previousDay = previous
-                ? dayHeading(
-                    (previous.kind === 'event' ? previous.event : previous.members[0])
-                      ?.occurred_at ?? null,
-                  )
-                : null
-              const heading = day !== previousDay ? <h3>{day}</h3> : null
-              if (row.kind === 'event') {
-                const changeId = row.event.change_id || row.event.event_id
-                const expanded = expandedId === changeId
-                return (
-                  <div className="cm-activity-event-group" key={changeId}>
-                    {heading}
-                    <ActivityEventRow
-                      event={row.event}
-                      expanded={expanded}
-                      onToggle={() => setExpandedId(expanded ? null : changeId)}
-                      library={names.name(row.event.library)}
-                    />
-                  </div>
-                )
-              }
-              const open = expandedChecks === row.key
-              // One row per checked field (#1425).
-              const byField = new Map<string, ActivityEventView[]>()
-              for (const member of row.members)
-                byField.set(member.destination, [
-                  ...(byField.get(member.destination) ?? []),
-                  member,
-                ])
-              const fields = byField.size
-              const sentence = `Checked ${String(fields)} ${fields === 1 ? 'field' : 'fields'}, no changes`
-              return (
-                <div className="cm-activity-event-group" key={`checks-${row.key}`}>
-                  {heading}
-                  <article className={`is-checks${open ? ' is-expanded' : ''}`}>
-                    <time>
-                      <RowTime seconds={first.occurred_at} />
-                    </time>
-                    <span className="cm-activity-category is-automatic">
-                      {categoryLabel.automatic}
-                    </span>
-                    <div className="cm-activity-work">
-                      <strong title={first.work_label}>
-                        <bdi>{first.work_label}</bdi>
-                      </strong>
-                      <span>{names.name(first.library)}</span>
-                    </div>
-                    <div className="cm-activity-change">
-                      <span>{sentence}</span>
-                    </div>
-                    <b>{stateLabel('no_change_required')}</b>
-                    <button
-                      data-activity-focus={`checks-${row.key}`}
-                      aria-expanded={open}
-                      aria-controls={`activity-checks-${row.key}`}
-                      aria-label={`${open ? 'Hide details' : 'Details'} for ${first.work_label} checks`}
-                      onClick={() => setExpandedChecks(open ? null : row.key)}
-                    >
-                      {open ? 'Hide details' : 'Details'}
-                    </button>
-                  </article>
-                  {open ? (
-                    <ul
-                      className="cm-activity-checks"
-                      id={`activity-checks-${row.key}`}
-                      aria-label={`${first.work_label} checks`}
-                    >
-                      {[...byField.values()].map((members) => {
-                        // A field leads with what its check found; the decision
-                        // it checked opens inside that field's Details.
-                        const member =
-                          members.find((item) => item.state !== 'recorded') ?? members[0]
-                        if (!member) return null
-                        const leadId = member.change_id || member.event_id
-                        const expanded = members.some(
-                          (item) => (item.change_id || item.event_id) === expandedId,
-                        )
-                        const memberDay = dayHeading(member.occurred_at)
-                        const paired = members.filter((item) => item !== member)
-                        return (
-                          <li key={leadId}>
-                            <ActivityEventRow
-                              event={member}
-                              expanded={expanded}
-                              onToggle={() => setExpandedId(expanded ? null : leadId)}
-                              library={names.name(member.library)}
-                              {...(memberDay === day ? {} : { day: memberDay })}
-                            >
-                              {paired.length ? (
-                                // The decision this check confirmed reads as
-                                // that decision, not as a second record (#1368).
-                                <p className="cm-activity-pair-note">
-                                  This check confirmed the automatic choice below. Nothing was
-                                  written.
-                                </p>
-                              ) : null}
-                              {paired.length ? (
-                                <ul
-                                  className="cm-activity-checks"
-                                  aria-label={`Choices this ${member.field_label} check confirmed`}
-                                >
-                                  {paired.map((item) => {
-                                    const itemId = item.change_id || item.event_id
-                                    const itemOpen = expandedId === itemId
-                                    const itemDay = dayHeading(item.occurred_at)
-                                    return (
-                                      <li key={itemId}>
-                                        <ActivityEventRow
-                                          event={item}
-                                          expanded={itemOpen}
-                                          onToggle={() => setExpandedId(itemOpen ? leadId : itemId)}
-                                          library={names.name(item.library)}
-                                          result="Automatic choice"
-                                          {...(itemDay === day ? {} : { day: itemDay })}
-                                        />
-                                      </li>
-                                    )
-                                  })}
-                                </ul>
-                              ) : null}
-                            </ActivityEventRow>
-                          </li>
-                        )
-                      })}
-                    </ul>
-                  ) : null}
-                </div>
-              )
-            })
-          ) : (
-            <div className="cm-activity-empty">
-              <strong>No activity matches these filters</strong>
-              <button data-activity-focus="clear-filters" onClick={clearFilters}>
-                Clear filters
-              </button>
-            </div>
-          )}
-        </div>
-        <footer className="cm-activity-pagination">
-          <div className="cm-activity-pagination-summary">
-            <strong>
-              {ledger.total
-                ? `${String((ledger.page - 1) * ledger.page_size + 1)}–${String(Math.min(ledger.page * ledger.page_size, ledger.total))}`
-                : '0'}
-            </strong>
-            <span>of {ledger.total} events</span>
-            <label
-              className="cm-activity-page-size"
-              ref={(node) => {
-                pagerFallback.current =
-                  node?.querySelector<HTMLElement>('[data-activity-focus="page-size"]') ?? null
-              }}
-            >
-              <span>Show</span>
-              <Dropdown
-                compact
-                focusKey="page-size"
-                ariaLabel="Events per activity page"
-                value={String(search.pageSize)}
-                options={[
-                  { value: '25', label: '25 per page' },
-                  { value: '50', label: '50 per page' },
-                  { value: '100', label: '100 per page' },
-                ]}
-                onChange={(value) =>
-                  changeSearch(
-                    { pageSize: Number(value) as ActivitySearch['pageSize'] },
-                    'page-size',
-                  )
-                }
-              />
-            </label>
-          </div>
-          {/* One page needs no page controls. */}
-          {ledger.page_count > 1 || ledger.page > 1 ? (
-            <nav
-              className="cm-activity-pagination-nav"
-              aria-label="Activity pages"
-              onFocus={(event) => {
-                ledgerFocus.current = { control: event.target, toggle: 'page-size' }
-              }}
-              onBlur={(event) => forgetLeftControl(event.target)}
-            >
-              <button
-                data-activity-focus="first"
-                disabled={ledger.page === 1}
-                onClick={() => goToPage(1, 'first')}
-              >
-                First
-              </button>
-              <button
-                data-activity-focus="previous"
-                disabled={ledger.page === 1}
-                onClick={() => goToPage((page) => page - 1, 'previous')}
-              >
-                Previous
-              </button>
-              <PageJump
-                shownFor={`${String(ledger.page)}:${search.q ?? ''}:${search.eventType}:${String(search.rangeDays)}:${String(search.pageSize)}`}
-                page={ledger.page}
-                pageCount={ledger.page_count}
-                onCommit={goToPage}
-                onEdit={() => {
-                  ++focusVersion.current
-                }}
-              />
-              <button
-                data-activity-focus="next"
-                disabled={ledger.page >= ledger.page_count}
-                onClick={() => goToPage((page) => page + 1, 'next')}
-              >
-                Next
-              </button>
-              <button
-                data-activity-focus="last"
-                disabled={ledger.page >= ledger.page_count}
-                onClick={() => goToPage(ledger.page_count, 'last')}
-              >
-                Last
-              </button>
-            </nav>
+  const viewBody = (
+    <>
+      <PreparationNotice routeIdentity={routeIdentity} />
+      {view === 'progress' ? (
+        <>
+          {/* The connection notice above says this itself. */}
+          {preparation?.recovery_required && !connection ? (
+            <section className="connection-notice" aria-labelledby="activity-preparation-stopped">
+              <div>
+                <strong id="activity-preparation-stopped">Preparation stopped</strong>
+                <span>
+                  Restart Mechanical Librarian to resume preparation. Prepared works can still be
+                  reviewed.
+                </span>
+              </div>
+            </section>
           ) : null}
-        </footer>
-      </section>
-      {consentActionable && names.ready ? (
-        <section
-          className={`cm-write-consent is-${consentState}`}
-          aria-labelledby="write-consent-title"
-          aria-live="polite"
-        >
-          <div className="cm-write-consent-summary">
-            <div>
-              <h2 id="write-consent-title">
-                {consentState === 'off'
-                  ? permission?.backup_ready === true && offeredChanges > 0
-                    ? `${String(offeredChanges)} prepared ${offeredChanges === 1 ? 'change is' : 'changes are'} ready. ${writesOff}`
-                    : writesOff
-                  : consentState === 'enabling'
-                    ? 'Turning writes on…'
-                    : pausedReady
-                      ? 'Writes are paused.'
-                      : consentState === 'enabled'
-                        ? 'Writes are on.'
-                        : 'Writing prepared changes.'}
-              </h2>
-              <p>
-                {consentState === 'off'
-                  ? `${consent.lapsed ? `${consent.lapsed} ` : ''}${writing ? 'Nothing else' : 'Nothing'} is written until you give permission.`
-                  : consentState === 'enabling'
-                    ? 'Confirming permission…'
-                    : pausedReady
-                      ? reasons.scheduled === 1
-                        ? '1 prepared change waits until you resume writes.'
-                        : `${String(reasons.scheduled)} prepared changes wait until you resume writes.`
-                      : consentState === 'enabled'
-                        ? 'Mechanical Librarian is starting to write the prepared changes.'
-                        : `Writing ${String(reasons.applying)} ${reasons.applying === 1 ? 'change' : 'changes'}. ${String(reasons.scheduled)} more ${reasons.scheduled === 1 ? 'is' : 'are'} ready.`}
-              </p>
-            </div>
-            <dl>
-              <div>
-                <dt>Waiting for permission</dt>
-                <dd>{reasons.awaiting_permission}</dd>
-              </div>
-              {earlierVersion}
-              <div>
-                <dt>Ready to write</dt>
-                <dd>{reasons.scheduled}</dd>
-              </div>
-              <div>
-                <dt>Writing now</dt>
-                <dd>{reasons.applying}</dd>
-              </div>
-              <div>
-                <dt>Retrying</dt>
-                <dd>{reasons.retrying}</dd>
-              </div>
-              <div>
-                <dt>Held</dt>
-                <dd>{reasons.held_for_recovery}</dd>
-              </div>
-            </dl>
-          </div>
-          {!consentOpen
-            ? offer.map((item) => (
-                <div className="cm-write-consent-scope" key={item.library}>
-                  <div>
-                    <strong>{names.name(item.library)}</strong>
-                    <span>
-                      {item.eligible
-                        .map(
-                          (entry) =>
-                            `${String(entry.prepared)} ${destinationPhrase(entry.destination)} ${entry.prepared === 1 ? 'change' : 'changes'}`,
-                        )
-                        .join(' · ') || 'No field can be written yet'}
-                    </span>
-                  </div>
-                  <dl>
-                    {[...item.eligible, ...item.excluded].map((entry) => (
-                      <div key={entry.destination}>
-                        <dt>{destinationLabel(entry.destination)}</dt>
-                        <dd>
-                          {entry.state === 'allowed'
-                            ? consentState === 'off' || consentState === 'enabling'
-                              ? 'Writes off'
-                              : 'Writes on'
-                            : `Excluded: ${destinationReason(entry.state, consent.lapsed !== null)}`}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
-                </div>
-              ))
-            : null}
-          <div className="cm-write-consent-action">
-            <Button
-              variant="primary"
-              type="button"
-              data-consent-entry={cardOffers ? '' : undefined}
-              disabled={consentState !== 'off' || consentOpen}
-              aria-expanded={consentOpen}
-              aria-controls="activity-consent"
-              onClick={openConsentReview}
-            >
-              {consentState === 'off'
-                ? 'Review write permissions'
-                : consentState === 'enabling'
-                  ? 'Turning writes on…'
-                  : consentState === 'applying'
-                    ? 'Writing changes…'
-                    : // The pill's words: the heading above says writes
-                      // are paused (#2260).
-                      pausedReady
-                      ? 'Writes paused'
-                      : 'Writes on'}
-            </Button>
-            {consentBlocked ? <p className="cm-write-consent-reason">{consentBlocked}</p> : null}
-          </div>
-        </section>
+          {running ? (
+            <p className="activity-preparing">
+              <strong>Preparing libraries</strong>
+              {preparing.total > 0
+                ? ` · ${preparing.checked.toLocaleString('en-US')} of ${preparing.total.toLocaleString('en-US')} works checked`
+                : ''}
+            </p>
+          ) : null}
+          <UpgradeNotice http={http} focusAfterDismiss={pageHeading} />
+        </>
       ) : null}
-      {consentOpen ? (
+      <>
+        <ActivityWriteSummary
+          data={data}
+          consent={consent}
+          writesOff={writesOff}
+          writing={writing}
+          named={names.ready}
+          {...(view !== 'permissions' && needsConsent ? { review: openConsentReview } : {})}
+        />
+        <div className="activity-progress-cues">
+          {view === 'events' ? (
+            <UpgradeNotice
+              http={http}
+              brief
+              focusAfterDismiss={pageHeading}
+              progressLink
+              onProgress={() => openView('activity-library-progress')}
+              {...(preparation?.recovery_required
+                ? { preparationState: 'stopped' as const }
+                : running
+                  ? { preparationState: 'active' as const }
+                  : {})}
+            />
+          ) : null}
+        </div>
+      </>
+      {view === 'permissions' ? (
         <ActivityWritePermissions
+          paused={data.paused}
           discarded={Boolean(discarded)}
           requested={permissionRequest !== null}
           permissions={permissions}
@@ -1374,10 +1081,10 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
       {/* Outcomes the card or a closed panel leave behind read directly under them. */}
       {commandStatus(!authorityFeedback && !consentFeedback)}
       <section
-        className="cm-activity-status"
+        className={`cm-activity-status${view !== 'progress' ? ' is-compact' : ''}`}
         aria-labelledby={statusCopy ? 'activity-status-title' : undefined}
       >
-        {statusCopy || (showOperationalSummary && statusEntry) ? (
+        {statusCopy || (showOperationalSummary && statusEntry) || ownerAction > 0 ? (
           <div className="cm-activity-status-copy">
             {statusCopy ? (
               <ActivityStatusCopy
@@ -1385,7 +1092,6 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                 recoveryCount={recoveryCount}
                 dormantRecovery={dormantRecovery}
                 ownerAction={ownerAction}
-                filtered={Boolean(search.q) || search.eventType !== 'all'}
                 throttled={throttled}
                 throttleRemedy={throttleRemedy}
                 reviewerPause={reviewerPause}
@@ -1397,20 +1103,33 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                 resumable={preparation?.recovery_required === false}
               />
             ) : null}
-            {statusEntry ? (
-              <button
-                type="button"
-                data-consent-entry=""
-                onClick={() => (consentOpen ? closeConsentReview() : openConsentReview())}
-                aria-expanded={consentOpen}
-                aria-controls="activity-consent"
+            {ownerAction > 0 ? (
+              <Link
+                className="stopped-changes-link"
+                to="/activity"
+                search={{
+                  eventType: 'all',
+                  rangeDays: 90,
+                  result: 'stopped',
+                  page: 1,
+                  pageSize: search.pageSize,
+                }}
+                hash="activity-ledger-title"
+                resetScroll={false}
+                onClick={(event) => {
+                  if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+                    resetQuery()
+                    setExpandedId(null)
+                    setExpandedChecks(null)
+                  }
+                }}
               >
-                Review write permissions
-              </button>
+                View stopped changes
+              </Link>
             ) : null}
           </div>
         ) : null}
-        {!consentActionable ? (
+        {view === 'progress' ? (
           <dl>
             <div>
               <dt>Writes in progress</dt>
@@ -1439,7 +1158,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
             </div>
           </dl>
         ) : null}
-        {waitingEvent && !permissionNeeded ? (
+        {view === 'progress' && waitingEvent && !permissionNeeded ? (
           <div className="cm-activity-waiting">
             <span className="cm-activity-pulse" aria-hidden="true" />
             <div>
@@ -1451,7 +1170,29 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
             </div>
           </div>
         ) : null}
-        <ProviderRecoveryPanel recovery={providerRecovery} />
+        {view === 'progress' ? (
+          <ProviderRecoveryPanel recovery={providerRecovery} />
+        ) : recoveryCount > 0 ? (
+          <Link
+            to="/activity"
+            search={search}
+            hash="activity-library-progress"
+            onClick={(event) => {
+              if (
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey ||
+                event.button !== 0
+              )
+                return
+              event.preventDefault()
+              openView('activity-library-progress')
+            }}
+          >
+            View recovery
+          </Link>
+        ) : null}
         {hasAuthority ? (
           <details className="cm-activity-authority">
             <summary>
@@ -1500,8 +1241,362 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
           </details>
         ) : null}
       </section>
-      <ActivityLibraryProgress http={http} />
-      <PreparationNotice routeIdentity={routeIdentity} />
+      {view === 'progress' ? <ActivityLibraryProgress http={http} withinView /> : null}
+    </>
+  )
+  return (
+    <div
+      className="cm-activity-route"
+      onFocusCapture={() => {
+        ++focusVersion.current
+      }}
+    >
+      <header ref={pageHeading} className="cm-page-heading" tabIndex={-1} data-route-focus>
+        <div>
+          <h1>Activity</h1>
+        </div>
+        <div className="activity-view-switch">
+          <SegmentedControl
+            label="Activity views"
+            value={view}
+            options={[
+              { value: 'events', label: 'Events' },
+              { value: 'permissions', label: 'Write permissions' },
+              { value: 'progress', label: 'Progress' },
+            ]}
+            onChange={(next) =>
+              openView(
+                next === 'permissions'
+                  ? 'activity-consent'
+                  : next === 'progress'
+                    ? 'activity-library-progress'
+                    : 'activity-ledger-title',
+              )
+            }
+          />
+        </div>
+        <StatusPill className="cm-activity-calm">
+          {data.writes_failing
+            ? writesFailingPill
+            : connection?.state === 'checking'
+              ? 'Checking connection'
+              : connection?.state === 'paused'
+                ? 'Connection failed'
+                : recoveryCount
+                  ? 'On hold'
+                  : ownerAction
+                    ? 'Action needed'
+                    : throttleRemedy
+                      ? 'Action needed'
+                      : throttled
+                        ? 'A source is limited'
+                        : permissionNeeded || pausePill
+                          ? 'Action needed'
+                          : preparationPill
+                            ? preparationPausedPill
+                            : limitPill && reviewer.limitPill
+                              ? reviewer.limitPill
+                              : consentState === 'enabling'
+                                ? 'Turning writes on'
+                                : consentState === 'applying' ||
+                                    (consentState === 'enabled' && !data.paused)
+                                  ? 'Writes on'
+                                  : // With no library holding permission, Resume
+                                    // writes would write nothing: permission is the
+                                    // next step, so writes read as off.
+                                    !writesHeld
+                                    ? 'Writes are off'
+                                    : data.paused
+                                      ? 'Writes paused'
+                                      : consent.lapsed
+                                        ? 'Action needed'
+                                        : 'No action needed'}
+        </StatusPill>
+      </header>
+      {view === 'progress' ? (
+        <section id="activity-library-progress" tabIndex={-1} aria-label="Progress">
+          {viewBody}
+        </section>
+      ) : (
+        viewBody
+      )}
+      {view === 'events' ? (
+        <section className="cm-activity-ledger" aria-labelledby="activity-ledger-title">
+          <ActivityFilters
+            search={search}
+            queryText={queryText}
+            changeQuery={changeQuery}
+            changeSearch={changeSearch}
+            clearFilters={clearFilters}
+            filterNotice={filterNotice}
+          />
+          <div className="cm-activity-columns" aria-hidden="true">
+            <span>When</span>
+            <span>Type</span>
+            <span>Work and field</span>
+            <span>Change</span>
+            <span>Result</span>
+            <span />
+          </div>
+          <div
+            className="cm-activity-events"
+            ref={eventsElement}
+            onFocus={(event) => {
+              // A member's list is `activity-checks-{key}`, never a field's own
+              // inner list; its toggle's focus key is `checks-{key}`.
+              const list = event.target.closest('.cm-activity-event-group > .cm-activity-checks')
+              // A control inside a row's Details falls back to that row's Details.
+              const details = event.target
+                .closest('article')
+                ?.querySelector<HTMLElement>(':scope > [data-activity-focus^="details-"]')
+              ledgerFocus.current = {
+                control: event.target,
+                toggle: list ? list.id.replace(/^activity-/u, '') : undefined,
+                row: details?.dataset.activityFocus,
+              }
+            }}
+            onBlur={(event) => forgetLeftControl(event.target)}
+          >
+            {data.events.length ? (
+              rows.map((row, index) => {
+                const first = row.kind === 'event' ? row.event : row.members[0]
+                if (!first) return null
+                const day = dayHeading(first.occurred_at)
+                const previous = rows[index - 1]
+                const previousDay = previous
+                  ? dayHeading(
+                      (previous.kind === 'event' ? previous.event : previous.members[0])
+                        ?.occurred_at ?? null,
+                    )
+                  : null
+                const heading = day !== previousDay ? <h3>{day}</h3> : null
+                if (row.kind === 'event') {
+                  const changeId = row.event.change_id || row.event.event_id
+                  const expanded = expandedId === changeId
+                  return (
+                    <div className="cm-activity-event-group" key={changeId}>
+                      {heading}
+                      <ActivityEventRow
+                        event={row.event}
+                        expanded={expanded}
+                        onToggle={() => setExpandedId(expanded ? null : changeId)}
+                        library={names.name(row.event.library)}
+                      />
+                    </div>
+                  )
+                }
+                const open = expandedChecks === row.key
+                // One row per checked field (#1425).
+                const byField = new Map<string, ActivityEventView[]>()
+                for (const member of row.members)
+                  byField.set(member.destination, [
+                    ...(byField.get(member.destination) ?? []),
+                    member,
+                  ])
+                const fields = byField.size
+                const sentence = `Checked ${String(fields)} ${fields === 1 ? 'field' : 'fields'}, no changes`
+                return (
+                  <div className="cm-activity-event-group" key={`checks-${row.key}`}>
+                    {heading}
+                    <article className={`is-checks${open ? ' is-expanded' : ''}`}>
+                      <time>
+                        <RowTime seconds={first.occurred_at} />
+                      </time>
+                      <span className="cm-activity-category is-automatic">
+                        {categoryLabel.automatic}
+                      </span>
+                      <div className="cm-activity-work">
+                        <strong title={first.work_label}>
+                          <bdi>{first.work_label}</bdi>
+                        </strong>
+                        <span>{names.name(first.library)}</span>
+                      </div>
+                      <div className="cm-activity-change">
+                        <span>{sentence}</span>
+                      </div>
+                      <b>{stateLabel('no_change_required')}</b>
+                      <button
+                        data-activity-focus={`checks-${row.key}`}
+                        aria-expanded={open}
+                        aria-controls={`activity-checks-${row.key}`}
+                        aria-label={`${open ? 'Hide details' : 'Details'} for ${first.work_label} checks`}
+                        onClick={() => setExpandedChecks(open ? null : row.key)}
+                      >
+                        {open ? 'Hide details' : 'Details'}
+                      </button>
+                    </article>
+                    {open ? (
+                      <ul
+                        className="cm-activity-checks"
+                        id={`activity-checks-${row.key}`}
+                        aria-label={`${first.work_label} checks`}
+                      >
+                        {[...byField.values()].map((members) => {
+                          // A field leads with what its check found; the decision
+                          // it checked opens inside that field's Details.
+                          const member =
+                            members.find((item) => item.state !== 'recorded') ?? members[0]
+                          if (!member) return null
+                          const leadId = member.change_id || member.event_id
+                          const expanded = members.some(
+                            (item) => (item.change_id || item.event_id) === expandedId,
+                          )
+                          const memberDay = dayHeading(member.occurred_at)
+                          const paired = members.filter((item) => item !== member)
+                          return (
+                            <li key={leadId}>
+                              <ActivityEventRow
+                                event={member}
+                                expanded={expanded}
+                                onToggle={() => setExpandedId(expanded ? null : leadId)}
+                                library={names.name(member.library)}
+                                {...(memberDay === day ? {} : { day: memberDay })}
+                              >
+                                {paired.length ? (
+                                  // The decision this check confirmed reads as
+                                  // that decision, not as a second record (#1368).
+                                  <p className="cm-activity-pair-note">
+                                    This check confirmed the automatic choice below. Nothing was
+                                    written.
+                                  </p>
+                                ) : null}
+                                {paired.length ? (
+                                  <ul
+                                    className="cm-activity-checks"
+                                    aria-label={`Choices this ${member.field_label} check confirmed`}
+                                  >
+                                    {paired.map((item) => {
+                                      const itemId = item.change_id || item.event_id
+                                      const itemOpen = expandedId === itemId
+                                      const itemDay = dayHeading(item.occurred_at)
+                                      return (
+                                        <li key={itemId}>
+                                          <ActivityEventRow
+                                            event={item}
+                                            expanded={itemOpen}
+                                            onToggle={() =>
+                                              setExpandedId(itemOpen ? leadId : itemId)
+                                            }
+                                            library={names.name(item.library)}
+                                            result="Automatic choice"
+                                            {...(itemDay === day ? {} : { day: itemDay })}
+                                          />
+                                        </li>
+                                      )
+                                    })}
+                                  </ul>
+                                ) : null}
+                              </ActivityEventRow>
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    ) : null}
+                  </div>
+                )
+              })
+            ) : (
+              <div className="cm-activity-empty">
+                {search.result && !search.q ? (
+                  <strong>No stopped changes in the last {search.rangeDays} days</strong>
+                ) : (
+                  <>
+                    <strong>No activity matches these filters</strong>
+                    <button data-activity-focus="clear-filters" onClick={clearFilters}>
+                      Clear filters
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+          <footer className="cm-activity-pagination">
+            <div className="cm-activity-pagination-summary">
+              <strong>
+                {ledger.total
+                  ? `${String((ledger.page - 1) * ledger.page_size + 1)}–${String(Math.min(ledger.page * ledger.page_size, ledger.total))}`
+                  : '0'}
+              </strong>
+              <span>of {ledger.total} events</span>
+              <label
+                className="cm-activity-page-size"
+                ref={(node) => {
+                  pagerFallback.current =
+                    node?.querySelector<HTMLElement>('[data-activity-focus="page-size"]') ?? null
+                }}
+              >
+                <span>Show</span>
+                <Dropdown
+                  compact
+                  focusKey="page-size"
+                  ariaLabel="Events per activity page"
+                  value={String(search.pageSize)}
+                  options={[
+                    { value: '25', label: '25 per page' },
+                    { value: '50', label: '50 per page' },
+                    { value: '100', label: '100 per page' },
+                  ]}
+                  onChange={(value) =>
+                    changeSearch(
+                      { pageSize: Number(value) as ActivitySearch['pageSize'] },
+                      'page-size',
+                    )
+                  }
+                />
+              </label>
+            </div>
+            {/* One page needs no page controls. */}
+            {ledger.page_count > 1 || ledger.page > 1 ? (
+              <nav
+                className="cm-activity-pagination-nav"
+                aria-label="Activity pages"
+                onFocus={(event) => {
+                  ledgerFocus.current = { control: event.target, toggle: 'page-size' }
+                }}
+                onBlur={(event) => forgetLeftControl(event.target)}
+              >
+                <button
+                  data-activity-focus="first"
+                  disabled={ledger.page === 1}
+                  onClick={() => goToPage(1, 'first')}
+                >
+                  First
+                </button>
+                <button
+                  data-activity-focus="previous"
+                  disabled={ledger.page === 1}
+                  onClick={() => goToPage((page) => page - 1, 'previous')}
+                >
+                  Previous
+                </button>
+                <PageJump
+                  shownFor={`${String(ledger.page)}:${search.q ?? ''}:${search.eventType}:${search.result ?? ''}:${String(search.rangeDays)}:${String(search.pageSize)}`}
+                  page={ledger.page}
+                  pageCount={ledger.page_count}
+                  onCommit={goToPage}
+                  onEdit={() => {
+                    ++focusVersion.current
+                  }}
+                />
+                <button
+                  data-activity-focus="next"
+                  disabled={ledger.page >= ledger.page_count}
+                  onClick={() => goToPage((page) => page + 1, 'next')}
+                >
+                  Next
+                </button>
+                <button
+                  data-activity-focus="last"
+                  disabled={ledger.page >= ledger.page_count}
+                  onClick={() => goToPage(ledger.page_count, 'last')}
+                >
+                  Last
+                </button>
+              </nav>
+            ) : null}
+          </footer>
+        </section>
+      ) : null}
     </div>
   )
 }

@@ -60,12 +60,16 @@ from mechanical_librarian.application.owner_settings import (
 )
 from mechanical_librarian.application.review_pipeline import ReviewPipelineError
 from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
-from mechanical_librarian.application.reviewer_contracts import openrouter_profile
+from mechanical_librarian.application.reviewer_contracts import (
+    QuestionCharge,
+    openrouter_profile,
+)
 from mechanical_librarian.domain.cover_taste import TasteProfile
 from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceBinding,
     DescriptionAdviceSettings,
 )
+from mechanical_librarian.domain.genre_list import genre_id_for_starter
 from mechanical_librarian.domain.metadata_report import (
     FileFacts,
     MetadataReport,
@@ -92,18 +96,24 @@ from tests.support.description_advice import _prepared, _preserved_description_r
 from tests.support.duplicate_library import MOUNTS, Copy, DuplicateLibrary
 from tests.support.field_effects import _EffectEnvironment, _plan
 from tests.support.field_effects import effects as effects
+from tests.support.file_census import MountedLibrary
 from tests.support.file_health_library import (
     FileHealthLibrary,
     audio_files,
     catalogued,
     ebook_file,
     over_512,
+    several_epubs,
 )
+from tests.support.genre_list_store import LIBRARY as GENRE_LIBRARY
+from tests.support.genre_list_store import genre_store, name_token, prepare_again
 from tests.support.identifier_import_site import identifier_web
 from tests.support.kindle_fixtures import KindleBook, kindle_report
 from tests.support.ledger_chain import chain
 from tests.support.ledger_fixture import FIXTURE as LEDGER_FIXTURE
+from tests.support.listed_files import plant, recorded_details
 from tests.support.name_variants import named_report
+from tests.support.question_charges import charged
 from tests.support.review_cases import _report
 from tests.support.review_web_doubles import FakePreparation
 from tests.support.reviewer_access_doubles import _Lab, _OpenRouter
@@ -144,6 +154,8 @@ def _access(repository: SQLiteMetadataReportRepository) -> ReviewerAccessOperati
         repository.reviewer_access_store(),
         openrouter_factory=lambda key, model: _WireOpenRouter(key, model, []),
         lab_factory=lambda engine, key, model: cast(Any, _Lab(engine, key, model, [])),
+        # A fixed day, so the spending view names the same month (ADR-0120).
+        clock=lambda: 1_798_372_800,
     )
 
 
@@ -157,11 +169,15 @@ class _WireOpenRouter(_OpenRouter):
         packet: bytes,
         schema: bytes,
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> str:
-        if sent is not None:
-            sent()
-        return _runner(profile, instruction, packet, schema, ())
+        def ask() -> str:
+            if sent is not None:
+                sent()
+            return _runner(profile, instruction, packet, schema, ())
+
+        return charged(charge, ask)
 
 
 @contextmanager
@@ -329,6 +345,11 @@ def test_description_advice_detail_retry_and_reviewer_access(tmp_path) -> None:
         assert store.start(attempt, 1_006, current)
         store.finish(attempt, None, 1_007, current, failure="daily_limit")
         retries["limited"] = _advice(live, case_id)
+        live.call("POST", f"/api/v1/review-cases/{case_id}/description-advice/retry")
+        attempt, current = _attempt(live, binding, 1_008)
+        assert store.start(attempt, 1_008, current)
+        store.finish(attempt, None, 1_009, current, failure="spending_limit")
+        retries["left_out"] = _advice(live, case_id)
         revision = lambda: live.client.get("/api/v1/reviewer-access").json()[  # noqa: E731
             "revision"
         ]
@@ -372,6 +393,15 @@ def test_description_advice_detail_retry_and_reviewer_access(tmp_path) -> None:
             captures[slug] = live.call(
                 method, f"/api/v1/reviewer-access/{suffix}", payload
             )
+        # The monthly limit's view and its save (ADR-0120).
+        captures["get-reviewer-spending"] = live.call(
+            "GET", "/api/v1/reviewer-spending"
+        )
+        captures["put-reviewer-spending-limit"] = live.call(
+            "PUT",
+            "/api/v1/reviewer-spending/limit",
+            {"limit": 30, "expected_revision": 0},
+        )
         placeholders = live.placeholders()
     _expect(FIXTURES / "descriptionAdviceFixture.json", detail, placeholders)
     _expect(FIXTURES / "descriptionAdviceRetryFixture.json", retries, placeholders)
@@ -841,6 +871,7 @@ def test_library_file_health(tmp_path: Path) -> None:
             ),
             catalogued("ebooks", "pdf", "Synthetic pdf work", ebook_file("pdf")),
             catalogued("ebooks", "locked", "Synthetic locked work", ebook_file("epub")),
+            several_epubs("ebooks", "folder", "Synthetic folder work"),
         )
         library.fail("ebooks", "locked", "unsupported_media", "encrypted")
         with _signed_in(
@@ -850,6 +881,25 @@ def test_library_file_health(tmp_path: Path) -> None:
     finally:
         library.close()
     _expect_wire("get-library-file-health", capture, {})
+
+
+def test_library_file_census(tmp_path: Path) -> None:
+    """#1344: one mount with a file of each kind to check but the ebook an
+    audiobook library refuses."""
+    mounted = MountedLibrary(tmp_path)
+    plant(mounted.mount)
+    (mounted.mount / "New Author").mkdir()
+    (mounted.mount / "New Author/New Book.epub").write_bytes(b"synthetic")
+    mounted.details = recorded_details()
+    mounted.works = 20
+    mounted.settle()
+    repository = open_repository(mounted.data / "application.sqlite3", create=True)
+    try:
+        with _signed_in(tmp_path, repository, file_census=mounted.census) as live:
+            capture = live.call("GET", "/api/v1/library/file-census")
+    finally:
+        repository.close()
+    _expect_wire("get-library-file-census", capture, {})
 
 
 def _shelf_settings() -> OwnerSettingsOperations:
@@ -923,6 +973,107 @@ def test_library_names(tmp_path: Path) -> None:
     _expect_wire("get-library-names", summary, {})
     _expect_wire("get-library-names-groups", groups, {})
     _expect_wire("get-library-names-works", works, {})
+
+
+def _genre_settings() -> OwnerSettingsOperations:
+    """One ebook library, shown under its own name."""
+    return OwnerSettingsOperations(
+        FileOwnerSettingsRepository(
+            OwnerSettingsDocument.model_validate(
+                {
+                    "schema_version": OWNER_SETTINGS_SCHEMA,
+                    "revision": 1,
+                    "connections": [
+                        {
+                            "name": "primary",
+                            "endpoint": "https://library.example.invalid",
+                        }
+                    ],
+                    "libraries": [
+                        {
+                            "name": GENRE_LIBRARY,
+                            "connection": "primary",
+                            "library_id": "library-1",
+                            "media_kind": "ebook",
+                            "display_name": "Synthetic Shelf",
+                        }
+                    ],
+                }
+            )
+        )
+    )
+
+
+def test_genre_list(tmp_path: Path) -> None:
+    """#1347: a library's list, its unknown names, a search, one name's works,
+    and a change that maps the unknown name to a genre."""
+    unknown = "Synthetic Weird Tales"
+    repository, _ = genre_store(
+        tmp_path / "store",
+        (
+            ((unknown, "Fantasy"), (unknown,)),
+            ((unknown,), None),
+            (("Fantasy",), ("Horror",)),
+        ),
+        cross_thread=True,
+    )
+    try:
+        with _signed_in(tmp_path, repository, settings=_genre_settings()) as live:
+            summary = live.call("GET", "/api/v1/library/genres")
+            names = live.call(
+                "GET", f"/api/v1/library/genres/unknown?library={GENRE_LIBRARY}"
+            )
+            search = live.call(
+                "GET", f"/api/v1/library/genres/search?library={GENRE_LIBRARY}&q=weird"
+            )
+            works = live.call(
+                "GET",
+                f"/api/v1/library/genres/works?library={GENRE_LIBRARY}"
+                f"&name={name_token(unknown)}",
+            )
+            change = live.call(
+                "POST",
+                "/api/v1/library/genres/changes",
+                {
+                    "library": GENRE_LIBRARY,
+                    "revision": 0,
+                    "change": "map_name",
+                    "name_token": name_token(unknown),
+                    "genres": [genre_id_for_starter("Horror")],
+                    "replace": False,
+                },
+                **{"Idempotency-Key": "genre-wire-change-0001"},
+            )
+            # The change restarts the works that hold the name; they are
+            # offered once prepared again (#1347 S-7).
+            prepare_again(repository, ("item-0", "item-1"))
+            offered = live.call(
+                "GET",
+                f"/api/v1/library/genres/works?library={GENRE_LIBRARY}"
+                f"&name={name_token(unknown)}",
+            )
+            offer = cast("dict[str, Any]", offered[3])["apply"]
+            applied = live.call(
+                "POST",
+                "/api/v1/library/genres/apply",
+                {
+                    "library": GENRE_LIBRARY,
+                    "revision": offer["revision"],
+                    "name_token": name_token(unknown),
+                    "group_digest": offer["group_digest"],
+                    "works": offer["works"],
+                },
+                **{"Idempotency-Key": "genre-wire-apply-0001"},
+            )
+    finally:
+        repository.close()
+    _expect_wire("get-library-genres", summary, {})
+    _expect_wire("get-library-genres-unknown", names, {})
+    _expect_wire("get-library-genres-search", search, {})
+    _expect_wire("get-library-genres-works", works, {})
+    _expect_wire("post-library-genres-changes", change, {})
+    _expect_wire("get-library-genres-works-apply", offered, {})
+    _expect_wire("post-library-genres-apply", applied, {})
 
 
 def test_identifier_import(tmp_path: Path) -> None:
@@ -1067,10 +1218,12 @@ def test_covers_beside_a_close_link(
     tmp_path: Path, slug: str, size: tuple[int, int]
 ) -> None:
     """#2220: a recording only the owner's link keeps, beside one the files'
-    own ASIN names: a suggested switch, and a healthy cover kept."""
+    own ASIN names: a switch Current covers Never leaves as a suggestion, and
+    a healthy cover kept."""
     report = _own_cover_beside(tmp_path / "report", size)
+    protection = "proposals_only" if slug == "suggested-switch" else "unprotected"
     with (
-        cover_library(tmp_path / slug, report) as library,
+        cover_library(tmp_path / slug, report, protection=protection) as library,
         _signed_in(
             tmp_path / slug, library.repository, cover_considerations=library.service
         ) as live,

@@ -5,7 +5,6 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import type { ReviewHttp } from '../src/api/http'
-import { drawerQuery } from '../src/attentionRail'
 import { createHttp, createLiveStream, renderRoute, loadRouteModules } from './fixtures'
 
 beforeAll(loadRouteModules)
@@ -461,7 +460,7 @@ describe('first review guide', () => {
     expect(search).not.toHaveFocus()
   })
 
-  it('stays usable when the open Attention rail becomes a drawer', async () => {
+  it('stays usable when the persistent queue enters the compact layout', async () => {
     const listeners = new Set<() => void>()
     const drawer = { matches: false }
     const previous = window.matchMedia
@@ -469,12 +468,12 @@ describe('first review guide', () => {
       'matchMedia',
       vi.fn((query: string) => ({
         get matches() {
-          return query === drawerQuery && drawer.matches
+          return query === '(max-width: 1024px)' && drawer.matches
         },
         media: query,
         onchange: null,
         addEventListener: (_: string, listener: () => void) =>
-          query === drawerQuery && listeners.add(listener),
+          query === '(max-width: 1024px)' && listeners.add(listener),
         removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
         addListener: vi.fn(),
         removeListener: vi.fn(),
@@ -492,7 +491,7 @@ describe('first review guide', () => {
     drawer.matches = true
     act(() => listeners.forEach((listener) => listener()))
 
-    expect(document.querySelectorAll('[inert]').length).toBeGreaterThan(0)
+    expect(document.querySelectorAll('[inert]')).toHaveLength(0)
     expect(dialog).toHaveAttribute('open')
     expect(dialog).not.toHaveAttribute('inert')
   })

@@ -90,6 +90,11 @@ _REVIEWER_COMMIT: Row = {
     **{(422, code): "pre-commit" for code in _REVIEWER_422},
 }
 _REVIEWER_NO_COMMIT: Row = dict.fromkeys(_REVIEWER_COMMIT, "no-commit")
+_SPENDING_WRITE: Row = {
+    (409, "spending_stale"): "pre-commit",
+    (422, "spending_invalid"): "pre-commit",
+    (503, "spending_unavailable"): "post-commit",
+}
 
 # `_case_call`: ReviewWebError / ReviewApplicationError only. The committing
 # calls raise neither after their commit: a cover retry's post-commit failure
@@ -130,6 +135,7 @@ _DECISION: Row = {
             "offer_changed",
             "pin_change_waiting",
             "already_pinned",
+            "answer_changed",
             "not_pinned",
             "pinned",
             "restore_unavailable",
@@ -335,6 +341,11 @@ INVENTORY: dict[tuple[str, str], Row] = {
     # built outside the post-commit catch (`_refresh_openrouter` `else:`).
     ("POST", "/api/v1/reviewer-access/openrouter/refresh"): _REVIEWER_COMMIT,
     ("PUT", "/api/v1/reviewer-access/selection"): _REVIEWER_COMMIT,
+    # The monthly limit and the owner's press (ADR-0120): a stale revision or
+    # a bad amount is refused before the one transaction; a store fault can
+    # follow its commit, as the answer is read after it.
+    ("PUT", "/api/v1/reviewer-spending/limit"): _SPENDING_WRITE,
+    ("POST", "/api/v1/reviewer-spending/ask"): _SPENDING_WRITE,
     # A lab's key check runs before its one write; the view after the commit
     # is built from that write's answer (`configure_lab`, `clear_lab`).
     ("PUT", "/api/v1/reviewer-access/anthropic"): _REVIEWER_COMMIT,
@@ -517,6 +528,54 @@ INVENTORY: dict[tuple[str, str], Row] = {
         (422, "scope_not_offered"): "pre-commit",
     },
     ("POST", "/api/v1/library/link/withdraw"): _OWNER_LINK_WRITE,
+    # One genre list change (#1347): `GenreLists.change` checks the request's
+    # shape, name and library before the store, and `record_genre_list_change`
+    # refuses every other code inside its BEGIN IMMEDIATE transaction, which
+    # rolls back; a code `_genre_call` does not map is 503 `persistence`. After
+    # the commit only the owner event, the live topic and the answer's own
+    # validation run; a store fault is `serialized`'s 503.
+    ("POST", "/api/v1/library/genres/changes"): {
+        (404, "library_unknown"): "pre-commit",
+        (409, "idempotency_conflict"): "pre-commit",
+        (409, "genre_list_changed"): "pre-commit",
+        (409, "owner_rows_full"): "pre-commit",
+        (409, "changes_full"): "pre-commit",
+        (422, "invalid"): "pre-commit",
+        (422, "name_too_long"): "pre-commit",
+        (422, "name_unsafe"): "pre-commit",
+        (422, "genre_exists"): "pre-commit",
+        (422, "name_has_meaning"): "pre-commit",
+        (503, "persistence"): "pre-commit",
+        (503, "*"): "pre-commit",
+        (503, "unavailable"): "post-commit",
+    },
+    # One press that applies a genre name's answer (#1347): every refusal is
+    # raised by `GenreAnswers._apply` before or inside `begin`, the section
+    # that records the press; a request sent again under its key finds that row
+    # first. Each work then commits its own decision, so any fault after
+    # `begin`, or in the closing status read, is a 503 that can follow one.
+    ("POST", "/api/v1/library/genres/apply"): {
+        (404, "library_unknown"): "pre-commit",
+        (409, "idempotency_conflict"): "pre-commit",
+        (409, "genre_list_changed"): "pre-commit",
+        (409, "genre_group_changed"): "pre-commit",
+        (409, "genres_ignored"): "pre-commit",
+        (409, "writes_paused"): "pre-commit",
+        (422, "not_applicable"): "pre-commit",
+        (503, "persistence"): "post-commit",
+        (503, "*"): "post-commit",
+        (503, "unavailable"): "post-commit",
+    },
+    # `GenreAnswers.retry`: an unknown press and paused writes refuse before
+    # the first write is queued again; each stopped write is then retried on
+    # its own, so a later 503 can follow a committed retry.
+    ("POST", "/api/v1/library/genres/applications/{application_id}/retry"): {
+        (404, "not_found"): "pre-commit",
+        (409, "writes_paused"): "pre-commit",
+        (503, "persistence"): "post-commit",
+        (503, "*"): "post-commit",
+        (503, "unavailable"): "post-commit",
+    },
     ("POST", "/api/v1/libraries/{connection}/{library}/identifier-previews"): (
         _IDENTIFIER_PREVIEW
     ),

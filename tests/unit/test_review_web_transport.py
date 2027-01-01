@@ -620,7 +620,9 @@ def test_settings_store_transport_redacts_secret_and_derives_effects(
     # The browser's body has no storage version, so the document's own
     # cross-field checks run on the request body itself and refuse it before
     # anything is stored (#1847).
-    base = document.model_dump(exclude={"schema_version"}) | {"revision": 2}
+    base: dict[str, Any] = document.model_dump(exclude={"schema_version"}) | {
+        "revision": 2
+    }
     for broken in (
         base | {"connections": [*base["connections"], *base["connections"]]},
         base | {"libraries": [base["libraries"][0] | {"connection": "absent"}]},
@@ -2372,6 +2374,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "added_destinations": [],
                 "restore_point_kept": False,
                 "reset": [],
+                "changed_options": [],
             },
         ),
         (
@@ -2386,6 +2389,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "added_destinations": [],
                 "restore_point_kept": False,
                 "reset": [],
+                "changed_options": [],
             },
         ),
         # Answers not yet checked can stay so for good, so they never make it
@@ -2403,6 +2407,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "added_destinations": [],
                 "restore_point_kept": False,
                 "reset": [],
+                "changed_options": [],
             },
         ),
         # What the run set aside, in its order, with the record's title and
@@ -2468,6 +2473,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "added_destinations": [],
                 "restore_point_kept": False,
                 "reset": [],
+                "changed_options": [],
             },
         ),
         # The fields the upgrade's build writes for the first time (#2184).
@@ -2485,6 +2491,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "added_destinations": ["explicit", "narrators"],
                 "restore_point_kept": False,
                 "reset": [],
+                "changed_options": [],
             },
         ),
         # What the upgrade's ledger migrations reset, in the steps' words
@@ -2507,6 +2514,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                     "the test shelf and its labels",
                     "notes you made on test items",
                 ],
+                "changed_options": [],
             },
         ),
         (replace(_regeneration(kept=2, asked_again=1), dismissed=True), None),
@@ -2836,7 +2844,7 @@ def test_duplicates_are_read_only_signed_in_and_default_to_any_author(
     assert response.status_code == 200, response.text
     body = response.json()
     assert (body["schema_version"], body["match"], body["left_out"]) == (
-        "review-duplicates-v1",
+        "review-duplicates-v2",
         "title_and_creator",
         1,
     )
@@ -2868,6 +2876,27 @@ def test_duplicates_answer_unavailable_when_the_store_fails(
     )
     response = web.client.get("/api/v1/library/duplicates")
     assert response.status_code == 503
+
+
+def test_a_duplicates_answer_the_wire_refuses_is_unavailable_and_quotes_nothing(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """#1344: a value past a bound is the 503 the store's failure is, and the
+    refused value, which can be a path, is not in the answer."""
+    marker = "Marker Title " * 60
+    web.repository.duplicate_candidates = DuplicateCandidates(
+        (
+            replace(_duplicate("item-1"), title=marker),
+            replace(_duplicate("item-2"), title=marker),
+        ),
+        (),
+        (),
+    )
+    web.login()
+    response = web.client.get("/api/v1/library/duplicates")
+    assert response.status_code == 503
+    assert response.json()["error"] == {"code": "unavailable"}
+    assert "Marker" not in response.text
 
 
 def test_file_health_is_read_only_signed_in_and_closed(
@@ -2915,13 +2944,19 @@ def test_file_health_is_read_only_signed_in_and_closed(
     }
     paged = web.client.get(route, params={"kind": "format_not_prepared", "page": "2"})
     assert (paged.status_code, paged.json()["page"]) == (200, 2)
+    filtered = web.client.get(route, params={"q": "  title  ", "library": "ebooks"})
+    assert filtered.status_code == 200
     assert [read[1:] for read in web.repository.file_health_reads] == [
-        (None, 50, 0),
-        ("format_not_prepared", 50, 50),
+        (None, 50, 0, None, None),
+        ("format_not_prepared", 50, 50, None, None),
+        (None, 50, 0, "title", "ebooks"),
     ]
     for params in (
         # Its work fails as `multi_file_budget_exceeded`, so it is no kind here.
         {"kind": "too_many_audio_files"},
+        {"q": "a" * 129},
+        {"library": "a" * 129},
+        {"library": ""},
         {"kind": "multi_file_time_exceeded"},
         {"kind": ""},
         {"page": "0"},
@@ -3332,7 +3367,7 @@ def test_confirm_automatic_read_back_failure_is_uncertain_not_refused(
     login = web.login()
     headers = {**web.origin, "x-csrf-token": login["csrf_token"]}
     monkeypatch.setattr(
-        web.repository, "activate_qualified_automatic", lambda _at: activated
+        web.repository, "activate_qualified_automatic", lambda *_: activated
     )
     monkeypatch.setattr(web.repository, "shadow_posture", _locked_read)
 
@@ -4127,6 +4162,8 @@ _REVIEWER_MUTATIONS = (
     ("put", "/api/v1/reviewer-access/openai"),
     ("delete", "/api/v1/reviewer-access/openai"),
     ("put", "/api/v1/reviewer-access/selection"),
+    ("put", "/api/v1/reviewer-spending/limit"),
+    ("post", "/api/v1/reviewer-spending/ask"),
 )
 
 
@@ -4451,7 +4488,6 @@ def test_openapi_is_deterministic_and_secret_free(
             key: "not_qualified"
             for key in (
                 "publisher_preference:imprint",
-                "subtitle:replace_descriptive",
                 "series:add_qualified",
                 "series:replace_qualified",
                 "description_fill:replace_safe_plain_text",
@@ -4510,6 +4546,9 @@ def test_openapi_is_deterministic_and_secret_free(
         ("post", "/api/v1/reviewer-access/openrouter/refresh"),
         ("put", "/api/v1/reviewer-access/selection"),
         ("get", "/api/v1/reviewer-access/labs"),
+        ("get", "/api/v1/reviewer-spending"),
+        ("put", "/api/v1/reviewer-spending/limit"),
+        ("post", "/api/v1/reviewer-spending/ask"),
         ("put", "/api/v1/reviewer-access/anthropic"),
         ("delete", "/api/v1/reviewer-access/anthropic"),
         ("put", "/api/v1/reviewer-access/openai"),
@@ -4529,9 +4568,17 @@ def test_openapi_is_deterministic_and_secret_free(
         ("get", "/api/v1/library/cover"),
         ("get", "/api/v1/library/duplicates"),
         ("get", "/api/v1/library/file-health"),
+        ("get", "/api/v1/library/file-census"),
         ("get", "/api/v1/library/names"),
         ("get", "/api/v1/library/names/groups"),
         ("get", "/api/v1/library/names/works"),
+        ("get", "/api/v1/library/genres"),
+        ("get", "/api/v1/library/genres/search"),
+        ("get", "/api/v1/library/genres/unknown"),
+        ("get", "/api/v1/library/genres/works"),
+        ("post", "/api/v1/library/genres/changes"),
+        ("post", "/api/v1/library/genres/apply"),
+        ("post", "/api/v1/library/genres/applications/{application_id}/retry"),
         ("get", "/api/v1/library/progress"),
         ("get", "/api/v1/library/report"),
         ("post", "/api/v1/library/visit"),
@@ -6043,7 +6090,13 @@ def _decision_poster(web: Any, login: dict[str, Any], case_id: str, prefix: str)
     """Post owner decisions on the case's fields as the page shows them now."""
     keys = iter(f"{prefix}-{index:04d}" for index in range(10))
 
-    def decide(destination: str, outcome: str, selected_value: object = None):
+    def decide(
+        destination: str,
+        outcome: str,
+        selected_value: object = None,
+        shown: tuple[str | None] | None = None,
+    ):
+        """``shown`` stands in for the owner's answer a page read earlier."""
         field = next(
             field
             for field in web.client.get(f"/api/v1/review-cases/{case_id}").json()[
@@ -6051,6 +6104,7 @@ def _decision_poster(web: Any, login: dict[str, Any], case_id: str, prefix: str)
             ]
             if field["destination"] == destination
         )
+        answer = field["human_decision"]
         return web.client.post(
             f"/api/v1/review-cases/{case_id}/decisions",
             headers={
@@ -6065,6 +6119,9 @@ def _decision_poster(web: Any, login: dict[str, Any], case_id: str, prefix: str)
                 "selected_value": selected_value,
                 "target_fingerprint": field["target_fingerprint"],
                 "offered_alternatives_digest": field["offer_digest"],
+                "expected_decision_id": shown[0]
+                if shown is not None
+                else answer and answer["decision_id"],
             },
         )
 
@@ -6116,6 +6173,70 @@ def test_pin_and_unpin_through_the_decision_route(tmp_path: Path) -> None:
         assert store.repository._connection.execute(
             "SELECT outcome FROM human_decisions ORDER BY ordinal"
         ).fetchall() == [("pin",), ("unpin",)]
+    finally:
+        next(context, None)
+        store.close()
+
+
+@pytest.mark.parametrize("chosen_first", (True, False), ids=["followed", "alone"])
+@pytest.mark.parametrize("pinned_too", (False, True), ids=["chosen", "pinned"])
+def test_a_pin_never_pins_a_choice_made_in_another_tab(
+    tmp_path: Path, chosen_first: bool, pinned_too: bool
+) -> None:
+    """One tab's pin arrives after the other tab chose another value. The pin
+    names the answer its page showed, so it is refused and the newer choice
+    keeps the pin it has, or none (#3017)."""
+    from tests.support.genre_reports import genre_report
+    from tests.support.owner_values import OwnerStore
+
+    store = OwnerStore(tmp_path, genre_report())
+    context = review_web_context(lambda *_: cast(Any, store.repository))
+    web = next(context)
+    try:
+        case_id = store.case.review_case_id
+        decide = _decision_poster(web, web.login(), case_id, "two-tabs-request")
+
+        def enter(title: str) -> str:
+            entered = decide("title", "owner_entered", {"kind": "text", "value": title})
+            assert entered.status_code == 200, entered.text
+            return cast(str, entered.json()["decision_id"])
+
+        shown = (enter("The Silent Orchard") if chosen_first else None,)
+        newer = enter("The Glass Harbour")
+        if pinned_too:
+            assert decide("title", "pin").status_code == 200
+        before = store.repository._connection.execute(
+            "SELECT decision_id,outcome FROM human_decisions ORDER BY ordinal"
+        ).fetchall()
+
+        refused = decide("title", "pin", shown=shown)
+
+        assert (refused.status_code, refused.json()["error"]["code"]) == (
+            409,
+            "answer_changed",
+        )
+        field = next(
+            field
+            for field in web.client.get(f"/api/v1/review-cases/{case_id}").json()[
+                "fields"
+            ]
+            if field["destination"] == "title"
+        )
+        assert field["human_decision"]["decision_id"] == newer
+        assert (field["pin"] is not None) is pinned_too
+        assert (
+            store.repository._connection.execute(
+                "SELECT decision_id,outcome FROM human_decisions ORDER BY ordinal"
+            ).fetchall()
+            == before
+        )
+        if not pinned_too:
+            # The newer choice withdrawn, a pin of it is refused too, and one
+            # over no choice stands.
+            assert decide("title", "withdraw").status_code == 200
+            gone = decide("title", "pin", shown=(newer,))
+            assert gone.json()["error"]["code"] == "answer_changed"
+            assert decide("title", "pin").status_code == 200
     finally:
         next(context, None)
         store.close()
@@ -6364,3 +6485,162 @@ def test_history_carries_each_description_values_copy(tmp_path: Path) -> None:
     finally:
         next(context, None)
         store.close()
+
+
+def test_the_spending_routes_without_reviewer_access_are_spending_unavailable(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """With no reviewer access authority, the spending view and the limit's
+    save answer 503 `spending_unavailable` (ADR-0120)."""
+    web.client.close()
+    web.client = TestClient(
+        create_transport_test_app(
+            web.repository,
+            ReviewWebConfiguration(
+                tls_certificate_file="/synthetic/review.crt",
+                tls_private_key_file="/synthetic/review.key",
+                canonical_origin="https://review.test",
+                owner_password_hash_file=str(web.hash_path),
+                session_lifetime_seconds=600,
+            ),
+            clock=lambda: web.now,
+            reviewer_access=None,
+        ),
+        base_url="https://review.test",
+    )
+    login = web.login()
+    headers = {**web.origin, "x-csrf-token": login["csrf_token"]}
+    for response in (
+        web.client.get("/api/v1/reviewer-spending"),
+        web.client.put(
+            "/api/v1/reviewer-spending/limit",
+            headers=headers,
+            json={"limit": 30, "expected_revision": 0},
+        ),
+        web.client.post(
+            "/api/v1/reviewer-spending/ask",
+            headers=headers,
+            json={"expected_revision": 0},
+        ),
+    ):
+        assert response.status_code == 503, response.text
+        assert response.json()["error"]["code"] == "spending_unavailable"
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("post", "/api/v1/reviewer-spending/ask", {"expected_revision": 0}),
+        *(
+            (
+                "put",
+                f"/api/v1/reviewer-access/{engine}",
+                {
+                    "expected_revision": 1,
+                    "api_key": "synthetic-key",
+                    "spending": "ask",
+                    **({"model": "example/vision"} if engine == "openrouter" else {}),
+                },
+            )
+            for engine in ("openrouter", "anthropic", "openai")
+        ),
+        (
+            "put",
+            "/api/v1/reviewer-access/selection",
+            {"expected_revision": 1, "engine": None, "spending": "ask"},
+        ),
+    ],
+)
+def test_an_answer_that_lets_questions_be_asked_needs_the_session_and_its_token(
+    web: ReviewWebContext[FakeReviewRepository],
+    tmp_path: Path,
+    method: str,
+    path: str,
+    body: dict[str, object],
+) -> None:
+    """The press and each reviewer save carrying `spending` need the owner
+    session and its request token (ADR-0120 decision 21); refused, nothing
+    is answered and nothing is released."""
+    client, store, repository = _real_reviewer_access_client(web, tmp_path)
+    try:
+        store.set_spending_limit(30, 0, 100)
+        assert (
+            client.request(method, path, headers=web.origin, json=body).status_code
+            == 401
+        )
+        web.login()
+        # A save without the header at all is refused as invalid before it
+        # is read, as every reviewer save is.
+        for token, status in (
+            ({}, 403 if "spending" in path else 422),
+            ({"x-csrf-token": "bad"}, 403),
+        ):
+            refused = client.request(
+                method, path, headers={**web.origin, **token}, json=body
+            )
+            assert refused.status_code == status, refused.text
+        assert store._connection.execute(
+            "SELECT answer,pressed FROM reviewer_spending_limit"
+        ).fetchall() == [(None, 0)]
+    finally:
+        client.close()
+        repository.close()
+
+
+def test_the_monthly_limit_needs_the_session_and_its_token_and_echoes_no_amount(
+    web: ReviewWebContext[FakeReviewRepository], tmp_path: Path
+) -> None:
+    """The spending view and the limit's save need the owner session, the
+    save its token as well (ADR-0120 decision 21); a stale save is 409 and a
+    bad amount 422, neither echoing what was sent."""
+    client, _store, repository = _real_reviewer_access_client(web, tmp_path)
+    try:
+        body = {"limit": 30, "expected_revision": 0}
+        assert client.get("/api/v1/reviewer-spending").status_code == 401
+        unsigned = client.put(
+            "/api/v1/reviewer-spending/limit", headers=web.origin, json=body
+        )
+        assert unsigned.status_code == 401
+        login = web.login()
+        for token in ({}, {"x-csrf-token": "bad"}):
+            refused = client.put(
+                "/api/v1/reviewer-spending/limit",
+                headers={**web.origin, **token},
+                json=body,
+            )
+            assert refused.status_code == 403, refused.text
+        view = client.get("/api/v1/reviewer-spending")
+        assert view.status_code == 200
+        assert (view.json()["limit"], view.json()["revision"]) == (None, 0)
+        headers = {**web.origin, "x-csrf-token": login["csrf_token"]}
+        saved = client.put(
+            "/api/v1/reviewer-spending/limit", headers=headers, json=body
+        )
+        assert saved.status_code == 200, saved.text
+        assert (saved.json()["limit"], saved.json()["revision"]) == (30, 1)
+        stale = client.put(
+            "/api/v1/reviewer-spending/limit",
+            headers=headers,
+            json={"limit": 4321, "expected_revision": 0},
+        )
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "spending_stale"
+        assert b"4321" not in stale.content
+        for limit in (0, 10_001, "4321", 43.5):
+            invalid = client.put(
+                "/api/v1/reviewer-spending/limit",
+                headers=headers,
+                json={"limit": limit, "expected_revision": 1},
+            )
+            assert invalid.status_code == 422, invalid.text
+            assert invalid.json()["error"]["code"] == "spending_invalid"
+            assert str(limit).encode() not in invalid.content
+        removed = client.put(
+            "/api/v1/reviewer-spending/limit",
+            headers=headers,
+            json={"limit": None, "expected_revision": 1},
+        )
+        assert removed.json()["limit"] is None
+    finally:
+        client.close()
+        repository.close()

@@ -19,6 +19,9 @@
   [a reading that keeps everything stores no
   report](#amendment-a-reading-that-keeps-everything-stores-no-report-2684)
   (#2684, accepted by the owner on 2026-12-27);
+  [a search that ends a genres wait is
+  kept](#amendment-a-search-that-ends-a-genres-wait-is-kept-2983) (#2983,
+  accepted by the owner on 2026-12-29);
   [ADR-0111](0111-look-a-matched-record-up-before-letting-it-go.md)
   (accepted 2026-12-08: decision 5 gains a record kept through a lookup, and
   decision 6 no longer leaves #1353 out of scope)
@@ -300,10 +303,10 @@ every reading that keeps the current report, including the weekly searches of
 unmatched audiobooks (ADR-0089) and readings held back because a source was
 down (#2713). Reports already stored are not removed.
 
-The match-dropout measurement no longer sees a search that changed nothing, so
-its figures read too high from now on. Activity's Book link row shows the title
-and author in the book's last stored report, not those a later search read and
-did not store.
+The match-dropout measurement no longer sees a search that keeps the current
+report, so its figures can read too high or too low from now on. Activity's
+Book link row shows the title and author in the book's last stored report, not
+those a later search read and did not store.
 
 No decision or write needs these reports, and at four searches a book a year
 they would add up to about 4 GB a year for 10,000 books. The measurement's
@@ -315,3 +318,26 @@ recorded for provider recovery; an ebook's are not, as before. Covers fetched
 for such a report are removed after the next start.
 
 No schema, version or rebuild changes.
+
+## Amendment: a search that ends a genres wait is kept (#2983)
+
+2026-12-29 (#2983, accepted by the owner on 2026-12-29).
+
+"Same proposals" has one exception. When a book's genres wait only because a
+lookup failed, and a new search has no failed lookup, the new report is stored
+and the book is prepared from it. For Tidy and add, a candidate limit counts as
+an answer, as decision 5 already says.
+
+Under Tidy and add, Automatic tidies a book no source gives a genre once every
+lookup has answered (#1347). The proposals say nothing of that wait, so the
+kept report named the old failure and the book waited for good. Each such search
+stores one more report. Genres the owner pinned, answered or changed in
+Audiobookshelf do not wait for a lookup, and a book without a review has no
+genres to tidy, so those books keep the earlier report. No schema changes. The
+decision policy becomes `deterministic-shadow-decision-policy-v45` and the
+derived version 82, so an upgrade regenerates what is derived once.
+
+Validation. `tests/integration/test_genre_wait_searches.py`: the book is
+prepared again and its genres written once its lookup answers; it keeps
+everything while a lookup still fails, under the other two genre choices, where
+the owner holds the genres, on a book without a review, and at the next search after the wait has ended.

@@ -1,3 +1,4 @@
+import { useMotionPresence } from '../motion'
 import type { QueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -96,7 +97,9 @@ const SourceLookups = ({
   const live = retry.press === null || retry.press.origin === 'popover'
   return (
     <section className="source-lookups" aria-labelledby="source-lookups-heading">
-      <h3 id="source-lookups-heading">Source lookups</h3>
+      <h3 id="source-lookups-heading" tabIndex={-1}>
+        Source lookups
+      </h3>
       {ordered.length ? (
         <ul>
           {ordered.map((entry) => (
@@ -149,11 +152,9 @@ const SourceLookups = ({
       >
         {retry.status}
       </p>
-      {refusal ? (
-        <p className="source-lookups-outcome" role="alert">
-          {refusal}
-        </p>
-      ) : null}
+      <p className="source-lookups-outcome" role="alert">
+        {refusal}
+      </p>
     </section>
   )
 }
@@ -247,15 +248,49 @@ export const BackgroundActivity = ({
   data,
   http,
   queryClient,
+  sourceRequest,
 }: {
   data: PreparationView | undefined
   http: ReviewHttp
   queryClient: QueryClient
+  sourceRequest?: { opener: HTMLElement } | null
 }) => {
   const names = useLibraryName(http, Boolean(data?.libraries.length))
   const [open, setOpen] = useState(false)
+  const present = useMotionPresence(open)
   const trigger = useRef<HTMLButtonElement>(null)
   const popover = useRef<HTMLElement>(null)
+  const closeAfterTab = useRef(false)
+  const tabCloseTimer = useRef<number | null>(null)
+  const cancelTabClose = () => {
+    closeAfterTab.current = false
+    if (tabCloseTimer.current !== null) window.clearTimeout(tabCloseTimer.current)
+    tabCloseTimer.current = null
+  }
+  useEffect(
+    () => () => {
+      if (tabCloseTimer.current !== null) window.clearTimeout(tabCloseTimer.current)
+    },
+    [],
+  )
+  const opener = useRef<HTMLElement | null>(null)
+  const [previousRequest, setPreviousRequest] = useState(sourceRequest)
+  if (previousRequest !== sourceRequest) {
+    setPreviousRequest(sourceRequest)
+    if (sourceRequest) setOpen(true)
+  }
+  useLayoutEffect(() => {
+    if (!sourceRequest) return
+    opener.current = sourceRequest.opener
+    const heading = document.getElementById('source-lookups-heading')
+    heading?.focus({ preventScroll: true })
+    const panel = popover.current
+    if (heading && panel) {
+      panel.scrollTop +=
+        heading.getBoundingClientRect().top - panel.getBoundingClientRect().top - 16
+      heading.scrollIntoView({ block: 'nearest' })
+    }
+  }, [sourceRequest])
   const shown = useRef(false)
   const throttling = data?.provider_throttling ?? null
   const retry = useProviderRetry(http, queryClient, throttling, 'popover')
@@ -279,6 +314,13 @@ export const BackgroundActivity = ({
     else if (open) shown.current = true
     if (!open && shown.current) {
       shown.current = false
+      // Clearing the final outcome also removes an otherwise empty trigger.
+      if (
+        !data?.libraries.length &&
+        !throttling?.entries.length &&
+        document.activeElement === trigger.current
+      )
+        document.getElementById('main-content')?.focus({ preventScroll: true })
       retry.clear()
     }
   })
@@ -286,6 +328,11 @@ export const BackgroundActivity = ({
   // re-renders it: as needing the owner, or as due now.
   const noticeDue = Math.min(
     nextNoticeAt(throttling?.entries ?? [], now),
+    ...(throttling?.entries ?? []).flatMap((entry) =>
+      entry.state !== 'waiting' || entry.next_retry_at === null || entry.next_retry_at * 1000 <= now
+        ? []
+        : [entry.next_retry_at * 1000],
+    ),
     ...(data?.libraries ?? []).flatMap((item) =>
       item.next_scan_at === null || item.next_scan_at * 1000 <= now
         ? []
@@ -301,7 +348,8 @@ export const BackgroundActivity = ({
     return () => clearTimeout(timer)
   }, [noticeDue, clock])
   // Idle is a state the owner can act on: Scan now and Pause stay reachable.
-  const unavailable = !data || data.libraries.length === 0
+  const unavailable =
+    !data || (data.libraries.length === 0 && !throttling?.entries.length && !retry.press)
   const runScans = runScanIds(data)
   useEffect(() => {
     if (!open || !unavailable) return
@@ -319,7 +367,7 @@ export const BackgroundActivity = ({
     setOpen(false)
     requestAnimationFrame(() => {
       const active = document.activeElement
-      if (active && active !== document.body) return
+      if (active && active !== document.body && !popover.current?.contains(active)) return
       const main = document.getElementById('main-content')
       ;(main?.querySelector<HTMLElement>('[data-route-focus]') ?? main)?.focus({
         preventScroll: true,
@@ -327,12 +375,18 @@ export const BackgroundActivity = ({
     })
   }
   const close = () => {
-    trigger.current?.focus()
+    ;(opener.current?.isConnected ? opener.current : trigger.current)?.focus()
     setOpen(false)
   }
   return (
     <div
       className="preparation-activity"
+      onBlurCapture={() => {
+        if (closeAfterTab.current) {
+          cancelTabClose()
+          setOpen(false)
+        }
+      }}
       // Escape closes from the trigger or from anywhere inside the popover,
       // and ``close`` already returns focus to the trigger. Tabbing off either
       // end closes it where it stands -- the Dropdown precedent -- so the
@@ -340,7 +394,8 @@ export const BackgroundActivity = ({
       // browser keeps the tab order it was going to follow. Nothing is bound
       // while the popover is shut, so both keys stay available to the page.
       onKeyDown={(event) => {
-        if (!open) return
+        cancelTabClose()
+        if (!open || event.defaultPrevented) return
         if (event.key === 'Escape') {
           event.preventDefault()
           event.stopPropagation()
@@ -353,7 +408,12 @@ export const BackgroundActivity = ({
         )
         if (!focusable?.length) return
         const edge = event.shiftKey ? focusable[0] : focusable[focusable.length - 1]
-        if (event.target === edge) setOpen(false)
+        if (event.target === edge) {
+          closeAfterTab.current = true
+          // A prevented default or a browser that keeps focus must not leave
+          // a pending close for an unrelated later blur.
+          tabCloseTimer.current = window.setTimeout(cancelTabClose, 0)
+        }
       }}
     >
       <IconButton
@@ -361,12 +421,23 @@ export const BackgroundActivity = ({
         className="status-trigger"
         label={status.name}
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          cancelTabClose()
+          opener.current = trigger.current
+          setOpen((value) => !value)
+        }}
       >
         <StatusIcon centre={status.centre} active={status.active} fill={status.fill} />
       </IconButton>
-      {open && data ? (
-        <section ref={popover} className="preparation-popover" aria-label="Background activity">
+      {present && data ? (
+        <section
+          ref={popover}
+          className="preparation-popover"
+          aria-label="Background activity"
+          inert={!open}
+          aria-hidden={!open || undefined}
+          data-motion={open ? 'open' : 'closing'}
+        >
           <h2>{data.recovery_required ? 'Preparation stopped' : 'Background activity'}</h2>
           {data.recovery_required ? (
             <p role="status">

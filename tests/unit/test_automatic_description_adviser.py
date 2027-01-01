@@ -23,6 +23,7 @@ from mechanical_librarian.application.description_advice import (
 )
 from mechanical_librarian.application.review_web import InspectCurrentReviewCase
 from mechanical_librarian.domain.description_advice import (
+    DESCRIPTION_INSTRUCTION,
     AuthoredDescriptionDecision,
     DescriptionAdviceSettings,
     description_digest,
@@ -402,6 +403,22 @@ def test_advice_that_keeps_a_source_address_is_written(
     repository, _, binding, _, _ = _prepared(
         tmp_path, description=description, report_override=_linked_source_report()
     )
+    action: Any = SimpleNamespace(review_case_id=binding.review_case_id, report_id=None)
+    admit_staged_description(repository, action)
+    ((document,),) = repository._connection.execute(
+        "SELECT document FROM automatic_description_decisions"
+    ).fetchall()
+    decision = AuthoredDescriptionDecision.from_json(document)
+    resolved = PersistedFieldEffectAuthority(repository).resolve(decision)
+    assert resolved.decision_value == {"kind": "text", "value": description}
+    repository.close()
+
+
+def test_advice_in_paragraphs_is_written_in_paragraphs(tmp_path: Path) -> None:
+    """The instruction asks for them, and nothing on the way joins them (#2895)."""
+    assert "paragraphs with one blank line between them" in DESCRIPTION_INSTRUCTION
+    description = "A keeper finds a ledger.\n\nIts tides belong to a lost sea."
+    repository, _, binding, _, _ = _prepared(tmp_path, description=description)
     action: Any = SimpleNamespace(review_case_id=binding.review_case_id, report_id=None)
     admit_staged_description(repository, action)
     ((document,),) = repository._connection.execute(

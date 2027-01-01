@@ -313,6 +313,28 @@ def creator_list_reordered(current: object, candidate: object) -> bool:
     return left != right and sorted(left) == sorted(right)
 
 
+def audiobookshelf_author_order(
+    current: object, desired: Sequence[str]
+) -> tuple[str, ...]:
+    """`desired` as Audiobookshelf stores it beside `current` (#2880, #2884).
+
+    Audiobookshelf keeps the authors a book already has in their order and
+    spelling and adds new names after them, matching names by lower case. A
+    write in any other order or spelling never reads back as sent, so authors
+    are offered and written in this one.
+    """
+    held: dict[str, str] = {}
+    for value in _text_sequence(current) or ():
+        held.setdefault(value.lower(), value)
+    wanted = {value.lower() for value in desired}
+    position = {key: index for index, key in enumerate(k for k in held if k in wanted)}
+    kept = sorted(
+        (held[value.lower()] for value in desired if value.lower() in position),
+        key=lambda value: position[value.lower()],
+    )
+    return (*kept, *(value for value in desired if value.lower() not in position))
+
+
 def _isbn_values_match(current: object, candidate: object) -> bool:
     if type(current) is not str or type(candidate) is not str:
         return False
@@ -703,6 +725,43 @@ def mostly_quoted_praise(value: object) -> bool:
     )
 
 
+# A catalogue's note about the edition, as sources open one. Only a short text
+# is such a note: a full synopsis can open the same way (#2899). A line that only
+# places the book after another is shorter still (#2992).
+CATALOGUE_NOTE_OPENINGS: Final = ("originally published", "includes an excerpt")
+CATALOGUE_NOTE_LENGTH: Final = 200
+SEQUEL_NOTE_OPENINGS: Final = ("sequel to", "the sequel to")
+SEQUEL_NOTE_LENGTH: Final = 100
+_LEADING_PUNCTUATION: Final = re.compile(r"\A[\W_]+")
+
+
+def catalogue_note(value: object) -> bool:
+    """Whether a description is a short note on the edition, not a synopsis.
+
+    It opens with "Originally published" or "Includes an excerpt" and is
+    shorter than ``CATALOGUE_NOTE_LENGTH`` characters, or with "Sequel to" and
+    is shorter than ``SEQUEL_NOTE_LENGTH``, a heading such as "Synopsis" and
+    any punctuation before it aside. The owner may still choose it. Pure, and
+    never raises (#2899, #2992).
+    """
+    if type(value) is not str:
+        return False
+    text = _LEADING_PUNCTUATION.sub(
+        "", " ".join(_synopsis_after_header(value).split()).casefold()
+    )
+    return any(
+        len(text) < length
+        and any(
+            text.startswith(opening) and not text[len(opening) :][:1].isalnum()
+            for opening in openings
+        )
+        for openings, length in (
+            (CATALOGUE_NOTE_OPENINGS, CATALOGUE_NOTE_LENGTH),
+            (SEQUEL_NOTE_OPENINGS, SEQUEL_NOTE_LENGTH),
+        )
+    )
+
+
 def plain_audiobook_synopsis(value: object) -> TypeGuard[str]:
     """Admit plain incumbent/candidate text before any replacement comparison."""
     if type(value) is not str:
@@ -846,6 +905,7 @@ def _work_genres(value: object) -> frozenset[str] | None:
 
 
 __all__ = [
+    "audiobookshelf_author_order",
     "DESCRIPTION_VISIBLE_CUTOFFS",
     "PRAISE_OPENING",
     "PRAISE_QUOTED_SHARE",
@@ -860,6 +920,7 @@ __all__ = [
     "description_extends",
     "genre_alternative_immaterial",
     "marketing_copy",
+    "catalogue_note",
     "mostly_quoted_praise",
     "one_text_form",
     "plain_audiobook_synopsis",

@@ -11,6 +11,9 @@ import {
   rebaseSettings,
   sectionLabel,
   sectionOf,
+  servesLibrary,
+  switchSource,
+  tickSource,
   validationErrors,
 } from '../src/settingsDraft'
 import type { Document, SecretWrite } from '../src/settingsDraft'
@@ -200,6 +203,7 @@ describe('a number in words', () => {
   it.each([
     ['server.library_polling_interval_seconds', 60, '1 minute'],
     ['limits.timeout_seconds', 1, '1 second'],
+    ['limits.audio_source_bytes', 1_073_741_824, `${(1024).toLocaleString()} MB (1 GB)`],
     ['limits.source_archive_bytes', 268_435_456, '256 MB'],
     // An emptied field reads as zero, with no smaller unit beside it.
     ['limits.source_archive_bytes', 0, '0 MB'],
@@ -248,6 +252,15 @@ describe('what Save would refuse', () => {
     expect(errors.map((error) => error.fieldId)).toEqual(refused)
   })
 
+  it('rejects a fractional request timeout within the numeric range', () => {
+    const draft = edited((value) => {
+      value.limits.timeout_seconds = 1.5
+    })
+    expect(
+      validationErrors(draft, {}, withKeys('connection.home.key', 'provider.hardcover.key')),
+    ).toMatchObject([{ fieldId: 'limits.timeout_seconds' }])
+  })
+
   it('lists the problems in the order the sections are shown', () => {
     const draft = edited((value) => {
       value.limits.timeout_seconds = 0
@@ -285,17 +298,89 @@ describe('the languages a library can add', () => {
 
 describe('a source as it is added', () => {
   it.each([
-    ['hardcover', 'api_key'],
-    ['audnexus', 'none'],
-    ['audiosilo', 'none'],
-  ] as const)('starts %s off, with its covers off', (adapter, credential) => {
+    ['hardcover', 'api_key', true],
+    ['inventaire', 'none', true],
+    ['itunes_search', 'none', true],
+    ['google_books', 'api_key', false],
+    ['audnexus', 'none', false],
+    ['audiosilo', 'none', false],
+  ] as const)('starts %s on, with covers where it has them', (adapter, credential, covers) => {
     const name = `${adapter}_source`
 
     expect(newProvider({ adapter, credential, label: 'A source', name })).toEqual({
       adapter,
+      cover_enabled: covers,
+      enabled: true,
+      name,
+    })
+  })
+
+  it.each([
+    // [adapter, book, ebook, audiobook]
+    ['audible_catalog', true, false, true],
+    ['google_books', true, true, false],
+    ['hardcover', true, true, true],
+  ] as const)('serves the libraries that hold a kind %s is asked about', (adapter, ...serves) => {
+    expect(
+      (['book', 'ebook', 'audiobook'] as const).map((kind) => servesLibrary(adapter, kind)),
+    ).toEqual(serves)
+  })
+})
+
+describe('a source switched on or off', () => {
+  // Three libraries, one of each kind, none using Open Library.
+  const three = edited((value) => {
+    const [first] = value.libraries
+    if (!first) throw new Error('the settings hold no library')
+    value.libraries = (['audiobook', 'book', 'ebook'] as const).map((kind) => ({
+      ...first,
+      name: kind,
+      media_kind: kind,
+      provider_connections: ['hardcover'],
+    }))
+    value.providers.push({
+      adapter: 'inventaire',
       cover_enabled: false,
       enabled: false,
-      name,
+      name: 'inventaire',
+    })
+  })
+  const uses = (value: Document) =>
+    Object.fromEntries(value.libraries.map((item) => [item.name, item.provider_connections]))
+
+  it('ticks every library it can serve when it is switched on, with its covers on', () => {
+    const on = edited((value) => switchSource(value, 'inventaire', true), three)
+
+    expect(source(on, 'inventaire')).toMatchObject({ enabled: true, cover_enabled: true })
+    expect(uses(on)).toEqual({
+      audiobook: ['hardcover'],
+      book: ['hardcover', 'inventaire'],
+      ebook: ['hardcover', 'inventaire'],
+    })
+  })
+
+  it('puts a selected source in name order even when it comes first', () => {
+    const book = library(
+      edited((value) => {
+        library(value).provider_connections = ['open-library']
+      }),
+    )
+    tickSource(book, 'hardcover', true)
+    expect(book.provider_connections).toEqual(['hardcover', 'open-library'])
+  })
+
+  it('leaves every library when it is switched off, and does not remember them', () => {
+    const one = edited((value) => {
+      switchSource(value, 'inventaire', true)
+      const book = value.libraries.find((item) => item.name === 'book')
+      if (book) tickSource(book, 'inventaire', false)
+    }, three)
+    const off = edited((value) => switchSource(value, 'inventaire', false), one)
+
+    expect(source(off, 'inventaire')).toMatchObject({ enabled: false, cover_enabled: false })
+    expect(uses(off)).toEqual(uses(three))
+    expect(uses(edited((value) => switchSource(value, 'inventaire', true), off))).toMatchObject({
+      book: ['hardcover', 'inventaire'],
     })
   })
 })
@@ -328,7 +413,7 @@ describe('what the review says Save would change', () => {
           fieldId: 'provider.google-books.enabled',
           label: 'Google Books',
           before: 'Not added',
-          after: 'Added, off',
+          after: 'Added, on',
         },
       ],
     },

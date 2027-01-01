@@ -1,3 +1,4 @@
+import { coverHeldCopy, coverSpendingCopy } from './reviewerSpending'
 import type {
   AudioSurface,
   ClaimBasis,
@@ -38,7 +39,7 @@ import { TARGET_DESTINATIONS } from './api/http'
 // keep one neutral sentence for a code this build does not know.
 
 // One name per field, in Library, review, Activity and Policy alike.
-const destinationLabels = {
+export const destinationLabels = {
   title: 'Title',
   subtitle: 'Subtitle',
   authors: 'Authors',
@@ -111,6 +112,8 @@ const materialReasonLabels = {
   date_year_conflict: 'The sources disagree about the year',
   language_display_name:
     'The current value names the same language. Accepting only changes how it is written',
+  language_sources_contradict_current:
+    'At least two sources name this language, and none names the current one',
   field_policy_conflict:
     'Your policy for this field and the sources point different ways. Choose the value yourself',
   insufficient_independent_corroboration: 'Not enough independent sources agree on this value',
@@ -174,6 +177,8 @@ const materialReasonLabels = {
   title_edition_named: 'The extra text names an edition. Choose the title yourself',
   title_is_series_name:
     'Without the extra text, the title would be only the series name. Choose the title yourself',
+  decoration_tidy_added_text:
+    'Two or more sources give this title without the added text. The current title is tidied to match',
   decoration_tidy_order_inverted_series_prefix:
     'Sources agree once the series text in front of the title is removed. The current title is tidied to match',
   decoration_tidy_leading_sequence_token:
@@ -461,6 +466,7 @@ export const excludedLabels = {
   format_not_prepared: 'Format not read',
   files_not_located: 'File paths disagree',
   ebook_shape_not_prepared: 'No single ebook file',
+  several_ebook_files: 'Several ebook files in one work',
   title_unreadable: 'Title unreadable',
 } satisfies Record<Excluded['reason'], string>
 export const fileHealthLabels = {
@@ -512,6 +518,16 @@ export const excludedGuidance = ({
         reason: 'Audiobookshelf does not name one ebook file for this work.',
         recovery: 'Check this work in Audiobookshelf, then scan this library again.',
       }
+    case 'several_ebook_files': {
+      const kind = format?.toUpperCase()
+      return {
+        reason: kind
+          ? `Audiobookshelf holds more than one ${kind} file in this work, so Mechanical Librarian can’t tell whether it is one book. The work is not in Works, and nothing is decided or written for it, until it has one ${kind} file.`
+          : 'Audiobookshelf holds more than one ebook file of the same format in this work, so Mechanical Librarian can’t tell whether it is one book. The work is not in Works, and nothing is decided or written for it, until it has one.',
+        recovery:
+          'Give each book a folder of its own and leave no book file beside those folders. Then rescan the library in Audiobookshelf, and scan this library again. The work stays with its old folder, so check its book link and pins if a different book is left there.',
+      }
+    }
     case 'title_unreadable':
       return {
         reason:
@@ -919,4 +935,11 @@ export const reviewerFailureCopy = {
   // A cover comparison only (#2773).
   daily_limit:
     'Mechanical Librarian reached its daily limit of cover comparisons. This comparison is asked for again when the limit resets.',
-} satisfies Record<CoverReviewerFailureCode, string>
+  // A cover comparison only (ADR-0120); a model without a price says
+  // `noPriceModel` instead (reviewerSpending.ts).
+  spending_limit: coverSpendingCopy,
+  // Held while no read may ask (ADR-0120).
+  spending_held: coverHeldCopy,
+  // A pause for unconfirmed charges names its service: `unconfirmedBookCopy`
+  // (reviewerPauses.ts).
+} satisfies Record<Exclude<CoverReviewerFailureCode, 'unconfirmed_charges'>, string>

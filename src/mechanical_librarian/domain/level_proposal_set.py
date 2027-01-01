@@ -1,11 +1,12 @@
 """S10's level derivation: the level set, its notes and a case's level offer.
 
-At a wider Book matching level the live ProposalSet and decision set stay
-exactly as they are at ``identifier`` and alone decide anything (#1355, S10).
-This module derives the second, level set beside them: its lineage, the
-would-admit notes ADR-0092 defines for live manual decisions the level would
-decide, and the manual fields whose offer the level substitutes. Nothing here
-grants authority, and no live set reads anything this module returns.
+At a wider Book matching level the live ProposalSet and decision set alone
+decide anything. They are the ``identifier`` ones, except that an empty
+description or genre list, and an empty series the evidence agrees on, is
+filled from the level (``live_proposal_set``, #2899, #1748). Beside them this module derives the level set (#1355, S10): its
+lineage, the would-admit notes ADR-0092 defines for live manual decisions the
+level would decide, and the manual fields whose offer the level substitutes.
+Those grant no authority, and no live set reads them.
 """
 
 from __future__ import annotations
@@ -18,26 +19,51 @@ from dataclasses import dataclass
 from typing import Final, cast
 
 from mechanical_librarian.domain import audiobook_decision_qualification
-from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
+from mechanical_librarian.domain.agreed_series import agreed_series
+from mechanical_librarian.domain.audiobook_corroboration import (
+    admitted_audiobook_identity,
+)
+from mechanical_librarian.domain.field_value_comparison import (
+    audiobook_format_only_genres,
+)
+from mechanical_librarian.domain.genre_list import GenreList, starter_genre_list
+from mechanical_librarian.domain.metadata_policy import (
+    ResolvedMetadataPolicy,
+    human_review_destinations,
+    reads_held_genres,
+)
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     TargetDestination,
+    TargetFieldState,
+    TargetSeries,
     canonical_json,
 )
 from mechanical_librarian.domain.proposal_set import (
+    LEVEL_FILL_DESTINATIONS,
     POLICY_VERSION,
     LevelEvidence,
+    LevelFills,
     ProposalAssessment,
     ProposalSet,
     ProposalValueError,
+    canonical_target_fields,
     evaluate_report,
+    keeps_combinations,
     level_evidence,
+    with_level_fills,
 )
 from mechanical_librarian.domain.review_case import (
     LEVEL_COMBINATION_DESTINATIONS,
     WIDER_WORK_IDENTITY_LEVELS,
     ReviewCase,
     level_offer_document,
+)
+from mechanical_librarian.domain.rich_metadata_preview import (
+    RICH_PREVIEW_DESTINATIONS,
+    RichFieldPreview,
+    cites_format_words,
+    compile_rich_metadata_preview,
 )
 from mechanical_librarian.domain.shadow_decision import (
     DECISION_POLICY_SHA256,
@@ -62,6 +88,13 @@ LEVEL_OFFER_DESTINATIONS: Final = (
 )
 # A live outcome that decides on its own; every other disposition but
 # ``ignore`` leaves the field to the owner (AC17).
+_EMPTY_STATES: Final = frozenset(
+    {
+        TargetFieldState.MISSING.value,
+        TargetFieldState.NULL.value,
+        TargetFieldState.EMPTY.value,
+    }
+)
 _AUTOMATIC_DISPOSITIONS: Final = frozenset({"candidate", "keep_current"})
 _LEVEL_PROPOSAL_SET_ID = re.compile(r"^level_proposal_set_[0-9a-f]{64}$")
 _DECISION_SET_ID = re.compile(r"^shadow_decision_set_[0-9a-f]{64}$")
@@ -229,6 +262,7 @@ def _outcomes(
     policy: ResolvedMetadataPolicy,
     policy_generation: int,
     level: WorkIdentityLevel,
+    genre_list: GenreList,
 ) -> tuple[str, ShadowOutcomeSet | None]:
     """One set's decision set id and its outcome set, computed in memory.
 
@@ -256,6 +290,7 @@ def _outcomes(
         report,
         proposal,
         media_kind=case.media_kind,
+        genre_list=genre_list,
         work_identity_level=level,
     )
 
@@ -280,6 +315,195 @@ def _manual(dispositions: Mapping[str, str], destination: str) -> bool:
     )
 
 
+def live_proposal_set(
+    report: MetadataReport,
+    policy: ResolvedMetadataPolicy,
+    level: WorkIdentityLevel,
+    derived_epoch: int,
+    genre_list: GenreList | None = None,
+) -> ProposalSet:
+    """The set that decides a report now, under the policy and the level.
+
+    It is the ``identifier`` set, except that an empty description, genre
+    list or agreed series Automatic cannot fill there is taken from the level's set when
+    Automatic would fill it from a record only the level admits (ADR-0096,
+    #2899). Whatever else the level offers stays beside it, for the owner.
+    Genres are read through ``genre_list``, the shipped list when None.
+    """
+    genre_list = starter_genre_list() if genre_list is None else genre_list
+    destinations = human_review_destinations(policy)
+    live = evaluate_report(
+        report,
+        policy.resolved_id,
+        destinations,
+        derived_epoch=derived_epoch,
+        genre_list=genre_list,
+        reads_held_genres=reads_held_genres(policy),
+    )
+    if level is WorkIdentityLevel.IDENTIFIER:
+        return live
+    fields = _unfilled(report, policy, live, genre_list)
+    if not fields:
+        return live
+    level_set = evaluate_report(
+        report,
+        policy.resolved_id,
+        destinations,
+        work_identity_level=level,
+        derived_epoch=derived_epoch,
+        genre_list=genre_list,
+        reads_held_genres=reads_held_genres(policy),
+    )
+    evidence = cast("LevelEvidence", level_evidence(report, level))
+    admitted = evidence.references()
+    preview = compile_rich_metadata_preview(
+        policy, report, level_set, genre_list, work_identity_level=level
+    )
+    filled = tuple(
+        destination
+        for destination in LEVEL_FILL_DESTINATIONS
+        if any(
+            field.field in fields
+            and RICH_PREVIEW_DESTINATIONS[field.field] is destination
+            and field.outcome == "projected"
+            and admitted.intersection(field.source_evidence_references)
+            and not _mixes_format_words(report, evidence, destination, field)
+            for field in preview.fields
+        )
+    )
+    if TargetDestination.SERIES in filled and not _fills_agreed_series(
+        report, policy, evidence, live, level_set, genre_list
+    ):
+        filled = tuple(
+            value for value in filled if value is not TargetDestination.SERIES
+        )
+    return (
+        with_level_fills(live, level_set, LevelFills(level, filled)) if filled else live
+    )
+
+
+def _fills_agreed_series(
+    report: MetadataReport,
+    policy: ResolvedMetadataPolicy,
+    evidence: LevelEvidence,
+    live: ProposalSet,
+    level_set: ProposalSet,
+    genre_list: GenreList,
+) -> bool:
+    """Whether the level's series is the one its evidence agrees on (#1748).
+
+    The level alone proves no series: one record with the book's title and
+    author still leaves it to the owner (ADR-0097). Nor may the fill undo a
+    title combination of the ``identifier`` set. The set as it would be decided
+    is read, since its combinations are not the level's own.
+    """
+    agreed = agreed_series(report, evidence)
+    series = next(
+        value
+        for value in level_set.results
+        if value.destination is TargetDestination.SERIES
+    )
+    if agreed is None or not keeps_combinations(live, (series,)):
+        return False
+    preview = compile_rich_metadata_preview(
+        policy,
+        report,
+        with_level_fills(
+            live, level_set, LevelFills(evidence.level, (TargetDestination.SERIES,))
+        ),
+        genre_list,
+    )
+    field = next(value for value in preview.fields if value.field == "series")
+    return field.outcome == "projected" and any(
+        alternative.alternative_id == field.source_candidate_id
+        and agreed.leads(cast("tuple[TargetSeries, ...]", alternative.value.value))
+        for alternative in series.alternatives
+    )
+
+
+def level_fillable_fields(
+    policy: ResolvedMetadataPolicy,
+    targets: Mapping[str, tuple[str, object]],
+    audiobook: bool,
+) -> frozenset[str]:
+    """The empty fields Automatic may fill from a level's records.
+
+    ``targets`` holds each destination's current state and value. An
+    audiobook's genres that name only its format count as empty.
+    """
+    return frozenset(
+        field
+        for field, _ in level_filled_options(policy)
+        if (
+            targets[RICH_PREVIEW_DESTINATIONS[field].value][0] in _EMPTY_STATES
+            or (
+                field == "genres"
+                and audiobook
+                and audiobook_format_only_genres(targets["genres"][1])
+            )
+        )
+    )
+
+
+def level_filled_options(policy: ResolvedMetadataPolicy) -> frozenset[tuple[str, str]]:
+    """The fields a level may fill under this policy, each with its option."""
+    routed, options = dict(policy.destinations), dict(policy.options)
+    return frozenset(
+        (field, options[field])
+        for field, destination in RICH_PREVIEW_DESTINATIONS.items()
+        if destination in LEVEL_FILL_DESTINATIONS and routed[field] == "automatic"
+    )
+
+
+def _unfilled(
+    report: MetadataReport,
+    policy: ResolvedMetadataPolicy,
+    live: ProposalSet,
+    genre_list: GenreList,
+) -> frozenset[str]:
+    """The empty automatic fields the ``identifier`` set does not fill."""
+    empty = level_fillable_fields(
+        policy,
+        {
+            destination.value: (target.state.value, target.value)
+            for destination, target in canonical_target_fields(
+                report.target.fields
+            ).items()
+        },
+        report.audio is not None,
+    )
+    if report.audio is not None and not admitted_audiobook_identity(report):
+        # Beside an audiobook with no accepted recording only genres are
+        # filled (ADR-0073).
+        empty &= {"genres"}
+    if not empty:
+        return empty
+    return empty - {
+        value.field
+        for value in compile_rich_metadata_preview(
+            policy, report, live, genre_list
+        ).fields
+        if value.outcome == "projected"
+    }
+
+
+def _mixes_format_words(
+    report: MetadataReport,
+    level: LevelEvidence,
+    destination: TargetDestination,
+    field: RichFieldPreview,
+) -> bool:
+    """Whether a record the elected genre list cites names a format word,
+    such as "Audiobook", among its genres.
+
+    Such a source mixes other labels into its genres, so its list stays the
+    owner's choice (#2898).
+    """
+    return destination is TargetDestination.GENRES and cites_format_words(
+        report, field.source_evidence_references, level
+    )
+
+
 def derive_level(
     report: MetadataReport,
     live: ProposalSet,
@@ -288,12 +512,13 @@ def derive_level(
     policy_generation: int,
     level: WorkIdentityLevel,
     policy_destinations: Mapping[str, str] | None = None,
+    genre_list: GenreList | None = None,
 ) -> LevelDerivation:
     """Derive one case's level set, notes and offer at one wider level (S10).
 
     ``live`` and ``case`` are the live set and its case, unchanged. The level
-    set is evaluated with the same resolved policy; its decision set is
-    computed and never stored. A live manual field the level offers other
+    set is evaluated with the same resolved policy and the live set's genre
+    list; its decision set is computed and never stored. A live manual field the level offers other
     alternatives for, one of which would change the value, is substituted; the title, subtitle and series group is
     substituted whole or not at all, and not at all when any member is
     decided automatically. A field decided automatically keeps its live
@@ -309,6 +534,7 @@ def derive_level(
         or case.report_id != report.report_id
     ):
         raise LevelProposalSetError("level derivation input is invalid")
+    genre_list = starter_genre_list() if genre_list is None else genre_list
     evidence = cast("LevelEvidence", level_evidence(report, level))
     level_set = evaluate_report(
         report,
@@ -316,11 +542,19 @@ def derive_level(
         policy_destinations,
         work_identity_level=level,
         derived_epoch=live.derived_epoch,
+        genre_list=genre_list,
+        reads_held_genres=reads_held_genres(policy),
     )
     lineage = _lineage(level_set, evidence)
     identity, document = level_proposal_set_document(live, level_set, level, lineage)
     decision_set_id, live_outcome = _outcomes(
-        case, live, report, policy, policy_generation, WorkIdentityLevel.IDENTIFIER
+        case,
+        live,
+        report,
+        policy,
+        policy_generation,
+        WorkIdentityLevel.IDENTIFIER,
+        genre_list,
     )
     live_dispositions = _dispositions(live_outcome)
     _, level_outcome = _outcomes(
@@ -330,6 +564,7 @@ def derive_level(
         policy,
         policy_generation,
         level,
+        genre_list,
     )
     level_alternatives = {
         cast("str", entry["alternative_id"]): entry for entry in lineage
@@ -442,5 +677,6 @@ __all__ = [
     "LevelProposalSetError",
     "derive_level",
     "level_proposal_set_document",
+    "live_proposal_set",
     "validate_level_proposal_set",
 ]

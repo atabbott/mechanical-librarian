@@ -533,8 +533,11 @@ record does not carry keeps the title asking.
    the same person. The current spelling stays, except that `Last, First` is
    turned round when at least two independent sources support the list and
    one states the turned list letter for letter, accents included; that
-   source's list is written. The current list also stays when at
-   least two independent sources state it and outnumber every other list.
+   source's list is written. A turned list is written only when
+   Audiobookshelf would store it as sent: authors the book already has keep
+   their order and capitals, and new names come last. Otherwise the field asks
+   (#2880, #2884). The current list also stays when at least two independent
+   sources state it and outnumber every other list.
    Where the contributor-display election above (F38) decides, it still
    does.
 6. *Covers.* The cover's title check uses the same comparison, and a title
@@ -594,6 +597,140 @@ describe the owner's own library and are kept privately.
 **Versions.** The proposal policy moves to `fixed-conservative-v64` and the
 decision policy to `deterministic-shadow-decision-policy-v39`. **Derived
 regeneration required**; no clean rebuild.
+
+### Wider written-form rules (#2901)
+
+Accepted by the owner on 2026-12-27. The rules above now also
+decide in four cases where a field kept asking only because of how a value
+is written, or because one book was entered twice.
+
+1. *One book entered twice.* A source whose records name more than one work
+   counts as naming one work when all of these hold:
+   - every record states one title and a complete author list;
+   - every pair of records names the same people, compared as in 2;
+   - every pair of titles is written alike, or one is the other plus a
+     subtitle after a colon, a sales line or a generic tail such as
+     `A Novel`.
+
+   A different title, series text, a tail that numbers a volume (`Book 2`,
+   `Part II`, `2`), a subtitle after the book's own series name, an edition
+   word or a record without an author list still makes them two works.
+2. *Authors person by person.* A record carries this book's authors when its
+   list names the same people as each of the book's lists (package metadata
+   and current authors). People are matched one to one, in any order, under
+   ADR-0096's creator comparison: the closed comparison, the dotted-initials
+   fold with its collapse guard, and a middle initial stated on one side
+   only. A name on the book's list that the record credits in another role,
+   such as translator, narrator or illustrator, is left out of the book's
+   side. A name that only one side has still keeps the record out.
+
+   Rule 5 likewise matches people one to one, in any order, with its own
+   name comparison above. A source that names the current people in another
+   order states the current list, and the current list keeps its own order. Rule 5 also turns a `Family, Given` name round on a
+   single source when all of these hold:
+   - the record that states the turned list is one the book's own ISBN
+     found;
+   - it states that list letter for letter, accents included;
+   - no source states another list.
+3. *The book's own longer title.* A title that only the book states no
+   longer keeps the field asking when both of these hold:
+   - it is the current title plus one closed decoration that names no
+     edition, or plus a subtitle after a colon that names no edition and
+     numbers no volume;
+   - at least two independent sources state the current title and none
+     states another.
+
+   The current title is kept and nothing is written.
+4. *Narrators joined into one line.* The current narrator list is kept
+   (`contributor_names_written_alike`) and nothing is written when every
+   narrator value offered beside it is that list joined by a comma or a
+   semicolon, in the same order and written alike. Another order, another
+   name, or a credit prefix such as `Read by:` still asks.
+
+**Left out.** These rules do not cover a subtitle offered on its own that is
+already the end of the title, a full middle name on one side, `St.` against
+`Saint`, or honorifics. The first could only safely be decided once the
+title is settled, so it stays with the title question. Matching is also
+left out: its duplicate-entry rule under ADR-0096 does not change.
+
+**Authority.** No option is added. Rule 5's turned name writes under
+`contributor_names` as before.
+
+**Evidence.** As for #2250: a replay of the build before and after over the
+owner's store, and the owner's reading of the private list of changed values
+before merge. ADR-0092 decision 5's #2250 exception covers this evidence.
+
+**Versions.** The proposal policy moves to `fixed-conservative-v65`.
+**Derived regeneration required**; no clean rebuild.
+
+### One source that disagrees, and a title with no rival (#2999)
+
+- Status: accepted (accepted by the owner on 2026-12-29)
+
+The first two rules keep an ebook's current title and never write or offer
+one. They leave out audiobooks, whose titles never go through ADR-0075's
+election.
+
+1. *One source that disagrees.* The current title is kept when the file states
+   it and no other, at least two independent sources state it with the book's
+   authors, one of them found by the book's own ISBN, and no more than one
+   source states any other title.
+2. *A title with no rival.* The current title is kept when it is the only one
+   offered and every record from the book's own ISBN states it.
+3. *Back pages.* A front-matter heading, such as "Copyright", is not read as a
+   title at the back of the file either (#2250, rule 1).
+
+Both keeps still ask when the book the owner linked has another title, when a
+record that agrees differs from the book in language, translator, adapter or
+abridger or leaves out an author the opening pages name, and when no safe
+bibliographic combination carries the title. The authors keep their own rules.
+A cover of the other work is held as before
+([ADR-0093](0093-measured-cover-rules-and-current-cover-protection.md)).
+
+**Evidence.** A replay of the builds before and after over a full library
+copy, with every title it keeps read against the sources.
+
+**Versions.** The proposal policy moves to `fixed-conservative-v71`.
+**Derived regeneration required**; no clean rebuild.
+
+### Text that is only added to a title (#3076)
+
+- Status: accepted by the owner (2027-01-01)
+
+These rules run last, on a title every rule above leaves asking, for both
+media. They read a title as its main title and the text around it: a series and
+number in front, brackets, text after a colon, an ISBN or source tag. Every
+title the sources and the book give must have the same main title, article
+included, and no added text may name a volume, part, set, edition or another
+book. An accent the shorter title leaves out is no added text, so it asks.
+
+1. *Headings.* "Chapter One", "Prologue", "Copyright" and the like, or an
+   author's name, are no title where only the book's own pages show them.
+2. *Keep.* The current title is kept when every other title only adds text to
+   it and at least one source states it. A series, sales text, a kind of book
+   ("A Novel") or an ISBN may be all that every source adds.
+3. *Write.* The title at least two sources state, with no other stated by more,
+   is written when the current one adds only a series, sales text, a kind of
+   book, a file's own tag or an ISBN. A series the title names must be one the
+   library or the book itself states, with the same number: a source's word is
+   not enough. A series Automatic fills is in the library at the next read, and
+   the title is tidied then, so a fill that is refused or fails cannot cost the
+   book its series. "A Tide Cycle Novel" where no such series is known, and
+   "The Final Adventure", may name a series or a story, so they ask. So does a
+   title that would be only the series' name. It is written under the
+   decoration-tidy option (`decoration_tidy_added_text`).
+
+Rule 2 of #2250 kept a title only against series text and plain decorations;
+a bracket such as "(Penguin Classics)" added by some sources now keeps it too.
+Sources that differ in authors, language, translator or work, and a linked book
+with another title, still ask. The cover check still counts every other title.
+
+**Evidence.** A replay of the builds before and after over a full library
+copy, with every title written or kept read against the sources.
+
+**Versions.** The proposal policy moves to `fixed-conservative-v73` and the
+shadow decision policy to `deterministic-shadow-decision-policy-v51`.
+**Derived regeneration required**; no clean rebuild.
 
 ## Consequences
 
@@ -711,3 +848,21 @@ its amendment. Issue #1047 lists the first under "Accepted matching
 corrections" and says the owner approved the combined implementation on
 2026-09-14. ADR-0073 mentions the second. For the second, no owner decision
 was found on record before 2026-12-24.
+
+## Amendment: written-form title rules on audiobooks (#2992)
+
+Status: accepted (accepted by the owner on 2026-12-29) (#2992)
+
+The "Media" paragraph of the #2250 amendment changes:
+
+- Now: "Title rules 2 to 4 apply to ebooks only. Audiobook title authority is
+  chosen by the effect of a write, not by the rule that proposed it (F46), so
+  an audiobook title rule would act at once under an option already qualified
+  on other evidence. Audiobooks join only with their own measurement."
+- Becomes: "Title rules 2 to 4 apply to both media. An audiobook title they
+  decide is written under the audiobook title operation its effect names
+  (F46). On an audiobook, Audible and Audnexus count as one source."
+
+The rest of the paragraph stays. The replay over a full library copy that
+[ADR-0073](0073-audiobook-decision-qualification.md) describes stands in place
+of the measurement the old sentence asked for.

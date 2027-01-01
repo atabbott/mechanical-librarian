@@ -7,6 +7,20 @@
     "retained_controls": 2,
     "source_reconstructions": 2
   },
+  "current_genre_list_check": {
+    "judged": 100,
+    "judged_by_ai": 94,
+    "judged_by_owner": 6,
+    "media": [
+      "ebook"
+    ],
+    "most_wrong_allowed": 4,
+    "passed_on": "2026-12-29",
+    "right": 99,
+    "scope": "Owner-run check of one real library with the shipped genre list and ADR-0118 Amendment 1; totals only. It judges how the list reads genres, not what Tidy and add merges or removes. An earlier check, before that amendment, did not pass.",
+    "wilson_95_lower_limit": 0.946,
+    "wrong": 1
+  },
   "current_isbn_measurement": {
     "baseline_image_unavailable_positive_cases_per_option": 0,
     "baseline_original_positive_cases_per_option": 9,
@@ -49,6 +63,16 @@
       "verified_abs_effects": 32
     }
   },
+  "current_shared_rules_check": {
+    "checked_on": "2026-12-29",
+    "judged_by": "ai",
+    "media": [
+      "audiobook",
+      "ebook"
+    ],
+    "outcome": "every_new_value_right",
+    "scope": "Replay of the #2992 rules over a copy of one real library. Every value Automatic would newly write was judged by AI against the source records the copy holds; no library totals are kept here. All of them are descriptions: the language, date, cover, title, subtitle and ISBN rules found nothing to write there. An earlier run had one wrong, a one-line note, which ADR-0096's #2992 amendment now refuses."
+  },
   "fresh_holdout_claim": false,
   "historical_measurement_origins": {
     "F19A": {
@@ -71,7 +95,7 @@
   "limitations": [
     "Retained development sources prove current consumer correspondence, not independent library-wide accuracy or coverage.",
     "Cover replacement positive is controlled; no natural replacement-positive claim.",
-    "Only reached measured operations are registered; structural title-equivalence and series/genre Add-normalization nonreachability remains explicit.",
+    "Only reached measured operations are registered; structural title-equivalence and series Add-normalization nonreachability remains explicit. Genre Tidy and add operations stand on the genre list check, which judges how the list reads genres and not the merging or removals (ADR-0087, Amendment 2).",
     "Regional synopsis selection uses existing authority ranking, then stable source-record identity among equally preferred safe applicable records; alternatives remain retained.",
     "Anchor-supported poor-title conflict and unqualified Hardcover original-date meaning remain limits."
   ],

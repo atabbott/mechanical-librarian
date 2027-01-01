@@ -29,6 +29,7 @@ from mechanical_librarian.domain import metadata_report as metadata_report_modul
 from mechanical_librarian.domain import shadow_outcome
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.field_effect import FieldEffectError
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_report import (
     CLAIM_BASES,
     ClaimKind,
@@ -821,7 +822,7 @@ def test_a_defaced_projection_changes_no_later_reading(
 def test_one_proposal_is_the_one_the_case_projects(
     stored: Stored, combined: ReviewCase
 ) -> None:
-    undecided = decide(generated_book(57, "audiobook"))
+    undecided = decide(generated_book(80, "audiobook"))
     by_hand = ReviewCase.create(undecided.proposal, undecided.report)
     assert any(value["manual_required"] for value in by_hand.proposals)
     for case in (ReviewCase.from_json(stored.texts["case"]), combined, by_hand):
@@ -889,6 +890,7 @@ def test_an_automatic_decision_answers_only_for_the_proposal_it_names(
         report=report,
         proposal_set=proposal,
         source_outcome=outcome,
+        genre_list=starter_genre_list(),
     )
     first = value(decision)
     named = case.proposal(decision.destination)
@@ -926,6 +928,7 @@ def test_an_automatic_decision_answers_only_for_the_proposal_it_names(
             report,
             proposal,
             lenient(outcome, outcomes=(moved,)),
+            starter_genre_list(),
         )
 
 
@@ -985,5 +988,7 @@ def test_an_automatic_decision_writes_its_own_proposal_alone(
 
     with monkeypatch.context() as patch:
         patch.setattr(json, "dumps", counted)
-        _automatic_decision_value(stored.decision, case, report, proposal, outcome)
+        _automatic_decision_value(
+            stored.decision, case, report, proposal, outcome, starter_genre_list()
+        )
     assert writings == [stored.decision.destination]

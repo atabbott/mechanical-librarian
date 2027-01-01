@@ -457,8 +457,16 @@ assert (
 )
 
 
+# Every producer before #2927 kept no Book matching level on a finished work.
+WITHOUT_NO_CASE_LEVEL_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+    "no_case_level TEXT CHECK(no_case_level IS NULL OR no_case_level IN "
+    "('identifier','title_and_creator_exact','title_and_creator')), ",
+    "",
+)
+assert WITHOUT_NO_CASE_LEVEL_REVIEW_WORK_SQL.count("no_case_level") == 0
+
 # Every producer before #1343 recorded no cause beside a media failure's code.
-WITHOUT_CAUSE_ROOT_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+WITHOUT_CAUSE_ROOT_REVIEW_WORK_SQL = WITHOUT_NO_CASE_LEVEL_REVIEW_WORK_SQL.replace(
     " OR (failure_code='multi_file_budget_exceeded' AND failure_root='file_count')"
     " OR (failure_code='unsupported_media' AND failure_root='encrypted')",
     "",
@@ -487,7 +495,6 @@ WITHOUT_BACKOFF_REVIEW_WORK_SQL = WITHOUT_COVER_REASK_REVIEW_WORK_SQL.replace(
     "",
 )
 assert WITHOUT_BACKOFF_REVIEW_WORK_SQL.count("failure_count") == 0
-
 
 # Every producer before #2013 recorded no unread item as a failed work, and
 # kept no reason a library's discovery stopped.
@@ -586,8 +593,14 @@ PRE_2097_REVIEWER_ACCESS_SECRETS_SQL = _undone(
 PRE_2097_DESCRIPTION_ADVICE_ATTEMPTS_SQL = _undone(
     persistence_schema._DESCRIPTION_ADVICE_TABLES["description_advice_attempts"],
     ("('anthropic','openai','openrouter')", "('codex','openrouter')"),
-    # Nor did any before #2798 record one refused at its daily limit.
-    ("'invalid_output','daily_limit','interrupted'", "'invalid_output','interrupted'"),
+    # Nor did any before #2798 record one refused at its daily limit, or
+    # before #2278 at or held by the monthly limit or during a pause for
+    # unconfirmed charges.
+    (
+        "'invalid_output','daily_limit','spending_limit','spending_held',"
+        "'unconfirmed_charges','interrupted'",
+        "'invalid_output','interrupted'",
+    ),
 )
 
 
@@ -855,12 +868,15 @@ _NOT_WITHDRAWN_SQL = " AND NOT " + review_sql._withdrawn_automatic_sql(
     "rc.review_case_id", "result.destination", "c"
 )
 # The record's answer settled nothing on its own case and asked nothing
-# elsewhere either, nor did a withdrawal beside Automatic's decision ask:
-# the reason's arm, then the clear's.
+# elsewhere either, whether or not its write was lost (#3013), nor did a
+# withdrawal beside Automatic's decision ask: the reason's arm, then the
+# clear's.
 _RECORD_ANSWER_STEPS = (
     (
         " OR "
         + review_sql._record_asks_sql()
+        + " OR "
+        + review_sql.lost_answer_asks_sql()
         + " OR "
         + review_sql._WITHDRAWN_ASKS_SQL
         + ")",
@@ -1301,8 +1317,9 @@ def undo_2038_tables(
     `cover_selections_sql`. No producer kept the upgrade notice's reviewer
     request count (#2155), a field's hold steps (#2188), the changes
     noticed in Audiobookshelf (#2367), the library a write permission was
-    given for (#2418) or Activity's change numbers and the triggers that
-    stamp them (#2108) either."""
+    given for (#2418), each library's genre list changes and the answers
+    applied to its works (#1347) or Activity's change numbers and the
+    triggers that stamp them (#2108) either."""
     watched = connection.execute(
         "SELECT 1 FROM sqlite_schema WHERE type='trigger' "
         "AND name='owner_field_answers_refresh_attention_insert'"
@@ -1317,7 +1334,9 @@ def undo_2038_tables(
         "DROP TABLE owner_answer_ordinal;DROP TABLE carry_outcomes;"
         "DROP TABLE reviewer_requests;DROP TABLE field_effect_hold_steps;"
         "DROP TABLE owner_library_edits;DROP INDEX field_effect_no_changes_key;"
-        "DROP TABLE field_effect_consent_libraries;"
+        "DROP TABLE field_effect_consent_libraries;DROP TABLE genre_list_changes;"
+        "DROP TABLE genre_answer_application_works;"
+        "DROP TABLE genre_answer_applications;"
         + PRE_2038_MANUAL_HOLDS_SQL
         + ";"
         + "".join(
@@ -1506,14 +1525,14 @@ assert PRIOR_AUTOMATIC_DECISIONS_SQL != persistence_schema._AUTOMATIC_DECISIONS_
 
 # Every producer before #1573 had four preparation triggers; confirming
 # Automatic reopened preparation under title recovery, and neither Book
-# matching (#1355), a book link (#1477) nor a reviewer change (#2289) had a
-# trigger of its own.
+# matching (#1355), a book link (#1477), a reviewer change (#2289) nor an
+# added source (#1495) had a trigger of its own.
 PRIOR_REVIEW_PREPARATION_PRESENTATION_SQL = (
     persistence_schema._REVIEW_PREPARATION_PRESENTATION_SQL.replace(
         "'title_recovery','automatic_confirmed','matching_changed','book_linked',"
-        "'reviewer_changed')",
+        "'reviewer_changed','source_added')",
         "'title_recovery')",
-    ).replace("trigger_ordinal BETWEEN 0 AND 7", "trigger_ordinal BETWEEN 0 AND 3")
+    ).replace("trigger_ordinal BETWEEN 0 AND 8", "trigger_ordinal BETWEEN 0 AND 3")
 )
 assert PRIOR_REVIEW_PREPARATION_PRESENTATION_SQL.count("'title_recovery')") == 1
 assert PRIOR_REVIEW_PREPARATION_PRESENTATION_SQL.count("BETWEEN 0 AND 3") == 1
@@ -1573,10 +1592,18 @@ PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL = (
         + persistence_schema._report_media_health_values_sql("", "NEW.document"),
         "",
     )
+    # Nor did they derive #1347's genre names.
+    .replace(
+        "; INSERT INTO metadata_report_genre_names(report_id,origin,name,name_key,"
+        "name_digest) SELECT NEW.report_id,"
+        + persistence_schema.report_genre_name_values_sql("", "NEW.document"),
+        "",
+    )
 )
 assert "metadata_report_value_flags" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
 assert "metadata_report_name_forms" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
 assert "metadata_report_media_health" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
+assert "metadata_report_genre_names" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
 
 
 _CURRENT_REPORT_BROWSE_FACT_PAIRS = persistence_schema._report_browse_fact_pairs
@@ -1584,8 +1611,9 @@ _CURRENT_REPORT_BROWSE_FACT_PAIRS = persistence_schema._report_browse_fact_pairs
 
 def prior_report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:
     """The open-time fact comparison those producers' stores answer: none of
-    them had #1522's name forms or #1343's media-health kinds, the last pairs."""
-    (derived, stored), *unchanged, _name_forms, _media_health = (
+    them had #1522's name forms, #1347's genre names or #1343's media-health
+    kinds, the last pairs."""
+    (derived, stored), *unchanged, _name_forms, _genre_names, _media_health = (
         _CURRENT_REPORT_BROWSE_FACT_PAIRS(key)
     )
     return (

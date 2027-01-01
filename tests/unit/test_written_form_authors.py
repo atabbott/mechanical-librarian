@@ -1,12 +1,18 @@
 """Authors that differ only in how they are written (#2250, rule 5)."""
 
+from typing import cast
+
 import pytest
 
+from mechanical_librarian.domain.field_value_comparison import (
+    audiobookshelf_author_order,
+)
 from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
     ProposalResult,
     evaluate_report,
 )
+from mechanical_librarian.domain.written_form import names_may_be_one_person
 from tests.support.evidence_led_titles import isbn_title_report
 
 
@@ -57,6 +63,78 @@ def test_the_current_authors_stay_when_most_sources_state_them() -> None:
         ProposalOutcome.KEEP,
         ("contributor_names_written_alike",),
     )
+
+
+@pytest.mark.parametrize(
+    ("current", "sources"),
+    (
+        (
+            ("Ada Author", "Bo Other"),
+            (("Bo Other", "Ada Author"), ("Bo Other", "Ada Author")),
+        ),
+        (("Ada Author", "Bo Other"), (("Bo Other", "Ada Author"),)),
+    ),
+    ids=("two_sources", "one_source"),
+)
+def test_the_same_people_in_another_order_keep_the_current_list(
+    current, sources
+) -> None:
+    """#2901: lists are compared person by person; the current order stays."""
+    result = _authors(current, sources)
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.KEEP,
+        ("positive_preservation_evidence",),
+    )
+    assert [a.value.value for a in result.alternatives] == [current]
+
+
+@pytest.mark.parametrize(
+    ("current", "sources", "outcome"),
+    (
+        (
+            ("ada example", "Smith, Jane"),
+            (("Ada Example", "Jane Smith"), ("Ada Example", "Jane Smith")),
+            ProposalOutcome.UNRESOLVED_CHOICE,
+        ),
+        (
+            ("Smith, Jane", "Ada Example"),
+            (("Jane Smith", "Ada Example"), ("Jane Smith", "Ada Example")),
+            ProposalOutcome.UNRESOLVED_CHOICE,
+        ),
+        (
+            ("Smith, Jane", "Ada Example"),
+            (("Jane Smith", "Ada Example"),),
+            ProposalOutcome.UNRESOLVED_CHOICE,
+        ),
+        (
+            ("ada example",),
+            (("Ada Example",), ("Ada Example",)),
+            ProposalOutcome.KEEP,
+        ),
+    ),
+    ids=("held_capitals", "held_order", "held_order_isbn_alone", "capitals_alone"),
+)
+def test_automatic_writes_no_authors_audiobookshelf_would_store_otherwise(
+    current, sources, outcome
+) -> None:
+    """Audiobookshelf keeps the names a book has in their order and capitals
+    and adds new names after them (#2880, #2884)."""
+    result = _authors(current, sources)
+
+    assert result.outcome is outcome
+    assert result.selected_alternative_id is None
+    for alternative in result.alternatives:
+        value = cast("tuple[str, ...]", alternative.value.value)
+        assert audiobookshelf_author_order(current, value) == value
+
+
+def test_a_list_adding_a_name_still_asks() -> None:
+    result = _authors(
+        ("Ada Author",), (("Ada Author", "Bo Other"), ("Ada Author", "Bo Other"))
+    )
+
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
 
 
 def test_different_people_still_ask() -> None:
@@ -288,3 +366,25 @@ def test_sources_naming_different_middle_initials_still_ask(order, current) -> N
     assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
     assert "contributor_names_written_alike" not in result.reasons
     assert result.selected_alternative_id is None
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "one_person"),
+    (
+        ("Lena Marsh", "Marsh, Lena", True),
+        ("L. Marsh", "Lena Marsh", True),
+        ("Lena May Marsh", "Lena Marsh", True),
+        ("Dr. Lena Marsh", "Lena Marsh", True),
+        ("Lena Marsh Jr.", "Lena Marsh", True),
+        ("Lena Marsh Jr.", "Lena Marsh Sr.", False),
+        ("Lena Marsh", "Lisa Marsh", False),
+        ("Lena May Marsh", "Lena Beth Marsh", False),
+        ("Lena Marsh", "Lena Finch", False),
+        ("Marsh", "Lena Marsh", False),
+    ),
+)
+def test_a_name_shortened_or_titled_may_be_one_person(
+    left: str, right: str, one_person: bool
+) -> None:
+    assert names_may_be_one_person(left, right) is one_person
+    assert names_may_be_one_person(right, left) is one_person

@@ -4076,3 +4076,85 @@ def test_a_pending_reset_stops_the_command_with_nothing_written(
         cli.RESET_FINISH,
     ]
     assert not (path.parent / "regeneration-backup").exists()
+
+
+@pytest.mark.parametrize("row", ("no_change", "sent"))
+def test_automatic_genres_named_by_their_source_survive_the_regeneration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row: str
+) -> None:
+    """DP-E3 (#1347): the build before the genre list reading decided
+    Automatic genres from the sources' own names. Its store, holding such a
+    no-change row or such a write sent and not yet read back, regenerates
+    under this build and opens: the no-change row stays, and the write is
+    kept for its read-back with its value unchanged."""
+    from mechanical_librarian.domain import genre_list
+    from mechanical_librarian.domain.metadata_report import TargetFieldState
+    from tests.support.automatic_title import queued_write
+
+    root = tmp_path / "owner"
+    root.mkdir(mode=0o700)
+    report = genre_report(
+        # Held but for capitals, so the write is recorded as no change.
+        current=("fantasy fiction",) if row == "no_change" else ("Drama",),
+        state=TargetFieldState.VALUE,
+        genres=("Fantasy Fiction",),
+    )
+    store = OwnerStore(root, None)
+    # Each name reads as itself: the sources' own names, as before (#1347).
+    with monkeypatch.context() as before:
+        before.setattr(genre_list.GenreList, "read", lambda self, value: (value,))
+        before.setattr(
+            genre_list.GenreList,
+            "_in_order",
+            lambda self, genres: tuple(dict.fromkeys(genres)),
+        )
+        store.automatic("genres", "replace", report.target.library)
+        store.publish(report)
+        if row == "no_change":
+            (decision,) = (
+                value
+                for value in store.repository.get_review_case_decisions(
+                    store.case.review_case_id
+                )
+                if json.loads(value)["destination"] == "genres"
+            )
+            assert json.loads(decision)["outcome"] == "candidate"
+            from mechanical_librarian.domain.automatic_decision import (
+                AutomaticDecision,
+            )
+
+            assert store.repository.record_current_field_effect_no_change(
+                AutomaticDecision.from_json(decision), store.clock()
+            )
+        else:
+            queued = queued_write(store, "genres")
+            assert queued is not None
+            operation = store.plan(queued)
+            assert operation.plan.desired_value == ["Fantasy Fiction"]
+            plan_id = operation.plan.plan_id
+            _stage(store, plan_id, "applying")
+    path = _closed(store)
+    status, _, outcome = _run(path)
+    assert (status, outcome.kind) == (0, "regenerated")
+    assert opens(path)
+    connection = sqlite3.connect(path)
+    try:
+        if row == "no_change":
+            assert connection.execute(
+                "SELECT count(*) FROM field_effect_no_changes "
+                "WHERE destination='genres'"
+            ).fetchone() == (1,)
+        else:
+            assert connection.execute(
+                "SELECT state FROM field_effects WHERE plan_id=?", (plan_id,)
+            ).fetchone() == ("applying",)
+    finally:
+        connection.close()
+    if row == "sent":
+        assert _counts(path)["writes_kept_for_readback"] == 1
+        repository = open_repository(path, create=False)
+        try:
+            kept = repository.get_field_effect(plan_id)
+        finally:
+            repository.close()
+        assert kept.plan.desired_value == ["Fantasy Fiction"]

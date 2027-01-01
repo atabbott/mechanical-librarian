@@ -2,11 +2,20 @@
 
 import pytest
 
+from mechanical_librarian.domain.genre_list import starter_genre_list
+from mechanical_librarian.domain.metadata_policy import (
+    MetadataPolicyProfile,
+    resolve_policy,
+)
 from mechanical_librarian.domain.metadata_report import TargetSeries
 from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
     ProposalResult,
+    _titles_read_alike,
     evaluate_report,
+)
+from mechanical_librarian.domain.rich_metadata_preview import (
+    compile_rich_metadata_preview,
 )
 from tests.support.evidence_led_titles import isbn_title_report
 
@@ -417,9 +426,46 @@ def test_a_title_the_existing_elections_decide_is_unchanged() -> None:
     (
         {"provider_languages": ("English", "fr")},
         {"role": "translator", "variant_conflict": True},
-        {"second_work": True},
+        {"second_work": True, "second_work_title": "Another Story Entirely"},
+        {"second_work": True, "second_work_title": "Example Caf\u00e9: Book 2"},
+        {"second_work": True, "second_work_title": "Example Caf\u00e9 2"},
+        {"second_work": True, "second_work_title": "Example Caf\u00e9: Deluxe Edition"},
+        {"second_work": True, "second_work_title": "Saga 05 - Example Caf\u00e9"},
+        {
+            "second_work": True,
+            "second_work_title": "Example Caf\u00e9: Saga, Book 2",
+            "target_series": (TargetSeries("Saga", "5"),),
+        },
+        {
+            "second_work": True,
+            "second_work_title": "Example Caf\u00e9: Volume 2: Return",
+        },
+        {"second_work": True, "second_work_title": "Example Caf\u00e9: Book Eleven"},
+        {"second_work": True, "second_work_title": "Example Caf\u00e9: 2: Return"},
+        {
+            "second_work": True,
+            "second_work_title": "Example Caf\u00e9: The Second Story",
+            "target_series": (TargetSeries("Example Caf\u00e9", "1"),),
+        },
+        {"second_work": True, "second_work_authors": ("Ada Author", "Bo Other")},
+        {"second_work": True, "second_work_authors": ("Cy Someone",)},
     ),
-    ids=("language", "translator", "second_work"),
+    ids=(
+        "language",
+        "translator",
+        "second_work",
+        "second_work_numbered_tail",
+        "second_work_sequel_number",
+        "second_work_edition_tail",
+        "second_work_series_prefix",
+        "second_work_series_label_tail",
+        "second_work_volume_then_subtitle",
+        "second_work_spelled_number",
+        "second_work_number_and_name",
+        "second_work_after_the_series_name",
+        "second_work_extra_author",
+        "second_work_other_author",
+    ),
 )
 def test_a_material_variant_is_never_decided_by_how_titles_are_written(options):
     result = _title(
@@ -431,6 +477,61 @@ def test_a_material_variant_is_never_decided_by_how_titles_are_written(options):
     assert (result.outcome, result.reasons) == (
         ProposalOutcome.UNRESOLVED_CHOICE,
         ("isbn_title_material_conflict",),
+    )
+
+
+@pytest.mark.parametrize(
+    "options",
+    (
+        {},
+        {"second_work_title": "EXAMPLE CAFE"},
+        {
+            "second_work_authors": ("A. B. Author",),
+            "author": "A B Author",
+            "local_authors": ("A B Author",),
+            "target_authors": ("A B Author",),
+        },
+    ),
+    ids=("same_title", "written_alike", "initials"),
+)
+def test_one_book_entered_twice_is_not_a_second_work(options) -> None:
+    """#2901: a provider's second work record that states the same title, or
+    a longer form of it, with the same people is one book entered twice."""
+    result = _title(
+        current="Saga 05 - Example Cafe",
+        titles=("Example Caf\u00e9", "Example Cafe"),
+        second_work=True,
+        second_work_source=0,
+        **options,
+    )
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.PROPOSE_CHANGE,
+        ("sources_agree_title",),
+    )
+
+
+@pytest.mark.parametrize(
+    "second_title",
+    (
+        "Example Caf\u00e9: A Story of Examples",
+        "Example Caf\u00e9: A Novel",
+        "Example Caf\u00e9: 12 Rules for Examples",
+    ),
+    ids=("subtitle", "generic_tail", "counting_subtitle"),
+)
+def test_a_second_record_with_a_longer_form_is_the_same_book(second_title) -> None:
+    result = _title(
+        current="Example Caf\u00e9",
+        titles=("Example Caf\u00e9", "Example Caf\u00e9"),
+        second_work=True,
+        second_work_source=0,
+        second_work_title=second_title,
+    )
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.KEEP,
+        ("current_title_most_stated",),
     )
 
 
@@ -623,12 +724,14 @@ def test_rule_3_drops_a_bracketed_series_the_book_keeps() -> None:
     ),
     ids=("penguin_classics", "movie_tie_in", "unabridged"),
 )
-def test_rule_2_does_not_keep_over_a_bracket_that_is_not_series_text(titles):
+def test_a_bracket_that_is_not_series_text_only_adds_to_the_current_title(titles):
+    """Rule 2 left these asking; the current title stays since #3076."""
     result = _title(current="Plain Work", titles=titles)
 
-    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
-    assert "current_title_most_stated" not in result.reasons
-    assert len({a.value.value for a in result.alternatives}) == 2
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.KEEP,
+        ("current_title_most_stated",),
+    )
 
 
 @pytest.mark.parametrize(
@@ -700,3 +803,515 @@ def test_rule_3_asks_when_the_books_heading_keeps_text_it_would_drop() -> None:
 
     assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
     assert result.selected_alternative_id is None
+
+
+@pytest.mark.parametrize(
+    "content_title",
+    ("Example Title: A Story of Examples", "Saga 05 - Example Title"),
+    ids=("subtitle", "series_prefix"),
+)
+def test_the_books_own_longer_form_does_not_outvote_two_sources(content_title):
+    """#2901: two sources state the current title and none states another."""
+    result = _title(
+        current="Example Title",
+        titles=("Example Title", "Example Title"),
+        content_title=content_title,
+    )
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.KEEP,
+        ("current_title_most_stated",),
+    )
+
+
+def test_one_source_keeps_the_title_the_books_own_page_only_adds_to() -> None:
+    """Rule 2 needs two sources here; added text needs one (#3076)."""
+    result = _title(
+        current="Example Title",
+        titles=("Example Title",),
+        content_title="Example Title: A Story of Examples",
+    )
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.KEEP,
+        ("current_title_most_stated",),
+    )
+
+
+@pytest.mark.parametrize(
+    ("titles", "content_title"),
+    (
+        (("Example Title", "Example Title", "Other Words"), "Example Title: A Novel"),
+        (("Example Title", "Example Title"), "Example Title: Deluxe Edition"),
+        (("Example Title", "Example Title"), "Example Title Two"),
+        *(
+            (("Example Title", "Example Title"), f"Example Title{tail}")
+            for tail in (": Book 2", ": Part II", " (Book 2)", ": 2: Return")
+        ),
+    ),
+    ids=(
+        "another_source_title",
+        "edition",
+        "not_a_longer_form",
+        "numbered",
+        "roman_part",
+        "bracketed_number",
+        "number_and_name",
+    ),
+)
+def test_the_books_own_longer_form_still_asks_otherwise(titles, content_title):
+    result = _title(current="Example Title", titles=titles, content_title=content_title)
+
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert content_title in [a.value.value for a in result.alternatives]
+
+
+@pytest.mark.parametrize(
+    "options",
+    (
+        {
+            "local_authors": ("Ada Author", "Bo Other"),
+            "target_authors": ("Bo Other", "Ada Author"),
+            "provider_authors": ("Ada Author", "Bo Other"),
+        },
+        {
+            "local_authors": ("A. B. Author",),
+            "target_authors": ("A. B. Author",),
+            "provider_authors": ("A B Author",),
+        },
+        {
+            "local_authors": ("Ada B. Author",),
+            "target_authors": ("Ada Author",),
+            "provider_authors": ("Ada B. Author",),
+        },
+        {
+            "local_authors": ("Ada Author", "Bea Contributor"),
+            "target_authors": ("Ada Author", "Bea Contributor"),
+            "provider_authors": ("Ada Author",),
+            "role": "translator",
+        },
+    ),
+    ids=("order", "dotted_initials", "middle_initial", "translator_beside_author"),
+)
+def test_records_name_the_books_authors_person_by_person(options) -> None:
+    """#2901: the same people in another order or spelling still carry the
+    book's authors, and a translator the record credits as one is set aside."""
+    result = _title(
+        current="Saga 05 - Example Cafe",
+        titles=("Example Caf\u00e9", "Example Cafe"),
+        **options,
+    )
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.PROPOSE_CHANGE,
+        ("sources_agree_title",),
+    )
+
+
+@pytest.mark.parametrize(
+    "options",
+    (
+        {
+            "local_authors": ("Ada Author",),
+            "target_authors": ("Ada Author",),
+            "provider_authors": ("Ada Author", "Bo Other"),
+        },
+        {
+            "local_authors": ("Ada Author", "Bo Other"),
+            "target_authors": ("Ada Author", "Bo Other"),
+            "provider_authors": ("Ada Author",),
+        },
+        {
+            "local_authors": ("Ada Author",),
+            "target_authors": ("Ada Author",),
+            "provider_authors": ("Cy Penname",),
+        },
+    ),
+    ids=("extra_on_record", "extra_on_book", "other_name"),
+)
+def test_records_naming_other_people_still_carry_no_authors(options) -> None:
+    result = _title(
+        current="Saga 05 - Example Cafe",
+        titles=("Example Caf\u00e9", "Example Cafe"),
+        **options,
+    )
+
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+
+
+def _recording_report(
+    current: str,
+    sources: tuple[tuple[str, str], ...],
+    *,
+    embedded_asin: str | None = None,
+    series: tuple[tuple[str, str] | None, ...] | None = None,
+):
+    """A recording whose sources were looked up by ASIN, with these titles."""
+    from mechanical_librarian.application.metadata_report import (
+        MetadataLookup,
+        qualify_provider_observation,
+    )
+    from mechanical_librarian.domain.metadata_report import (
+        ClaimKind,
+        FileFacts,
+        LocalClaim,
+        MetadataReport,
+        ProviderObservation,
+        ProviderQueryKind,
+        ProviderStatus,
+        TargetDestination,
+        TargetFacts,
+        TargetField,
+        TargetFieldState,
+    )
+    from tests.support.audiobook_reports import (
+        audio_local_claims,
+        audio_target_fields,
+        audiobook_candidate,
+    )
+    from tests.support.metadata_report_doubles import single_track_audio_facts
+
+    claims = audio_local_claims()
+    if embedded_asin is not None:
+        claims = (
+            *claims,
+            LocalClaim.create(
+                kind=ClaimKind.ASIN,
+                observed=embedded_asin,
+                canonical=embedded_asin,
+                excerpt=embedded_asin,
+                applicability="not_applicable",
+                basis="embedded_tag",
+                checksum="not_applicable",
+                applicability_basis="not_applicable",
+                occurrence=3,
+            ),
+        )
+    audio = single_track_audio_facts("b" * 64)
+    lookup = MetadataLookup(
+        ProviderQueryKind.ASIN,
+        claims,
+        work_title="Ember Tide Protocol" if series is None else current,
+        work_authors=("Corin Halloway",),
+        audio=audio,
+    )
+    providers = tuple(
+        qualify_provider_observation(
+            ProviderObservation(
+                name,
+                ProviderStatus.CANDIDATES,
+                (),
+                (
+                    audiobook_candidate(
+                        claims,
+                        provider=name,
+                        title=title,
+                        identity=f"product-{i}",
+                        series=None if series is None else series[i],
+                    ),
+                ),
+                ProviderQueryKind.ASIN,
+                authority,
+            ),
+            lookup,
+        )
+        for i, (authority, title) in enumerate(sources)
+        for name in ("catalogue" if i == 0 else f"source{i}",)
+    )
+    fields = tuple(
+        TargetField(TargetDestination.TITLE, TargetFieldState.VALUE, current)
+        if field.destination is TargetDestination.TITLE
+        else field
+        for field in audio_target_fields()
+    )
+    return MetadataReport.create(
+        target=TargetFacts("primary", "audio", "item-1", fields),
+        file=FileFacts(0, "a" * 64, "b" * 64, "m4b"),
+        local_claims=claims,
+        local_reasons=("embedded_tag_duration",),
+        providers=tuple(sorted(providers, key=lambda value: value.provider)),
+        audio=audio,
+    )
+
+
+def _recording_title(current: str, sources: tuple[tuple[str, str], ...]):
+    proposal = evaluate_report(_recording_report(current, sources))
+    return next(r for r in proposal.results if r.destination.value == "title")
+
+
+def test_an_audiobooks_sources_elect_the_written_form_of_its_title() -> None:
+    """Two recording sources that differ only in how they write the title
+    elect it on an audiobook as on an ebook (#2992)."""
+    result = _recording_title(
+        "Saga 05 - Ember Tide Protocol",
+        (
+            ("audible_catalog", "Ember Tid\u00e9 Protocol"),
+            ("audiosilo", "Ember Tide Protocol"),
+        ),
+    )
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.PROPOSE_CHANGE,
+        ("sources_agree_title",),
+    )
+    assert _selected(result) == "Ember Tide Protocol"
+
+
+def test_audible_and_audnexus_are_one_source_for_a_written_form() -> None:
+    """Audnexus repeats Audible's record, so the two never make two sources
+    (#2992)."""
+    result = _recording_title(
+        "Saga 05 - Ember Tide Protocol",
+        (
+            ("audible_catalog", "Ember Tid\u00e9 Protocol"),
+            ("audnexus", "Ember Tide Protocol"),
+        ),
+    )
+
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert len(result.alternatives) == 2
+
+
+@pytest.mark.parametrize(
+    ("other", "outcome", "value"),
+    [
+        pytest.param(("Wrong Saga", "2"), "abstain", None, id="another-series"),
+        pytest.param(
+            ("Tide Cycle", "1"),
+            "projected",
+            ({"name": "Tide Cycle", "sequence": "1"},),
+            id="the-same-series",
+        ),
+    ],
+)
+def test_two_recording_sources_that_give_different_series_ask(
+    other: tuple[str, str],
+    outcome: str,
+    value: tuple[dict[str, str], ...] | None,
+) -> None:
+    """A series whose name stands in the book's title is in no safe combination
+    with it, which says nothing for the other source's series (#3014)."""
+    title = "Tide Cycle and the Glass Harbour"
+    builtin = MetadataPolicyProfile.builtin()
+    destinations = {**dict(builtin.destinations), "series": "automatic"}
+    policy = resolve_policy(
+        MetadataPolicyProfile.create(
+            "Two series",
+            {**dict(builtin.options), "series": "primary_narrative"},
+            destinations,
+        ),
+        "audio",
+    )
+    report = _recording_report(
+        title,
+        (("audible_catalog", title), ("audiosilo", title)),
+        embedded_asin="B0SYNE7P1K",
+        series=(("Tide Cycle", "1"), other),
+    )
+    proposal = evaluate_report(report, policy.resolved_id, destinations)
+    preview = compile_rich_metadata_preview(
+        policy, report, proposal, starter_genre_list()
+    )
+
+    field = next(field for field in preview.fields if field.field == "series")
+
+    assert (field.outcome, field.desired_value) == (outcome, value)
+
+
+def test_an_audiobook_written_form_that_loses_a_series_label_is_not_elected() -> None:
+    result = _recording_title(
+        "Ember Tide Protocol (Saga Book 2)",
+        (
+            ("audible_catalog", "Ember Tid\u00e9 Protocol"),
+            ("audiosilo", "Ember Tide Protocol"),
+        ),
+    )
+
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert "decoration_tidy_series_unpreserved" in result.reasons
+
+
+def test_an_owners_answer_on_an_audiobook_title_is_never_written_over(
+    tmp_path,
+) -> None:
+    """The written form an audiobook now elects never replaces the title the
+    owner kept (#2992)."""
+    import json
+
+    from tests.support.owner_values import OwnerStore
+
+    report = _recording_report(
+        "Saga 05 - Ember Tide Protocol",
+        (
+            ("audible_catalog", "Ember Tid\u00e9 Protocol"),
+            ("audiosilo", "Ember Tide Protocol"),
+        ),
+    )
+    builtin = MetadataPolicyProfile.builtin()
+    profile = MetadataPolicyProfile.create(
+        "Titles",
+        dict(builtin.options),
+        {**dict(builtin.destinations), "title_layout": "automatic"},
+    )
+    store = OwnerStore(tmp_path, None)
+
+    def about_to_write() -> set[str]:
+        return {
+            str(document["destination"])
+            for document in map(
+                json.loads,
+                store.repository.pending_field_effect_case_decision_documents(
+                    store.case.review_case_id
+                ),
+            )
+            if str(document.get("schema_version", "")).startswith("automatic")
+            and document["outcome"] == "candidate"
+        }
+
+    try:
+        store.activate(profile, report.target.library)
+        store.publish(report)
+        assert "title" in about_to_write()
+        store.decide("keep_current", destination="title")
+        assert "title" not in about_to_write()
+        store.publish(report)
+        assert "title" not in about_to_write()
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    ("audible_title", "written"),
+    (("The Iron Harbour", False), ("Ember Tide Protocol", True)),
+    ids=("another_work", "this_work"),
+)
+def test_a_settled_audiobook_title_never_fills_another_works_cover(
+    tmp_path, audible_title: str, written: bool
+) -> None:
+    """Two sources state the library's title, so it is kept; Audible's record
+    names another work, whose picture still never fills the empty cover
+    (#2992)."""
+    import json
+    from dataclasses import replace
+
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+    from mechanical_librarian.application.cover_consideration import (
+        CoverConsiderationService,
+    )
+    from mechanical_librarian.domain.cover_evidence import (
+        CoverArtifact,
+        CoverSourceKind,
+    )
+    from mechanical_librarian.domain.metadata_report import MetadataReport
+    from mechanical_librarian.domain.review_case import ReviewCase
+    from tests.support.audiobook_reports import publish_audiobook_preview
+    from tests.support.cover_packet_cases import _audiobook_cover_source
+    from tests.support.cover_producers import _preview
+
+    base = _recording_report(
+        "Ember Tide Protocol",
+        (
+            ("audible_catalog", audible_title),
+            ("audiosilo", "Ember Tide Protocol"),
+            ("hardcover", "Ember Tide Protocol"),
+        ),
+        embedded_asin="B0SYNE7P1K",
+    )
+    audible = next(p for p in base.providers if p.authority == "audible_catalog")
+    (record,) = audible.candidates
+    payload = _preview(41)
+    source = _audiobook_cover_source(
+        41,
+        payload,
+        CoverSourceKind.AUDIBLE_CATALOG,
+        audible.provider,
+        "0f1e2d3c4b5a6970",
+    )
+    assert source.artifact is not None and source.provenance is not None
+    source = replace(
+        source,
+        artifact=CoverArtifact.create(
+            b"original",
+            payload,
+            "image/png",
+            1000,
+            1000,
+            source.artifact.perceptual_hash,
+        ),
+        provenance=replace(
+            source.provenance,
+            work_identity=record.work_identity,
+            edition_identity=record.identity,
+        ),
+    )
+    report = MetadataReport.create(
+        target=base.target,
+        file=base.file,
+        local_claims=base.local_claims,
+        local_reasons=base.local_reasons,
+        providers=base.providers,
+        audio=base.audio,
+        cover_sources=(source,),
+    )
+    title = next(
+        r for r in evaluate_report(report).results if r.destination.value == "title"
+    )
+    assert title.outcome is ProposalOutcome.KEEP
+
+    repository = open_repository(tmp_path / "reports.sqlite")
+    try:
+        case_id, _ = publish_audiobook_preview(repository, report, ("cover_order",))
+        case = ReviewCase.create_from_data(
+            json.loads(repository.get_review_case(case_id))["case"]
+        )
+        CoverConsiderationService(
+            repository,
+            read_preview=lambda *_: payload,
+            read_preview_digest=lambda _: payload,
+            clock=lambda: 10,
+        ).ensure(
+            case_id,
+            report.to_json(),
+            next(p for p in case.proposals if p["destination"] == "cover"),
+        )
+        chosen = [
+            decision
+            for decision in map(
+                json.loads, repository.get_review_case_decisions(case_id)
+            )
+            if "candidate_reference" in decision
+        ]
+        assert bool(chosen) is written
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "alike"),
+    (
+        ("Glass Tide, The", "The Glass Tide", True),
+        ("Glass Tide", "The Glass Tide", True),
+        ("A Glass Tide", "The Glass Tide", False),
+        ("Harbour Saga 2: The Glass Tide", "The Glass Tide", True),
+        ("The Glass Tide (Harbour Saga, #2)", "The Glass Tide", True),
+        ("The Glass Tide (Harbour Saga, #2)", "Harbour Saga 02: Glass Tide", True),
+        ("The Glass Tide (Harbour Saga, #2)", "The Glass Tide (Harbour Saga)", True),
+        ("The Glass Tide (Harbour Saga, #2)", "Harbour Saga 1: Glass Tide", False),
+        ("Harbour Saga 2: The Glass Tide", "Harbour Saga 1: The Glass Tide", False),
+        ("The Glass Tide (Book 2)", "The Glass Tide", False),
+        ("Book 2: The Glass Tide", "The Glass Tide", False),
+        ("Volume 2: The Glass Tide", "Volume 1: The Glass Tide", False),
+        ("2: The Glass Tide", "The Glass Tide", False),
+        ("1984: A Novel", "A Novel", False),
+        ("Harbour Saga 2: Harbour Saga", "Harbour Saga", False),
+        ("The Glass Tide (Abridged)", "The Glass Tide", False),
+        ("The Glass Tide Returns", "The Glass Tide", False),
+    ),
+)
+def test_a_series_label_or_article_is_another_way_to_write_a_title(
+    left: str, right: str, alike: bool
+) -> None:
+    assert _titles_read_alike(left, right, ("Harbour Saga",)) is alike
+    assert _titles_read_alike(right, left, ("Harbour Saga",)) is alike

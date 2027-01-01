@@ -126,6 +126,7 @@ from mechanical_librarian.domain.failure_diagnostics import (
     FailureDiagnostic,
     FailureStage,
 )
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_policy import (
     DEFAULT_OPTIONS,
     OPTION_CATALOGUE,
@@ -229,7 +230,8 @@ def test_wrong_work_adapter_evidence_stays_inspectable_but_cannot_reopen_authori
                         "id": 1,
                         "tag": {
                             "id": 11,
-                            "tag": "Wrong Work Genre",
+                            # A genre the shipped list knows (#1347).
+                            "tag": "Fantasy",
                             "tag_category": {"id": 2, "category": "Genre"},
                         },
                     }
@@ -379,7 +381,9 @@ def test_wrong_work_adapter_evidence_stays_inspectable_but_cannot_reopen_authori
             resolved.resolved_id,
             human_review_destinations(resolved),
         )
-        preview = compile_rich_metadata_preview(resolved, report, proposal)
+        preview = compile_rich_metadata_preview(
+            resolved, report, proposal, starter_genre_list()
+        )
 
         repository = open_repository(database)
         repository.enter_shadow_preview(1, ())
@@ -461,7 +465,10 @@ def test_wrong_work_adapter_evidence_stays_inspectable_but_cannot_reopen_authori
     )
     assert publication.alternatives == ()
     assert genre.outcome == "abstain"
-    assert genre.reason == "target_work_contradicted"
+    # #1311: both records came from the book's own ISBN lookup, so neither
+    # counts as contradicting it; neither proves it either, so the empty
+    # field is still left to you.
+    assert genre.reason == "target_work_applicability_unproved"
     assert genre.option == "fill_empty"
     assert genre.source_candidate_id is None
     assert genre.source_evidence_references == ()

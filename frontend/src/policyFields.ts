@@ -20,7 +20,8 @@ export const operationScopeLabels = {
   none: 'No automatic effect',
   fill: 'Fill empty only',
   fill_or_replace: 'Fill empty or replace',
-  fill_or_respell: 'Fill empty or respell the same language',
+  fill_or_respell:
+    'Fill empty, respell the same language or replace one that two sources contradict',
   preserve: 'Keep the current value',
   add: 'Add only',
   replace: 'Replace',
@@ -107,7 +108,7 @@ export const fields: readonly FieldDefinition[] = [
     meaning: "Audiobooks use the date the work was first published, and ebooks the edition's date.",
     options: ['year', 'full_date'],
     optionLabels: {
-      year: 'Ask me about audiobook dates',
+      year: 'Year only for audiobooks',
       full_date: 'Full date when the source gives one',
     },
     chapter: 'publication',
@@ -152,12 +153,12 @@ export const fields: readonly FieldDefinition[] = [
   {
     key: 'genres',
     label: 'Genres',
-    meaning: "Use one source's genre list as it is.",
+    meaning: "Use the sources' genres, named as your genre list names them.",
     options: ['fill_empty', 'add', 'replace'],
     optionLabels: {
-      fill_empty: 'Fill only when empty',
-      add: 'Add missing values',
-      replace: 'Replace with source list',
+      fill_empty: 'Fill only',
+      add: 'Tidy and add',
+      replace: 'Replace',
     },
     chapter: 'curation',
   },
@@ -178,7 +179,7 @@ export const fields: readonly FieldDefinition[] = [
   {
     key: 'description_fill',
     label: 'Description',
-    meaning: "Use one source's description. Audiobooks keep useful text they already have.",
+    meaning: "Use one source's description. Automatic keeps useful text a book already has.",
     options: ['safe_plain_text', 'google_visible_text', 'replace_safe_plain_text'],
     optionLabels: {
       safe_plain_text: 'Fill empty with plain text',
@@ -256,9 +257,9 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
     transformation:
       'writes the display name of the language the evidence names, such as English; keeps a current value already spelled that way',
     effect:
-      "Automatic writes the language's name into an empty or unknown field, and respells the same language written another way",
+      "Automatic writes the language's name into an empty or unknown field, respells the same language written another way, and replaces a language that two sources contradict",
     fallback:
-      'keeps the current form when a language has no name, and never writes a different or unknown language',
+      'keeps the current form when a language has no name, and never writes an unknown language',
   },
   'subtitle:fill_empty': {
     admitted: "one supported subtitle attested by the book's own metadata",
@@ -276,13 +277,14 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
   'subtitle:replace_descriptive': {
     admitted: 'a supported descriptive subtitle for this audiobook work',
     transformation: 'replaces only a recognized whole-field promotion',
-    effect: 'fills an empty Subtitle or replaces an award, bestseller or adaptation announcement',
+    effect: 'replaces a subtitle that is only an award, bestseller or adaptation announcement',
     fallback: 'keeps real descriptive text, and never clears a subtitle because sources lack one',
   },
   'date_precision:year': {
     admitted: 'the already-produced exact candidate and its policy/audit context',
     transformation: 'records the option without reducing the candidate',
-    effect: 'Automatic writes only the selected publication date or year',
+    effect:
+      'Automatic writes only the selected publication date or year. Audiobooks get the year alone',
     fallback:
       "audiobooks need a confirmed original publication date. A recording's release date is not used",
   },
@@ -319,21 +321,27 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
   },
   'series:primary_narrative': {
     admitted: 'provider-backed memberships for this work',
-    transformation: 'selects the primary narrative membership',
-    effect: 'Automatic fills an empty Series field only',
-    fallback: 'makes no change when no series is confirmed',
+    transformation: 'takes the series the evidence agrees on, with the list that holds it',
+    effect:
+      'Automatic fills an empty Series field only. An ebook gets every series a source lists, and an audiobook gets only the first',
+    fallback:
+      'asks you when sources disagree or a series may not fit this book, and makes no change when no series is confirmed',
   },
   'series:source_order': {
     admitted: 'provider-backed memberships for this work',
-    transformation: 'selects the first admitted source membership',
-    effect: 'Automatic fills an empty Series field only',
-    fallback: 'makes no change when no series is confirmed',
+    transformation: 'takes the series the evidence agrees on, with the list that holds it',
+    effect:
+      'Automatic fills an empty Series field only. An ebook gets every series a source lists, and an audiobook gets only the first',
+    fallback:
+      'asks you when sources disagree or a series may not fit this book, and makes no change when no series is confirmed',
   },
   'series:all_qualified': {
     admitted: 'all provider-backed qualified memberships for this work',
     transformation: 'keeps them visible in admitted order',
-    effect: 'shows every series, but Automatic fills an empty Series field with only the first',
-    fallback: 'makes no change when no series is confirmed',
+    effect:
+      'shows every series. Automatic fills an empty Series field only. An ebook gets every series a source lists, and an audiobook gets only the first',
+    fallback:
+      'asks you when sources disagree or a series may not fit this book, and makes no change when no series is confirmed',
   },
   'series:add_qualified': {
     admitted: 'supported series and sequence associations for this work',
@@ -348,22 +356,24 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
     fallback: 'asks you when Automatic cannot replace, or the sources do not agree',
   },
   'genres:fill_empty': {
-    admitted: 'one exact eligible source list',
-    transformation: 'keeps the list unchanged',
-    effect: 'fills empty Genres only',
-    fallback: 'makes no change when Genres already has values or no list can be used',
+    admitted: 'the genres the genre list reads from the sources',
+    transformation: 'keeps them in genre list order',
+    effect:
+      'fills Genres when it is empty or, on an audiobook, names only the format, such as Audiobook',
+    fallback: 'makes no change to genres already set',
   },
   'genres:add': {
-    admitted: 'one exact eligible source list',
-    transformation: 'adds only values absent from Genres',
-    effect: 'extends Genres',
-    fallback: 'makes no change when no list can be used',
+    admitted: 'the genres the genre list reads from the sources and from Genres',
+    transformation: 'renames and removes in place and adds the rest in genre list order',
+    effect:
+      "renames your genres as your genre list names them, and adds the sources' genres when a source gives any",
+    fallback: 'removes names the list leaves out, keeps unknown names and never empties Genres',
   },
   'genres:replace': {
-    admitted: 'one exact eligible source list',
-    transformation: 'uses that list without combining providers',
-    effect: 'replaces Genres',
-    fallback: 'makes no change when no list can be used',
+    admitted: 'the genres the genre list reads from the sources',
+    transformation: 'keeps them in genre list order',
+    effect: "puts the sources' genres in place of the current ones",
+    fallback: 'makes no change when no source gives a genre',
   },
   'tags:off': {
     admitted: 'no source value',
@@ -394,7 +404,7 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
       'safe complete text from an applicable source; catalogue placeholders are excluded from automatic ebook fills and retained for explicit choice',
     transformation:
       'uses the preferred applicable source; equal sources use stable source-record order, never text length',
-    effect: 'fills an empty Description and keeps existing text',
+    effect: 'fills an empty Description or one that is only a placeholder, and keeps useful text',
     fallback:
       'makes no change when the source text is unsafe or incomplete, or the sources disagree about the work',
   },

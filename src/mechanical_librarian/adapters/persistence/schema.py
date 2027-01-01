@@ -53,10 +53,24 @@ from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     _validate_field_effect_state,
 )
+from mechanical_librarian.adapters.persistence.genre_answers import (
+    GENRE_ANSWER_APPLICATION_WORKS_ITEM_INDEX_SQL,
+    GENRE_ANSWER_APPLICATION_WORKS_SQL,
+    GENRE_ANSWER_APPLICATIONS_SQL,
+    GENRE_ANSWER_TRIGGERS,
+)
+from mechanical_librarian.adapters.persistence.genre_lists import (
+    GENRE_LIST_CHANGE_TRIGGERS,
+    GENRE_LIST_CHANGES_SQL,
+    PROPOSAL_SET_GENRE_LISTS_SQL,
+    REPORT_GENRE_NAMES_DIGEST_INDEX_SQL,
+    REPORT_GENRE_NAMES_SQL,
+    report_genre_name_values_sql,
+)
 from mechanical_librarian.adapters.persistence.ledger_migrations import steps_from
 from mechanical_librarian.adapters.persistence.level_sql import (
     _reconciled_level_sql,
-    _unreconciled_case_sql,
+    _unchecked_effect_case_sql,
 )
 from mechanical_librarian.adapters.persistence.library_edits import (
     FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL,
@@ -132,6 +146,12 @@ from mechanical_librarian.domain.cover_automatic_decision import (
 from mechanical_librarian.domain.cover_taste import (
     COVER_TASTE_PROFILE_SCHEMA,
     COVER_TASTE_VERDICT_SCHEMA,
+)
+from mechanical_librarian.domain.genre_list import (
+    GenreList,
+    genre_name_digest,
+    genre_name_key,
+    report_genre_names,
 )
 from mechanical_librarian.domain.human_decision import (
     AUTOMATIC_COVER_SELECTION_AUTHORITY_SCHEMA,
@@ -446,6 +466,9 @@ _REPORT_BROWSE_FACTS_INSERT_SQL = (
     + "; INSERT INTO metadata_report_media_health(report_id,kind) "
     "SELECT NEW.report_id,"
     + _report_media_health_values_sql("", "NEW.document")
+    + "; INSERT INTO metadata_report_genre_names(report_id,origin,name,name_key,"
+    "name_digest) SELECT NEW.report_id,"
+    + report_genre_name_values_sql("", "NEW.document")
     + "; END"
 )
 
@@ -456,7 +479,8 @@ _REPORT_BROWSE_FACTS_INSERT_SQL = (
 # were folded under. Open refuses any other version: a clean rebuild
 # re-derives them (#1199). The value flags are bound the same way to the rule
 # list they were derived by (#1334). The name form keys read the same Unicode
-# database, so the same version binds them (#1522).
+# database, so the same version binds them (#1522), as it binds the genre name
+# keys (#1347).
 _BROWSE_FACT_IDENTITY_SQL = (
     "CREATE TABLE browse_fact_identity (singleton INTEGER PRIMARY KEY NOT NULL "
     "CHECK(singleton=1), unicode_version TEXT NOT NULL "
@@ -514,6 +538,35 @@ def _name_form_digest(form: object) -> str:
     if type(form) is not str:
         raise ValueError("name form is invalid")
     return name_form_digest(form)
+
+
+def _report_genre_names(fields: object, providers: object, claims: object) -> str:
+    """A report's held and offered genre names as a JSON list of pairs."""
+    texts: list[str | None] = []
+    for value in (fields, providers, claims):
+        if value is not None and not isinstance(value, str):
+            raise ValueError("review genre name input is invalid")
+        texts.append(value)
+    return json.dumps(
+        [
+            list(pair)
+            for pair in report_genre_names(
+                *(None if text is None else json.loads(text) for text in texts)
+            )
+        ]
+    )
+
+
+def _genre_name_key(name: object) -> str:
+    if type(name) is not str:
+        raise ValueError("genre name is invalid")
+    return genre_name_key(name)
+
+
+def _genre_name_digest(name: object) -> str:
+    if type(name) is not str:
+        raise ValueError("genre name is invalid")
+    return genre_name_digest(genre_name_key(name))
 
 
 def _pin_fingerprint(destination: object, field: object) -> str | None:
@@ -587,6 +640,15 @@ def _register_casefold(connection: sqlite3.Connection) -> None:
     )
     connection.create_function(
         "ml_name_form_digest", 1, _name_form_digest, deterministic=True
+    )
+    connection.create_function(
+        "ml_report_genre_names", 3, _report_genre_names, deterministic=True
+    )
+    connection.create_function(
+        "ml_genre_name_key", 1, _genre_name_key, deterministic=True
+    )
+    connection.create_function(
+        "ml_genre_name_digest", 1, _genre_name_digest, deterministic=True
     )
     connection.create_function(
         "ml_pin_fingerprint", 2, _pin_fingerprint, deterministic=True
@@ -928,6 +990,12 @@ def _review_case_field_fact_values_sql(
         if offered
         else ""
     )
+    no_combination = (
+        "EXISTS (SELECT 1 FROM json_each(" + case_document + ",'$.results') sibling "
+        "WHERE json_extract(sibling.value,'$.destination') IN ('title','subtitle','series') "
+        "AND json_array_length(json_extract(sibling.value,'$.reasons'))=1 "
+        "AND json_extract(sibling.value,'$.reasons[0]')='no_safe_bibliographic_combination')"
+    )
     return (
         "json_extract(result.value,'$.destination'),"
         "CASE WHEN json_extract(result.value,'$.outcome')='unresolved_choice' "
@@ -942,24 +1010,16 @@ def _review_case_field_fact_values_sql(
         )
         + " THEN 1 ELSE 0 END,CASE WHEN "
         "json_extract(result.value,'$.destination') IN ('title','subtitle','series') "
-        "AND EXISTS (SELECT 1 FROM json_each("
-        + case_document
-        + ",'$.results') sibling "
-        "WHERE json_extract(sibling.value,'$.destination') IN ('title','subtitle','series') "
-        "AND json_array_length(json_extract(sibling.value,'$.reasons'))=1 "
-        "AND json_extract(sibling.value,'$.reasons[0]')="
-        "'no_safe_bibliographic_combination') THEN 1 ELSE 0 END,CASE WHEN ("
+        "AND "
+        # A title, subtitle or series the current offer substitutes asks too,
+        # as compose_offer says; the attention predicate then drops one with
+        # no value to change to (has_owner_decision_actions).
+        + (f"({no_combination}{substituted})" if substituted else no_combination)
+        + " THEN 1 ELSE 0 END,CASE WHEN ("
         "json_extract(result.value,'$.outcome') IN "
         "('propose_change','acceptable_choice','unresolved_choice') OR ("
         "json_extract(result.value,'$.destination') IN ('title','subtitle','series') "
-        "AND EXISTS (SELECT 1 FROM json_each("
-        + case_document
-        + ",'$.results') sibling "
-        "WHERE json_extract(sibling.value,'$.destination') IN ('title','subtitle','series') "
-        "AND json_array_length(json_extract(sibling.value,'$.reasons'))=1 "
-        "AND json_extract(sibling.value,'$.reasons[0]')='no_safe_bibliographic_combination'))"
-        + substituted
-        + ") "
+        "AND " + no_combination + ")" + substituted + ") "
         f"AND EXISTS (SELECT 1 FROM json_each({alternatives}) alternative "
         "WHERE json_extract(alternative.value,'$.assessment')<>'preserves_target') "
         "THEN 1 ELSE 0 END," + _offer_rule_sql(case_document, offered_alternatives)
@@ -1111,7 +1171,11 @@ _REVIEW_SCANS_SQL = (
     "total INTEGER NOT NULL DEFAULT 0 CHECK(total>=0), refresh_count INTEGER NOT NULL DEFAULT 0 CHECK(refresh_count BETWEEN 0 AND 3), rescan_requested INTEGER NOT NULL DEFAULT 0 CHECK(rescan_requested IN (0,1)), "
     # #2013: why a whole library's discovery stopped, kept only while the scan
     # stands failed; every writer that moves it on clears it.
-    "discovery_failure TEXT CHECK(discovery_failure IS NULL OR (state='completed_with_failures' AND discovery_failure IN ('library_unavailable','library_too_large','response_too_large','response_unreadable','catalogue_unavailable','persistence','unknown'))))"
+    "discovery_failure TEXT CHECK(discovery_failure IS NULL OR (state='completed_with_failures' AND discovery_failure IN ('library_unavailable','library_too_large','response_too_large','response_unreadable','catalogue_unavailable','persistence','unknown'))), "
+    # #1495: a save gave the library a source while no scan of it was open.
+    # Only the request that answers it clears it, so a scan reopened or run
+    # during a pause cannot use it up.
+    "source_added INTEGER NOT NULL DEFAULT 0 CHECK(source_added IN (0,1)))"
 )
 # Preparation's scheduling: the claim order, the provider circuit and when
 # either last moved. Derived; the owner's controls are their own row.
@@ -1140,8 +1204,8 @@ _REVIEW_PREPARATION_PRESENTATION_SQL = (
     "row_id TEXT PRIMARY KEY NOT NULL, row_kind TEXT NOT NULL CHECK(row_kind IN ('run','trigger','enrollment','deferred_enrollment','work')), "
     "run_id TEXT NOT NULL CHECK(run_id GLOB 'preparation_run_[0-9a-f]*' AND length(run_id)=80), "
     "state TEXT CHECK(state IS NULL OR state IN ('starting','running','blocked','completed_clean','completed_with_failures','dismissed')), "
-    "trigger TEXT CHECK(trigger IS NULL OR trigger IN ('initial_setup','manual_scan','library_added','title_recovery','automatic_confirmed','matching_changed','book_linked','reviewer_changed')), "
-    "scan_id TEXT, connection_name TEXT, library_name TEXT, cycle_id TEXT CHECK(cycle_id IS NULL OR (substr(cycle_id,1,18)='preparation_cycle_' AND length(cycle_id)=82 AND substr(cycle_id,19) NOT GLOB '*[^0-9a-f]*')), pending_cycle_id TEXT CHECK(pending_cycle_id IS NULL OR (substr(pending_cycle_id,1,18)='preparation_cycle_' AND length(pending_cycle_id)=82 AND substr(pending_cycle_id,19) NOT GLOB '*[^0-9a-f]*')), cycle_state TEXT CHECK(cycle_state IS NULL OR cycle_state IN ('queued','discovering','processing','completed','completed_with_failures')), work_id TEXT, ordinal INTEGER CHECK(ordinal IS NULL OR ordinal>=0), trigger_ordinal INTEGER CHECK(trigger_ordinal IS NULL OR trigger_ordinal BETWEEN 0 AND 7), enrollment_ordinal INTEGER CHECK(enrollment_ordinal IS NULL OR enrollment_ordinal>=0), "
+    "trigger TEXT CHECK(trigger IS NULL OR trigger IN ('initial_setup','manual_scan','library_added','title_recovery','automatic_confirmed','matching_changed','book_linked','reviewer_changed','source_added')), "
+    "scan_id TEXT, connection_name TEXT, library_name TEXT, cycle_id TEXT CHECK(cycle_id IS NULL OR (substr(cycle_id,1,18)='preparation_cycle_' AND length(cycle_id)=82 AND substr(cycle_id,19) NOT GLOB '*[^0-9a-f]*')), pending_cycle_id TEXT CHECK(pending_cycle_id IS NULL OR (substr(pending_cycle_id,1,18)='preparation_cycle_' AND length(pending_cycle_id)=82 AND substr(pending_cycle_id,19) NOT GLOB '*[^0-9a-f]*')), cycle_state TEXT CHECK(cycle_state IS NULL OR cycle_state IN ('queued','discovering','processing','completed','completed_with_failures')), work_id TEXT, ordinal INTEGER CHECK(ordinal IS NULL OR ordinal>=0), trigger_ordinal INTEGER CHECK(trigger_ordinal IS NULL OR trigger_ordinal BETWEEN 0 AND 8), enrollment_ordinal INTEGER CHECK(enrollment_ordinal IS NULL OR enrollment_ordinal>=0), "
     "display_name TEXT CHECK(display_name IS NULL OR (typeof(display_name)='text' AND length(CAST(display_name AS BLOB)) BETWEEN 1 AND 2048)), "
     "work_stage TEXT CHECK(work_stage IS NULL OR work_stage IN ('extraction','provider','proposal','admission','projection')), "
     "current_work_state TEXT CHECK(current_work_state IS NULL OR current_work_state IN ('queued','delayed','running','complete','failed','stale')), work_outcome TEXT CHECK(work_outcome IS NULL OR work_outcome IN ('ready','failed')), recovery_high_water_stage TEXT CHECK(recovery_high_water_stage IS NULL OR recovery_high_water_stage IN ('extraction','provider','proposal','admission','projection')), recovery_high_water_outcome TEXT CHECK(recovery_high_water_outcome IS NULL OR recovery_high_water_outcome IN ('ready','failed')), completion_sequence INTEGER CHECK(completion_sequence IS NULL OR completion_sequence>0), completion_count INTEGER CHECK(completion_count IS NULL OR completion_count>=0), "
@@ -1215,6 +1279,10 @@ _REVIEW_WORK_SQL = (
     # now or Retry or a changed input.
     "failure_count INTEGER NOT NULL DEFAULT 0 CHECK(failure_count BETWEEN 0 AND 5), "
     "failed_retry_at INTEGER DEFAULT 0 CHECK(failed_retry_at IS NULL OR failed_retry_at>=0), "
+    # #2927: the Book matching level under which the work last ended with no
+    # case, or was found to have nothing that level could fill.
+    "no_case_level TEXT CHECK(no_case_level IS NULL OR no_case_level IN "
+    "('identifier','title_and_creator_exact','title_and_creator')), "
     "updated_at INTEGER NOT NULL CHECK(updated_at>=0), "
     "CHECK((presentation_recovery_cycle_id IS NULL AND presentation_recovery_stage IS NULL AND presentation_recovery_outcome IS NULL) OR (presentation_recovery_cycle_id IS NOT NULL AND presentation_recovery_stage IS NOT NULL)), "
     "CHECK((state='complete')=(outcome IS NOT NULL)), "
@@ -1844,17 +1912,21 @@ _FIELD_EFFECT_TARGET_BUSY_SQL = (
 
 
 # An owner's field choice on a case still reconciled at another Book matching
-# level waits for the check, which may ask the field again (#1355, S10). Cover
-# and automatic or consent-pending effects never wait on it.
+# level waits for the check, which may ask the field again (#1355, S10). So does
+# an automatic description, genre list or series, which the level may have filled
+# (#2899). Covers and every other automatic effect never wait on it.
 _LEVEL_CHECKED_DESTINATIONS_SQL = (
     "('title','subtitle','authors','description','genres','tags','series')"
 )
-_UNRECONCILED_OWNER_EFFECT_SQL = (
-    "(json_extract(effect.document,'$.plan.authority.origin')='human' "
-    "AND effect.destination IN "
+_LEVEL_FILLED_DESTINATIONS_SQL = "('description','genres','series')"
+_UNRECONCILED_EFFECT_SQL = (
+    "(CASE json_extract(effect.document,'$.plan.authority.origin') "
+    "WHEN 'human' THEN effect.destination IN "
     + _LEVEL_CHECKED_DESTINATIONS_SQL
-    + " AND "
-    + _unreconciled_case_sql(
+    + " WHEN 'automatic_policy' THEN effect.destination IN "
+    + _LEVEL_FILLED_DESTINATIONS_SQL
+    + " ELSE 0 END AND "
+    + _unchecked_effect_case_sql(
         "json_extract(effect.document,'$.plan.authority.review_case_id')"
     )
     + ")"
@@ -1982,7 +2054,7 @@ _FIELD_EFFECT_AUTHORITY_WAITS_SQL = (
     + "='human' AND "
     + _case_retired_sql(_EFFECT_CASE_SQL)
     + ") OR "
-    + _UNRECONCILED_OWNER_EFFECT_SQL
+    + _UNRECONCILED_EFFECT_SQL
     + " OR "
     + _LINK_UNREAD_EFFECT_SQL
     + " OR "
@@ -2007,7 +2079,11 @@ _FIELD_EFFECT_DEFERRED_SQL = (
     + _EFFECT_ORIGIN_SQL
     + " WHEN 'automatic_policy' THEN ("
     + _AUTOMATIC_EFFECT_WAITS_SQL
-    + " OR "
+    + " OR (effect.destination IN "
+    + _LEVEL_FILLED_DESTINATIONS_SQL
+    + " AND "
+    + _unchecked_effect_case_sql(_EFFECT_CASE_SQL)
+    + ") OR "
     + _link_unread_case_sql(_EFFECT_CASE_SQL)
     + " OR "
     + _reading_replaced_case_sql(_EFFECT_CASE_SQL)
@@ -2016,7 +2092,7 @@ _FIELD_EFFECT_DEFERRED_SQL = (
     + " OR (effect.destination IN "
     + _LEVEL_CHECKED_DESTINATIONS_SQL
     + " AND "
-    + _unreconciled_case_sql(_EFFECT_CASE_SQL)
+    + _unchecked_effect_case_sql(_EFFECT_CASE_SQL)
     + ") OR "
     + _link_unread_case_sql(_EFFECT_CASE_SQL)
     + ") ELSE ("
@@ -2298,25 +2374,45 @@ _OWNER_SETTING_SECRETS_SQL = "CREATE TABLE owner_setting_secrets (field_id TEXT 
 _REVIEWER_ACCESS_SQL = f"CREATE TABLE reviewer_access (singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton=1),revision INTEGER NOT NULL CHECK(revision>=1),document TEXT NOT NULL CHECK(typeof(document)='text' AND length(CAST(document AS BLOB)) BETWEEN 2 AND 262144 AND json_extract(document,'$.schema_version')='{REVIEWER_ACCESS_SCHEMA}'))"
 _REVIEWER_ACCESS_SECRETS_SQL = "CREATE TABLE reviewer_access_secrets (field_id TEXT PRIMARY KEY NOT NULL CHECK(field_id IN ('anthropic.api_key','openai.api_key','openrouter.api_key')),value TEXT NOT NULL CHECK(typeof(value)='text' AND length(CAST(value AS BLOB)) BETWEEN 1 AND 2048))"
 # A reviewer service paused for every task after it refused for credit or a
-# spending limit (#2279). Derived: it binds the access revision it was refused
-# at, so any reviewer save ends it, and a regeneration loses only a pause.
-_REVIEWER_SERVICE_HOLDS_SQL = "CREATE TABLE reviewer_service_holds (engine TEXT PRIMARY KEY NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')),reason TEXT NOT NULL CHECK(reason IN ('quota_exhausted','spend_limit_reached')),access_revision INTEGER NOT NULL CHECK(typeof(access_revision)='integer' AND access_revision>=1),refusals INTEGER NOT NULL CHECK(typeof(refusals)='integer' AND refusals>=1),next_check_at INTEGER NOT NULL CHECK(typeof(next_check_at)='integer' AND next_check_at BETWEEN 0 AND 8640000000000))"
-_BUILTIN_POLICY = MetadataPolicyProfile.builtin()
-_SETUP_POLICY_DRAFT_ROW = (_BUILTIN_POLICY.policy_id, _BUILTIN_POLICY.canonical_json)
-_SETUP_POLICY_STATE_ROW = (1, _BUILTIN_POLICY.policy_id, 1, 0, "automatic")
-_SETUP_POLICY_TRANSITION_ROW = (
-    "policy_transition_"
-    + hashlib.sha256(
-        ("automatic-bootstrap-v1:" + _BUILTIN_POLICY.policy_id).encode("utf-8")
-    ).hexdigest(),
-    _BUILTIN_POLICY.policy_id,
-    _BUILTIN_POLICY.policy_id,
-    1,
-    "completed",
-    0,
-    0,
-    0,
-    0,
+# spending limit (#2279), or, while a monthly limit is set, left three
+# different questions in a row unconfirmed, from `held_at` (ADR-0120
+# decision 10). Derived: it binds the access revision it was refused at, so
+# any reviewer save ends it, and a regeneration loses only a pause.
+_REVIEWER_SERVICE_HOLDS_SQL = "CREATE TABLE reviewer_service_holds (engine TEXT PRIMARY KEY NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')),reason TEXT NOT NULL CHECK(reason IN ('quota_exhausted','spend_limit_reached','unconfirmed_charges')),access_revision INTEGER NOT NULL CHECK(typeof(access_revision)='integer' AND access_revision>=1),refusals INTEGER NOT NULL CHECK(typeof(refusals)='integer' AND refusals>=1),next_check_at INTEGER NOT NULL CHECK(typeof(next_check_at)='integer' AND next_check_at BETWEEN 0 AND 8640000000000),held_at INTEGER CHECK(held_at IS NULL OR (typeof(held_at)='integer' AND held_at>=0)),CHECK((reason='unconfirmed_charges')=(held_at IS NOT NULL)))"
+
+
+def _setup_policy_rows(
+    policy: MetadataPolicyProfile,
+) -> tuple[tuple[object, ...], tuple[object, ...], tuple[object, ...]]:
+    """The draft, state and transition rows a new store starts its policy with."""
+    identity = policy.policy_id
+    return (
+        (identity, policy.canonical_json),
+        (1, identity, 1, 0, "automatic"),
+        (
+            "policy_transition_"
+            + hashlib.sha256(
+                ("automatic-bootstrap-v1:" + identity).encode("utf-8")
+            ).hexdigest(),
+            identity,
+            identity,
+            1,
+            "completed",
+            0,
+            0,
+            0,
+            0,
+        ),
+    )
+
+
+_SETUP_POLICY_DRAFT_ROW, _SETUP_POLICY_STATE_ROW, _SETUP_POLICY_TRANSITION_ROW = (
+    _setup_policy_rows(MetadataPolicyProfile.builtin())
+)
+# A store created before ASIN was Automatic keeps the policy it started with.
+_SETUP_POLICY_ROWS = (
+    _setup_policy_rows(MetadataPolicyProfile.builtin()),
+    _setup_policy_rows(MetadataPolicyProfile.asked_asin_builtin()),
 )
 _SETUP_REVIEW_CONTROL_ROW = (1, 0, None, 0, 0, 0)
 _SETUP_REVIEW_OWNER_CONTROL_ROW = (1, 0, 0)
@@ -2330,7 +2426,7 @@ _SETUP_BROWSE_FACT_IDENTITY_ROW = (
 
 
 _DESCRIPTION_ADVICE_TABLES = {
-    "description_advice_attempts": "CREATE TABLE description_advice_attempts (attempt_id TEXT PRIMARY KEY NOT NULL, request_identity TEXT NOT NULL CHECK(length(request_identity)=64), binding_document TEXT NOT NULL CHECK(length(CAST(binding_document AS BLOB)) BETWEEN 2 AND 4096), engine TEXT NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')), model TEXT NOT NULL CHECK(length(model) BETWEEN 1 AND 256), state TEXT NOT NULL CHECK(state IN ('requested','running','succeeded','failed','interrupted')), failure TEXT CHECK(failure IN ('unavailable','invalid_output','daily_limit','interrupted')), created_at INTEGER NOT NULL CHECK(created_at>=0), updated_at INTEGER NOT NULL CHECK(updated_at>=created_at))",
+    "description_advice_attempts": "CREATE TABLE description_advice_attempts (attempt_id TEXT PRIMARY KEY NOT NULL, request_identity TEXT NOT NULL CHECK(length(request_identity)=64), binding_document TEXT NOT NULL CHECK(length(CAST(binding_document AS BLOB)) BETWEEN 2 AND 4096), engine TEXT NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')), model TEXT NOT NULL CHECK(length(model) BETWEEN 1 AND 256), state TEXT NOT NULL CHECK(state IN ('requested','running','succeeded','failed','interrupted')), failure TEXT CHECK(failure IN ('unavailable','invalid_output','daily_limit','spending_limit','spending_held','unconfirmed_charges','interrupted')), created_at INTEGER NOT NULL CHECK(created_at>=0), updated_at INTEGER NOT NULL CHECK(updated_at>=created_at))",
     "description_advice_candidates": "CREATE TABLE description_advice_candidates (candidate_id TEXT PRIMARY KEY NOT NULL, attempt_id TEXT NOT NULL REFERENCES description_advice_attempts(attempt_id), request_identity TEXT NOT NULL CHECK(length(request_identity)=64), document TEXT NOT NULL CHECK(length(CAST(document AS BLOB)) BETWEEN 2 AND 131072))",
     "current_description_advice": "CREATE TABLE current_description_advice (review_case_id TEXT PRIMARY KEY NOT NULL REFERENCES review_cases(review_case_id), attempt_id TEXT NOT NULL REFERENCES description_advice_attempts(attempt_id), candidate_id TEXT REFERENCES description_advice_candidates(candidate_id), binding_document TEXT NOT NULL CHECK(length(CAST(binding_document AS BLOB)) BETWEEN 2 AND 4096))",
     # The owner's choices of advised text are ledger (ADR-0108): they keep
@@ -2798,8 +2894,8 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # `regeneration_set_aside` lists what each run set aside, in order, by key
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
-LEDGER_FORMAT_VERSION = 12
-DERIVED_VERSION = 70
+LEDGER_FORMAT_VERSION = 16
+DERIVED_VERSION = 93
 
 
 def _whole(column: str, minimum: int) -> str:
@@ -2931,6 +3027,147 @@ REVIEWER_REQUESTS_SQL = (
 )
 
 
+# What each reviewer question costs (ADR-0120): a charge open from just
+# before the question is sent until it is settled, and one total for each UTC
+# month, task, service and model, in whole nanodollars. Both are ledger, so a
+# regeneration keeps them; neither holds a title, question, reply or key.
+_REVIEWER_TASK_SET = (
+    "'cover_observation','description_rewrite','cover_taste_build','cover_taste_judge'"
+)
+_REVIEWER_CHARGE_KEY = (
+    "month TEXT NOT NULL CHECK(typeof(month)='text' AND length(month)=7 AND "
+    "month GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]'), "
+    f"task TEXT NOT NULL CHECK(task IN ({_REVIEWER_TASK_SET})), "
+    "engine TEXT NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')), "
+    "model TEXT NOT NULL CHECK(typeof(model)='text' AND "
+    "length(model) BETWEEN 1 AND 256)"
+)
+_REVIEWER_OPEN_CHARGES_SQL = (
+    "CREATE TABLE reviewer_open_charges ("
+    "charge_id INTEGER PRIMARY KEY, "
+    f"{_REVIEWER_CHARGE_KEY}, "
+    "worst_case INTEGER CHECK(worst_case IS NULL OR "
+    "(typeof(worst_case)='integer' AND worst_case>=0)), "
+    f"{_whole('opened_at', 0)})"
+)
+_REVIEWER_SPENDING_SQL = (
+    "CREATE TABLE reviewer_spending ("
+    f"{_REVIEWER_CHARGE_KEY}, "
+    f"{_whole('questions', 1)}, "
+    f"{_whole('reported', 0)}, "
+    f"{_whole('unconfirmed_questions', 0)}, "
+    f"{_whole('unconfirmed', 0)}, "
+    f"{_whole('unpriced_questions', 0)}, "
+    "PRIMARY KEY(month,task,engine,model), "
+    "CHECK(unconfirmed_questions+unpriced_questions<=questions))"
+)
+# The owner's monthly limit in whole US dollars and its revision, which moves
+# on every set, change or removal, with the owner's latest answer to asking
+# first and the month and revision it was given under (ADR-0120 decisions 1
+# and 20). Ledger: no row is no limit. No title, question, reply or key.
+_REVIEWER_SPENDING_LIMIT_SQL = (
+    "CREATE TABLE reviewer_spending_limit ("
+    "singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton=1), "
+    "limit_dollars INTEGER CHECK(limit_dollars IS NULL OR "
+    "(typeof(limit_dollars)='integer' AND limit_dollars BETWEEN 1 AND 10000)), "
+    f"{_whole('revision', 1)}, "
+    f"{_whole('changed_at', 0)}, "
+    "answer TEXT CHECK(answer IS NULL OR answer IN ('ask','without')), "
+    "answer_month TEXT CHECK(answer_month IS NULL OR "
+    "(typeof(answer_month)='text' AND length(answer_month)=7 AND "
+    "answer_month GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]')), "
+    "answer_revision INTEGER CHECK(answer_revision IS NULL OR "
+    "(typeof(answer_revision)='integer' AND answer_revision>=1)), "
+    "answered_at INTEGER CHECK(answered_at IS NULL OR "
+    "(typeof(answered_at)='integer' AND answered_at>=0)), "
+    "pressed INTEGER NOT NULL DEFAULT 0 CHECK(pressed IN (0,1)), "
+    "CHECK((answer IS NULL)=(answer_month IS NULL) AND "
+    "(answer IS NULL)=(answer_revision IS NULL) AND "
+    "(answer IS NULL)=(answered_at IS NULL)), "
+    "CHECK(answer IS NOT NULL OR pressed=0))"
+)
+
+
+def _month_or_null(column: str) -> str:
+    return (
+        f"{column} TEXT CHECK({column} IS NULL OR (typeof({column})='text' AND "
+        f"length({column})=7 AND {column} GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]'))"
+    )
+
+
+def _whole_or_null(column: str, minimum: int) -> str:
+    return (
+        f"{column} INTEGER CHECK({column} IS NULL OR "
+        f"(typeof({column})='integer' AND {column}>={minimum}))"
+    )
+
+
+# Where the monthly limit stands (ADR-0120), derived: no row reads as every
+# default, so a regeneration starts it empty. Whether preparation was busy at
+# the last wake, and the questions and cost sent since its read began; the
+# month, limit revision and limit the questions left out were last weighed
+# under;
+# the first refusal for not fitting, and the largest worst case refused as
+# more than the whole limit, each in its month and revision; and the read
+# window and its last release, for asking first.
+_REVIEWER_SPENDING_STATE_SQL = (
+    "CREATE TABLE reviewer_spending_state ("
+    "singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton=1), "
+    "asking INTEGER NOT NULL DEFAULT 0 CHECK(asking IN (0,1)), "
+    f"{_whole_or_null('asking_since', 0)}, "
+    "busy INTEGER NOT NULL DEFAULT 0 CHECK(busy IN (0,1)), "
+    f"{_whole('read_questions', 0)} DEFAULT 0, "
+    f"{_whole('read_cost', 0)} DEFAULT 0, "
+    f"{_month_or_null('evaluated_month')}, "
+    f"{_whole_or_null('evaluated_revision', 0)}, "
+    "evaluated_limit INTEGER CHECK(evaluated_limit IS NULL OR "
+    "(typeof(evaluated_limit)='integer' AND evaluated_limit BETWEEN 1 AND 10000)), "
+    f"{_whole_or_null('reached_at', 0)}, "
+    f"{_month_or_null('reached_month')}, "
+    f"{_whole_or_null('reached_revision', 1)}, "
+    f"{_whole_or_null('too_large', 0)}, "
+    f"{_month_or_null('too_large_month')}, "
+    f"{_whole_or_null('too_large_revision', 1)}, "
+    f"{_whole_or_null('released_at', 0)}, "
+    f"{_month_or_null('released_month')}, "
+    f"{_whole_or_null('released_revision', 1)}, "
+    "CHECK((evaluated_month IS NULL)=(evaluated_revision IS NULL)), "
+    "CHECK(evaluated_month IS NOT NULL OR evaluated_limit IS NULL), "
+    "CHECK((reached_at IS NULL)=(reached_month IS NULL) AND "
+    "(reached_at IS NULL)=(reached_revision IS NULL)), "
+    "CHECK((too_large IS NULL)=(too_large_month IS NULL) AND "
+    "(too_large IS NULL)=(too_large_revision IS NULL)), "
+    "CHECK((released_at IS NULL)=(released_month IS NULL) AND "
+    "(released_at IS NULL)=(released_revision IS NULL)), "
+    "CHECK(asking=0 OR asking_since IS NOT NULL))"
+)
+# The largest worst case opened for each task, service and model, raised as
+# each question opens: the dearest question of an estimate (ADR-0120
+# decision 11). NULL while the model's last lookup listed no usable price,
+# the tasks the spending view names as unpriced. Derived.
+_REVIEWER_QUESTION_BOUNDS_SQL = (
+    "CREATE TABLE reviewer_question_bounds ("
+    f"task TEXT NOT NULL CHECK(task IN ({_REVIEWER_TASK_SET})), "
+    "engine TEXT NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')), "
+    "model TEXT NOT NULL CHECK(typeof(model)='text' AND "
+    "length(model) BETWEEN 1 AND 256), "
+    f"{_whole_or_null('worst_case', 0)}, "
+    "PRIMARY KEY(task,engine,model))"
+)
+# The digests of up to two different questions in a row a service left
+# unconfirmed while a limit was set; the third pauses it (decision 10).
+# Derived, never kept with a charge, and gone with any confirmed answer.
+_REVIEWER_UNCONFIRMED_RUNS_SQL = (
+    "CREATE TABLE reviewer_unconfirmed_runs ("
+    "engine TEXT PRIMARY KEY NOT NULL CHECK(engine IN "
+    "('anthropic','openai','openrouter')), "
+    "first TEXT NOT NULL CHECK(typeof(first)='text' AND length(first)=64 AND "
+    "first NOT GLOB '*[^0-9a-f]*'), "
+    "second TEXT CHECK(second IS NULL OR (typeof(second)='text' AND "
+    "length(second)=64 AND second NOT GLOB '*[^0-9a-f]*' AND second<>first)))"
+)
+
+
 def _create_schema(connection: sqlite3.Connection) -> None:
     for statement in (
         *_DESCRIPTION_ADVICE_TABLES.values(),
@@ -2955,6 +3192,8 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(_REPORT_VALUE_FLAGS_SQL)
     connection.execute(_REPORT_NAME_FORMS_SQL)
     connection.execute(_REPORT_MEDIA_HEALTH_SQL)
+    connection.execute(REPORT_GENRE_NAMES_SQL)
+    connection.execute(REPORT_GENRE_NAMES_DIGEST_INDEX_SQL)
     connection.execute(_REPORT_BROWSE_FACTS_INSERT_SQL)
     connection.execute(_CURRENT_SQL)
     connection.execute(_CURRENT_LINEAGE_SQL)
@@ -2964,6 +3203,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(_PROPOSAL_SETS_SQL)
     connection.execute(_PROPOSAL_BROWSE_FACTS_SQL)
     connection.execute(_PROPOSAL_BROWSE_FACTS_INSERT_SQL)
+    connection.execute(PROPOSAL_SET_GENRE_LISTS_SQL)
     connection.execute(_BROWSE_FACT_IDENTITY_SQL)
     connection.execute(
         "INSERT INTO browse_fact_identity(singleton,unicode_version,"
@@ -3051,6 +3291,14 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(OWNER_LIBRARY_EDITS_KEY_INDEX_SQL)
     for statement in OWNER_LIBRARY_EDIT_TRIGGERS.values():
         connection.execute(statement)
+    connection.execute(GENRE_LIST_CHANGES_SQL)
+    for statement in GENRE_LIST_CHANGE_TRIGGERS.values():
+        connection.execute(statement)
+    connection.execute(GENRE_ANSWER_APPLICATIONS_SQL)
+    connection.execute(GENRE_ANSWER_APPLICATION_WORKS_SQL)
+    connection.execute(GENRE_ANSWER_APPLICATION_WORKS_ITEM_INDEX_SQL)
+    for statement in GENRE_ANSWER_TRIGGERS.values():
+        connection.execute(statement)
     connection.execute(_COVER_CONSIDERATION_EVENTS_SQL)
     connection.execute(_COVER_CONSIDERATION_EVENTS_CONSIDERATION_KIND_INDEX_SQL)
     connection.execute(_AUTOMATIC_DECISIONS_SQL)
@@ -3092,6 +3340,12 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(_REVIEWER_ACCESS_SQL)
     connection.execute(_REVIEWER_ACCESS_SECRETS_SQL)
     connection.execute(_REVIEWER_SERVICE_HOLDS_SQL)
+    connection.execute(_REVIEWER_OPEN_CHARGES_SQL)
+    connection.execute(_REVIEWER_SPENDING_SQL)
+    connection.execute(_REVIEWER_SPENDING_LIMIT_SQL)
+    connection.execute(_REVIEWER_SPENDING_STATE_SQL)
+    connection.execute(_REVIEWER_QUESTION_BOUNDS_SQL)
+    connection.execute(_REVIEWER_UNCONFIRMED_RUNS_SQL)
     connection.execute(_SHADOW_DECISION_OUTCOMES_SQL)
     connection.execute(_SHADOW_DECISION_OUTCOMES_CASE_HISTORY_INDEX_SQL)
     connection.execute(_SHADOW_OUTCOME_FIELD_FACTS_SQL)
@@ -3418,6 +3672,25 @@ def _decision_and_field_effect_objects() -> tuple[tuple[str, str, str | None], .
             FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL,
         ),
         *_named_objects("trigger", OWNER_LIBRARY_EDIT_TRIGGERS),
+        ("table", "genre_list_changes", GENRE_LIST_CHANGES_SQL),
+        ("index", "sqlite_autoindex_genre_list_changes_1", None),
+        *_named_objects("trigger", GENRE_LIST_CHANGE_TRIGGERS),
+        ("table", "genre_answer_applications", GENRE_ANSWER_APPLICATIONS_SQL),
+        ("index", "sqlite_autoindex_genre_answer_applications_1", None),
+        ("index", "sqlite_autoindex_genre_answer_applications_2", None),
+        (
+            "table",
+            "genre_answer_application_works",
+            GENRE_ANSWER_APPLICATION_WORKS_SQL,
+        ),
+        ("index", "sqlite_autoindex_genre_answer_application_works_1", None),
+        ("index", "sqlite_autoindex_genre_answer_application_works_2", None),
+        (
+            "index",
+            "genre_answer_application_works_item",
+            GENRE_ANSWER_APPLICATION_WORKS_ITEM_INDEX_SQL,
+        ),
+        *_named_objects("trigger", GENRE_ANSWER_TRIGGERS),
         ("table", "automatic_decisions", _AUTOMATIC_DECISIONS_SQL),
         ("table", "automatic_safety_state", _AUTOMATIC_SAFETY_SQL),
         ("table", "field_effect_control", _FIELD_EFFECT_CONTROL_SQL),
@@ -3552,6 +3825,12 @@ def _report_and_setting_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("table", "metadata_report_value_flags", _REPORT_VALUE_FLAGS_SQL),
         ("table", "metadata_report_name_forms", _REPORT_NAME_FORMS_SQL),
         ("table", "metadata_report_media_health", _REPORT_MEDIA_HEALTH_SQL),
+        ("table", "metadata_report_genre_names", REPORT_GENRE_NAMES_SQL),
+        (
+            "index",
+            "metadata_report_genre_names_digest",
+            REPORT_GENRE_NAMES_DIGEST_INDEX_SQL,
+        ),
         ("table", "metadata_policy_drafts", _METADATA_POLICY_DRAFTS_SQL),
         ("table", "metadata_policy_resolutions", _METADATA_POLICY_RESOLUTIONS_SQL),
         ("table", "metadata_policy_state", _METADATA_POLICY_STATE_SQL),
@@ -3566,6 +3845,12 @@ def _report_and_setting_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("table", "reviewer_access", _REVIEWER_ACCESS_SQL),
         ("table", "reviewer_access_secrets", _REVIEWER_ACCESS_SECRETS_SQL),
         ("table", "reviewer_service_holds", _REVIEWER_SERVICE_HOLDS_SQL),
+        ("table", "reviewer_open_charges", _REVIEWER_OPEN_CHARGES_SQL),
+        ("table", "reviewer_spending", _REVIEWER_SPENDING_SQL),
+        ("table", "reviewer_spending_limit", _REVIEWER_SPENDING_LIMIT_SQL),
+        ("table", "reviewer_spending_state", _REVIEWER_SPENDING_STATE_SQL),
+        ("table", "reviewer_question_bounds", _REVIEWER_QUESTION_BOUNDS_SQL),
+        ("table", "reviewer_unconfirmed_runs", _REVIEWER_UNCONFIRMED_RUNS_SQL),
         ("index", "sqlite_autoindex_metadata_reports_1", None),
         ("index", "sqlite_autoindex_metadata_reports_2", None),
         ("index", "sqlite_autoindex_metadata_policy_drafts_1", None),
@@ -3581,6 +3866,9 @@ def _report_and_setting_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("index", "sqlite_autoindex_owner_setting_secrets_1", None),
         ("index", "sqlite_autoindex_reviewer_access_secrets_1", None),
         ("index", "sqlite_autoindex_reviewer_service_holds_1", None),
+        ("index", "sqlite_autoindex_reviewer_spending_1", None),
+        ("index", "sqlite_autoindex_reviewer_question_bounds_1", None),
+        ("index", "sqlite_autoindex_reviewer_unconfirmed_runs_1", None),
         ("trigger", "metadata_reports_no_delete", _NO_DELETE_SQL),
         (
             "trigger",
@@ -3606,6 +3894,7 @@ def _review_objects() -> tuple[tuple[str, str, str | None], ...]:
     return (
         ("table", "proposal_sets", _PROPOSAL_SETS_SQL),
         ("table", "proposal_set_browse_facts", _PROPOSAL_BROWSE_FACTS_SQL),
+        ("table", "proposal_set_genre_lists", PROPOSAL_SET_GENRE_LISTS_SQL),
         ("table", "browse_fact_identity", _BROWSE_FACT_IDENTITY_SQL),
         ("table", "review_case_transitions", _REVIEW_TRANSITIONS_SQL),
         ("table", "review_cases", _REVIEW_CASES_SQL),
@@ -3806,6 +4095,9 @@ LEDGER_TABLES = frozenset(
         "field_effect_hold_steps",
         "field_effect_suspensions",
         "field_effects",
+        "genre_answer_application_works",
+        "genre_answer_applications",
+        "genre_list_changes",
         "human_decision_events",
         "human_decisions",
         "identifier_import_events",
@@ -3831,6 +4123,9 @@ LEDGER_TABLES = frozenset(
         "review_preparation_owner_control",
         "reviewer_access",
         "reviewer_access_secrets",
+        "reviewer_open_charges",
+        "reviewer_spending",
+        "reviewer_spending_limit",
         "reviewer_task_requests",
         # The ledger's own record (#2040).
         "derived_regenerations",
@@ -4114,8 +4409,18 @@ def setup_ledger_meta_row() -> tuple[int, int, int, int, str]:
 def _missing_ledger_object(
     connection: sqlite3.Connection, objects: tuple[_Object, ...]
 ) -> bool:
-    """Whether any of these ledger objects is absent or stored otherwise."""
-    stored = {(kind, name, sql) for kind, name, _, sql in _creation_order(connection)}
+    """Whether any of these ledger objects is absent or stored otherwise.
+
+    Text that is not UTF-8 is no build's: from SQLite 3.55 a read-only
+    connection does not parse triggers, so damage to one surfaces here, as
+    Python's own decoding error, which carries no SQLite code."""
+    try:
+        order = _creation_order(connection)
+    except sqlite3.OperationalError as error:
+        if getattr(error, "sqlite_errorcode", None) is None:
+            return True
+        raise
+    stored = {(kind, name, sql) for kind, name, _, sql in order}
     return any((kind, name, sql) not in stored for kind, name, _, sql in objects)
 
 
@@ -5162,6 +5467,14 @@ def _report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:
         ),
         (
             "SELECT mr.report_id,"
+            + report_genre_name_values_sql("metadata_reports mr,", "mr.document")
+            + " WHERE mr.report_id"
+            + key,
+            "SELECT report_id,origin,name,name_key,name_digest FROM "
+            "metadata_report_genre_names WHERE report_id" + key,
+        ),
+        (
+            "SELECT mr.report_id,"
             + _report_media_health_values_sql("metadata_reports mr,", "mr.document")
             + " WHERE mr.report_id"
             + key,
@@ -5315,8 +5628,12 @@ def _validated_report_row(
 
 
 def _validate_review_browse_row(
-    row: object, policy_destinations: dict[str, str] | None = None
+    row: object,
+    policy_destinations: dict[str, str] | None = None,
+    genre_list: GenreList | None = None,
 ) -> tuple[str, str]:
+    """A current case and its report, proved alike; ``genre_list`` is the
+    list the case's set was read under, the shipped one when None (#1347)."""
     if (
         type(row) not in {tuple, sqlite3.Row}
         or len(row) != 2  # type: ignore[arg-type]
@@ -5340,6 +5657,11 @@ def _validate_review_browse_row(
                 proposal.resolved_policy_id,
                 policy_destinations,
                 derived_epoch=proposal.derived_epoch,
+                genre_list=genre_list,
+                level_fills=proposal.level_fills,
+                # Only the results are compared, and the reading of held
+                # genres enters only the set's identity (#1347 S8).
+                reads_held_genres=False,
             ).results
         )
         != case.results

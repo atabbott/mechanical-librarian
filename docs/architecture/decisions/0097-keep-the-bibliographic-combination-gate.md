@@ -3,7 +3,7 @@
 - Status: accepted (accepted by the owner on 2026-11-15)
 - Date: 2026-11-07
 - Owners: project maintainers
-- Issues: #1746 (row A3 of the admission-rule ledger, #1350)
+- Issues: #1746 (row A3 of the admission-rule ledger, #1350), #1748
 - Amends: ADR-0021. This ADR records the measurement of the combination
   gate and the relaxations a later change may try. It extends ADR-0092's
   would-admit note to rich-preview outcomes, as a definition only. The gate,
@@ -249,6 +249,65 @@ This is not a relaxation under Decision 4: nothing is admitted and no value
 is written. The gate, the overwrite, the reason code and every veto are
 unchanged. A derived-version move carries the change.
 
+## Amendment: an agreed series fills an empty field (#1746, #1748)
+
+Status: accepted (accepted by the owner on 2026-12-27)
+
+Automatic fills an empty series with one series and its number when all of
+these hold:
+
+- Two independent sources give both, and more sources than give any other
+  series. Or one source gives both, and the book's title names the series
+  beside its own title. Audible and Audnexus count as one source.
+- A record giving them is proven to be this book or, where the owner's Book
+  matching allows it, has the same title and author.
+- Neither a source nor the title gives that series another number.
+
+The refusals of ADR-0070's amendment 1 apply, and a source title naming a
+collection refuses too. A number that is not whole stays with the owner. For
+this rule only, AI labels checked against public sources and one test on
+unseen books replace the owner labels of Decision 6 and ADR-0092.
+
+## Amendment: a series the book's own title names (#3000)
+
+- Status: accepted (accepted by the owner on 2026-12-29)
+
+A series may fill an empty field beside a title that names it when the name is
+part of the book's own title, as "Tide Cycle" is in "Tide Cycle and the Glass
+Harbour". All of these must hold:
+
+- the current title is kept, set to Ignore or masked, as for #1099;
+- the name and another word stand in the title before any bracket, quotation
+  mark, colon, comma, dash or full stop, or only a leading "the", "a" or "an"
+  sets the title and the name apart;
+- the title is not the name with a volume number, or with only words for a kind
+  of book, the whole series or a set of it ("Tide Cycle 2", "a Tide Cycle
+  Novel", "The Complete Tide Cycle"), and the name is not cut short with "...";
+- the record that gives the series names it in its own title too;
+- no other series can be taken, so a series that was filled stays filled.
+
+A subtitle or number repeated in the title, a new title and a filled series
+field are refused as before. The kept title beside the series no longer asks.
+
+This is the first relaxation of Decision 4, more narrowly. Automatic still needs
+a record proven to be this book. The words are fixed lists, so a label outside
+them that no mark sets apart reads as part of the title. "Mystery",
+"Adventure" and "Thriller" count as the title's own when the title opens with
+the name ("The Harbour Mystery"). A straight single quote reads as an
+apostrophe.
+
+Decision 5 said that a relaxation is never built as a formed combination. This
+one is, as the same-name rule already is, because it lifts one clause for one
+field and every other field keeps its own rule. For this rule only, a replay
+over a full library copy, with every series it fills checked by AI against
+public sources, replaces the owner labels of Decision 6 and ADR-0092.
+
+One series still held back while the current title states its name says so
+(`series_repeats_title`), where it used to say that the sources disagree.
+
+**Versions.** The proposal policy moves to `fixed-conservative-v71`.
+**Derived regeneration required**; no clean rebuild.
+
 ## Alternatives considered
 
 ### Admit the lowest-identifier alternative
@@ -302,3 +361,13 @@ here, and ADR-0092's body is unchanged.
   regenerates the tables of [the ledger](../../product/admission-rule-ledger.md)
   and of [the A3 analysis](../../product/bibliographic-combination-gate.md)
   byte for byte.
+
+## Amendment: proven records that give different series (#3014)
+
+- Status: accepted (2026-12-30, by the owner)
+
+An empty series asks when two records proven to be this book give different
+series, whichever of them the title allows. It does not matter that one of the
+two could not be taken because the title holds its name. The owner sees both.
+A series is no disagreement when it is part of the one taken, when its own
+record could not fill the field, or when the title gives it another number.

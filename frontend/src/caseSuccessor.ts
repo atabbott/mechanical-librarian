@@ -5,7 +5,8 @@
 // Moved out of the Library route under the route-size rule (#1903).
 import type { QueryClient } from '@tanstack/react-query'
 import type { UseNavigateResult } from '@tanstack/react-router'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { DraftContext } from './sessionDraft'
 import type { RefObject } from 'react'
 
 import { ApiError } from './api/http'
@@ -22,6 +23,20 @@ import type { RouterContext } from './router'
 // rest go unnamed, and the server is asked for the successor instead (#2758).
 const maxCoalescedSuccessorCandidates = 50
 
+/** Every case replaced while open this visit, with the case that replaced it. */
+export const useCaseMoves = () => {
+  const [caseMoves, setCaseMoves] = useState<Readonly<Record<string, string>>>({})
+  // The newest case has no entry of its own, so following entries always ends.
+  const recordMove = useCallback((predecessor: string, successor: string) => {
+    if (predecessor === successor) return
+    setCaseMoves((moves) => ({
+      ...Object.fromEntries(Object.entries(moves).filter(([left]) => left !== successor)),
+      [predecessor]: successor,
+    }))
+  }, [])
+  return { caseMoves, recordMove }
+}
+
 export const useCaseSuccessor = ({
   preview,
   http,
@@ -35,6 +50,7 @@ export const useCaseSuccessor = ({
   ownerField,
   noticeMovedOwner,
   followed,
+  recordMove,
 }: {
   /** The URL's selected case. */
   preview: string | undefined
@@ -56,7 +72,9 @@ export const useCaseSuccessor = ({
   noticeMovedOwner: (caseId: string, destination: string, text: string) => void
   /** The case waits for its book link and is followed in place instead (#2219). */
   followed: boolean
+  recordMove: ReturnType<typeof useCaseMoves>['recordMove']
 }) => {
+  const drafts = useContext(DraftContext)
   const selectedTargetRef = useRef<{
     caseId: string
     connection: string
@@ -69,6 +87,13 @@ export const useCaseSuccessor = ({
   const lineageGenerationRef = useRef(0)
   const [reconciledSuccessorIdentity, setReconciledSuccessorIdentity] = useState<string | null>(
     null,
+  )
+  const followSuccessor = useCallback(
+    (predecessor: string, successor: string) => {
+      setReconciledSuccessorIdentity(successor)
+      recordMove(predecessor, successor)
+    },
+    [recordMove],
   )
   const [activeLineageGeneration, setActiveLineageGeneration] = useState<number | null>(null)
   const [lineageReconciliation, setLineageReconciliation] = useState<{
@@ -277,7 +302,8 @@ export const useCaseSuccessor = ({
             successor.target.item !== selectedTarget.item
           )
             continue
-          setReconciledSuccessorIdentity(successor.id)
+          drafts?.forgetFieldDrafts(selectedTarget.caseId)
+          followSuccessor(selectedTarget.caseId, successor.id)
           const destination = ownerField.current
           if (destination && ownerEngaged.current === selectedTarget.caseId) {
             ownerEngaged.current = null
@@ -320,11 +346,13 @@ export const useCaseSuccessor = ({
     successorGeneration,
     ownerField,
     noticeMovedOwner,
+    drafts,
+    followSuccessor,
   ])
   return {
     activeLineageReconciliation,
     reconciledSuccessorIdentity,
-    setReconciledSuccessorIdentity,
+    followSuccessor,
     movingFrom,
     setMovingFrom,
     successorPending,

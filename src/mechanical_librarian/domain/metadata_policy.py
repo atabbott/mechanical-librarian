@@ -15,6 +15,7 @@ from typing import Final, Literal, Mapping
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     F46_PASSING_AUTOMATIC_OPTIONS,
 )
+from mechanical_librarian.domain.genre_list import genres_option_reads_held_names
 from mechanical_librarian.domain.rich_metadata_qualification import (
     F20_PASSING_AUTOMATIC_OPTIONS,
     F20_RICH_FIELDS,
@@ -153,12 +154,23 @@ class MetadataPolicyProfile:
                     field not in F20_RICH_FIELDS
                     or f"{field}:{DEFAULT_OPTIONS[field]}"
                     in F20_PASSING_AUTOMATIC_OPTIONS
+                    # Qualified for audiobooks alone, which is all it fills
+                    # (ADR-0073).
+                    or field == "asin"
                 )
                 else
                 "unsupported" if field == "explicit" else "ask"
             )
             for field in OPTION_CATALOGUE
         })
+
+    @classmethod
+    def asked_asin_builtin(cls) -> "MetadataPolicyProfile":
+        """The built-in policy of a store created before ASIN was Automatic."""
+        value = cls.builtin()
+        return cls.create(
+            value.name, dict(value.options), dict(value.destinations) | {"asin": "ask"}
+        )
 
     @classmethod
     def create(
@@ -270,4 +282,27 @@ def resolve_policy(profile: MetadataPolicyProfile, library: object, override: ob
     return ResolvedMetadataPolicy(profile.policy_id, library, tuple(sorted(options.items())), tuple(sorted(destinations.items())))
 
 
-__all__ = ["DEFAULT_OPTIONS", "DESTINATIONS", "MetadataPolicyError", "MetadataPolicyProfile", "OPTION_CATALOGUE", "POLICY_SCHEMA_VERSION", "ResolvedMetadataPolicy", "resolve_policy"]
+
+def destinations_for(policy: ResolvedMetadataPolicy, media_kind: str) -> dict[str, str]:
+    """This resolution's routing for one medium.
+
+    Only a recording's ASIN fill is qualified (ADR-0073), so Automatic on ASIN
+    reads as Ask for an ebook: its suggestion stays the owner's optional choice.
+    """
+    destinations = dict(policy.destinations)
+    if media_kind != "audiobook" and destinations["asin"] == "automatic":
+        destinations["asin"] = "ask"
+    return destinations
+
+
+def reads_held_genres(policy: ResolvedMetadataPolicy) -> bool:
+    """Whether Automatic decides this resolution's genres from the names a
+    work holds as well as the ones its sources send (#1347 S8): a set read
+    under it names how its list reads the held names too."""
+    return dict(policy.destinations).get(
+        "genres"
+    ) == "automatic" and genres_option_reads_held_names(
+        dict(policy.options).get("genres", "")
+    )
+
+__all__ = ["DEFAULT_OPTIONS", "DESTINATIONS", "MetadataPolicyError", "MetadataPolicyProfile", "OPTION_CATALOGUE", "POLICY_SCHEMA_VERSION", "ResolvedMetadataPolicy", "destinations_for", "reads_held_genres", "resolve_policy"]

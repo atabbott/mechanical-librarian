@@ -18,18 +18,14 @@ from typing import Any, Literal
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import decisions, schema
+from mechanical_librarian.adapters.persistence import decisions
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     answer_written_sql,
 )
 from mechanical_librarian.adapters.persistence.question_check_runner import (
-    ignored_choice_waits,
+    waiting_choice_keeps_case,
 )
-from mechanical_librarian.adapters.persistence.regeneration import (
-    SQLiteRegenerationStore,
-)
-from mechanical_librarian.application.regenerate_derived import regenerate_derived
-from mechanical_librarian.domain.human_decision import HumanDecision
+from mechanical_librarian.domain.human_decision import HumanDecision, decision_actions
 from mechanical_librarian.domain.metadata_policy import (
     DEFAULT_OPTIONS,
     OPTION_CATALOGUE,
@@ -37,12 +33,10 @@ from mechanical_librarian.domain.metadata_policy import (
     resolve_policy,
 )
 from mechanical_librarian.domain.metadata_report import TargetDestination
-from mechanical_librarian.interfaces.cli import regenerate as cli
 from tests.support.author_evidence import author_report
 from tests.support.automatic_title import activate_policy as _activate
 from tests.support.automatic_title import title_profile as _profile
 from tests.support.decorated_titles import _DECORATED, _title_report
-from tests.support.ledger_partition import rewrite
 from tests.support.owner_field_record import (
     assert_record_recomputes,
     record_recomputes,  # noqa: F401
@@ -55,7 +49,7 @@ from tests.support.owner_field_writes import (
     _write_all,
     _writes,
 )
-from tests.support.owner_values import OwnerStore
+from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.prepared_library import (
     PRODUCER,
     Library,
@@ -66,6 +60,7 @@ from tests.support.prepared_library import (
     prepared,
     regenerate,
 )
+from tests.support.question_outcomes import regenerate_store as _regenerate_store
 
 
 def _outcomes(library: Library) -> list[tuple[str, str, str | None]]:
@@ -125,11 +120,15 @@ def _read_again(library: Library, across: str, at: int) -> None:
 
 
 def _schedule_with_consent(
-    library: Library, tmp_path: Path, at: int, writes: list[str]
+    library: Library,
+    tmp_path: Path,
+    at: int,
+    writes: list[str],
+    destination: str = "authors",
 ) -> None:
-    """Consent to authors writes and let a scheduler that starts then plan
+    """Consent to writes of the field and let a scheduler that starts then plan
     and write whatever is pending, recording each write in `writes`."""
-    library.root.grant_field_effect_consents("primary", ("ebooks",), ("authors",), at)
+    library.root.grant_field_effect_consents("primary", ("ebooks",), (destination,), at)
     scheduler, service, target = applier(library, tmp_path)
     _writes(target, writes)
     _write_all(library, scheduler, service, target, at + 1)
@@ -308,7 +307,7 @@ def test_a_waiting_choice_is_written_after_its_field_is_set_to_ignore(
         assert library.pending() == [carried_id]
         # What keeps a work's case while such a choice waits reads the same.
         item = ("primary", "ebooks", "item-1")
-        assert ignored_choice_waits(library.root._connection, library.case(), item)
+        assert waiting_choice_keeps_case(library.root._connection, library.case(), item)
 
         _authors_on(library, "ask", 25)
 
@@ -321,7 +320,77 @@ def test_a_waiting_choice_is_written_after_its_field_is_set_to_ignore(
         ((_, _, last_id),) = _outcomes(library)[-1:]
         assert writes == [last_id]
         # Once written, nothing waits.
-        assert not ignored_choice_waits(library.root._connection, library.case(), item)
+        assert not waiting_choice_keeps_case(
+            library.root._connection, library.case(), item
+        )
+        assert_record_recomputes(library.root._connection)
+
+
+# The title the book's file and its source both state.
+_HELD_TITLE = "Fixture Registry Title"
+
+
+@pytest.mark.parametrize(
+    "seen", (_HELD_TITLE, "Seen Title"), ids=("same", "library_changed")
+)
+@pytest.mark.parametrize(
+    "across", ("reread", "regeneration"), ids=("reread", "regeneration")
+)
+def test_a_waiting_entry_keeps_the_case_of_a_book_that_offers_nothing(
+    tmp_path: Path, across: str, seen: str
+) -> None:
+    """A typed title waits on a book with nothing else to decide (#3013): the
+    book still gets its case, which carries the entry and writes it once
+    consent is given, or asks where the library now holds another title, the one every source states."""
+    providers = author_report(tmp_path / "agreed", "supported").providers
+    with prepared(
+        tmp_path,
+        automatic=False,
+        library_model="publication",
+        amend=lambda report: rewritten(report, title=seen),
+        providers=providers,
+    ) as library:
+        case = library.case()
+        offered = {
+            str(value["destination"]): value
+            for value in case.proposals
+            if decision_actions(value)
+        }
+        proposal = next(
+            value for value in case.proposals if value["destination"] == "title"
+        )
+        owner = HumanDecision.create(
+            case,
+            proposal_id=str(proposal["proposal_id"]),
+            target_fingerprint=case.target_fingerprint,
+            destination="title",
+            actor="owner",
+            outcome="owner_entered",
+            selected_value={"kind": "text", "value": "Typed By Owner"},
+            idempotency_key="owner-types-the-title",
+            occurred_at=11,
+        )
+        library.root.record_human_decision(owner)
+        assert library.held is not None
+        # The library takes every offered value, so nothing is left to choose.
+        for name, value in offered.items():
+            chosen = value["result"]["alternatives"][0]["value"]["value"]
+            library.held.write(
+                TargetDestination(name),
+                tuple(chosen) if isinstance(chosen, list) else chosen,
+            )
+        library.held.write(TargetDestination.TITLE, _HELD_TITLE)
+        _read_again(library, across, 20)
+
+        assert not any(decision_actions(value) for value in library.case().proposals)
+        moved = seen != _HELD_TITLE
+        ((_, outcome, carried_id),) = _outcomes(library)
+        assert outcome == ("target_changed" if moved else "carried")
+        assert ((library.case_id(), "title") in library.attention()) is moved
+        assert _fields(library)["title"]["needs_attention"] is moved
+        writes: list[str] = []
+        _schedule_with_consent(library, tmp_path, 45, writes, "title")
+        assert writes == ([] if moved else [carried_id])
         assert_record_recomputes(library.root._connection)
 
 
@@ -742,34 +811,6 @@ def test_a_check_a_kill_or_the_store_stopped_is_retried_at_the_next_start(
 
 
 # --- Amendment 1, R3: the decoration tidy, across upgrades ---------------------------
-
-
-def _not_configured() -> Any:
-    raise FileNotFoundError
-
-
-def _regenerate_store(store: OwnerStore) -> OwnerStore:
-    """Stop an `OwnerStore`, run `regenerate-derived` over its file as an
-    upgrade leaves it, and open it again under the same policy."""
-    resolved, ticks = store.resolved, store.ticks
-    store.close()
-    path = store.root / "owner.sqlite"
-    assert (
-        rewrite(
-            path, f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}"
-        )
-        == 1
-    )
-    lines: list[str] = []
-    outcome = regenerate_derived(
-        SQLiteRegenerationStore(path, lambda: 1_700_000_000 + ticks),
-        retire_pending=False,
-        configuration=_not_configured,
-    )
-    assert cli.render(outcome, lines.append) == 0, lines
-    reopened = OwnerStore(store.root, None)
-    reopened.resolved, reopened.ticks = resolved, ticks
-    return reopened
 
 
 def test_an_answer_on_the_tidied_case_is_asked_once_across_upgrades(

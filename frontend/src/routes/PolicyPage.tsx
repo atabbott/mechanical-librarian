@@ -2,7 +2,7 @@ import { invalidateBackgroundQueries } from '../queryWork'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { useMutation } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import {
   AmbiguousMutationError,
@@ -38,7 +38,7 @@ import { FinishTray } from '../components/FinishTray'
 import { SegmentedControl } from '../components/SegmentedControl'
 import { destinationLabel, listPhrase } from '../labels'
 import { useLibraryName } from '../libraryNames'
-import { PolicySafety } from './PolicySafety'
+import { PolicyAutomatic } from './PolicyAutomatic'
 import { policyRoute, useReviewContext } from '../router'
 import type { PolicyCritical } from '../router'
 import {
@@ -56,6 +56,22 @@ import {
 } from '../policyFields'
 import type { FieldDefinition } from '../policyFields'
 import { policyGroups, policyImpactTotals, policyPreviewRows } from '../policyImpact'
+import { DraftContext, useDraftIndicator, useSessionDraft } from '../sessionDraft'
+import { rebasePolicyDraft } from '../policyDraft'
+
+// Focus moves to a chapter a frame late, once it is laid out. A control the
+// owner reached in that gap keeps focus, as it does when a route opens.
+const focusChapter = (target: HTMLElement | null, held: Element | null) => {
+  const active = document.activeElement
+  const moved =
+    active !== held &&
+    active !== document.body &&
+    active !== target &&
+    !active?.matches('#main-content, [data-route-focus]')
+  if (moved) return false
+  target?.focus({ preventScroll: true })
+  return true
+}
 
 type PolicyStage = 'editing' | 'validating' | 'preview' | 'activation' | 'activated'
 // What the page's one policy mutation sends: preview and activation with their
@@ -91,14 +107,22 @@ const Check = () => (
 
 export default function PolicyPage({ data }: { data: PolicyCritical }) {
   const { http, queryClient } = useReviewContext()
+  const drafts = useContext(DraftContext)
   const search = policyRoute.useSearch()
   const navigate = useNavigate({ from: '/policy' })
   const activeChapter = search.section
-  const [draft, setDraft] = useState<PolicyDraft>(() => ({
+  const activePolicy: PolicyDraft = {
     name: data.state.profile.name,
     options: { ...data.state.profile.options },
     destinations: { ...data.state.profile.destinations },
+  }
+  const [{ base, draft }, setSession] = useSessionDraft('policy', () => ({
+    base: activePolicy,
+    draft: activePolicy,
   }))
+  const draftDisplay = derivePolicyDraftDisplay(data.state, draft, fieldDefaults)
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
+  const discardTrigger = useRef<HTMLButtonElement>(null)
   const [snapshotId, setSnapshotId] = useState<string>()
   const [previewActivePolicyId, setPreviewActivePolicyId] = useState<string>()
   const [preview, setPreview] = useState<PolicyPreviewView>()
@@ -106,7 +130,12 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
   const [status, setStatus] = useState<{
     tone: 'neutral' | 'success' | 'error' | 'warning'
     message: string
-  }>({ tone: 'neutral', message: 'Draft matches the active policy.' })
+  }>({
+    tone: 'neutral',
+    message: draftDisplay.changed
+      ? 'Draft has unreviewed changes.'
+      : 'Draft matches the active policy.',
+  })
   // The completion acknowledgement belongs to the activation this page
   // performed. Anything the owner still has to act on -- work in flight, or a
   // failure to retry -- is shown whoever is looking.
@@ -167,9 +196,10 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
   // one, so an edited draft has to say it is custom or it activates under the
   // seeded built-in name. An exact revert takes the active name back.
   const editDraft = (edited: PolicyDraft) => {
+    setConfirmDiscard(false)
     const active = { ...edited, name: data.state.profile.name }
     const changed = derivePolicyDraftDisplay(data.state, active, fieldDefaults).changed
-    setDraft(changed ? { ...edited, name: 'Custom policy' } : active)
+    setSession({ base, draft: changed ? { ...edited, name: 'Custom policy' } : base })
     setSnapshotId(undefined)
     setPreviewActivePolicyId(undefined)
     setPreview(undefined)
@@ -194,7 +224,10 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
             ? 'Hold released. Automatic decides again once nothing else pauses or holds it.'
             : 'Updated.',
       })
-      if (action === 'automatic-safety/recover') safetySummaryRef.current?.focus()
+      // Changing mode disables the button that was pressed, or removes it, as
+      // releasing a hold does. The mode's own line keeps focus in the panel.
+      if (action === 'automatic-safety/recover' || action.startsWith('preview-mode/'))
+        safetySummaryRef.current?.focus()
       // The dismissed update took its focused button with it, and a retry that
       // reconciles the failures will take its own.
       if (action.endsWith('/acknowledge')) finishMessageRef.current?.focus()
@@ -296,6 +329,13 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
           expected_active_generation: preview.active_generation,
         },
       })) as PolicyActivationView
+      // Only the activated document is finished; another mount may already
+      // have a newer edit. No failed or uncertain outcome reaches this point.
+      const current = drafts?.values.get('policy') as { draft: PolicyDraft } | undefined
+      if (JSON.stringify(current?.draft) === JSON.stringify(draft)) {
+        drafts?.values.delete('policy')
+        drafts?.mark('policy', false)
+      }
       setActivatedTransitionId(result.transition?.transition_id)
       setStage('activated')
       setStatus({
@@ -340,14 +380,53 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
     }
   }
   const openChapter = async (section: PolicySection) => {
+    const held = document.activeElement
     await navigate({ search: { section }, replace: true })
-    requestAnimationFrame(() =>
-      document.getElementById(`policy-${section}`)?.focus({ preventScroll: true }),
-    )
+    requestAnimationFrame(() => focusChapter(document.getElementById(`policy-${section}`), held))
   }
   const automaticAllowed = posture.posture === 'preview' || posture.posture === 'automatic'
   const qualification = policyAutomaticQualification(data.state)
-  const draftDisplay = derivePolicyDraftDisplay(data.state, draft, fieldDefaults)
+  // Rebase only when settings change. The activation stays bound to the
+  // preview's own id and generation, even for an identical new profile.
+  if (
+    stage !== 'validating' &&
+    !command.isPending &&
+    derivePolicyDraftDisplay(data.state, base, fieldDefaults).changed
+  ) {
+    const rebased = rebasePolicyDraft(base, draft, activePolicy)
+    setSession({ base: activePolicy, draft: rebased })
+    setConfirmDiscard(false)
+    if (stage !== 'activated') {
+      setSnapshotId(undefined)
+      setPreviewActivePolicyId(undefined)
+      setPreview(undefined)
+      setStage('editing')
+      setStatus(
+        base === draft
+          ? { tone: 'neutral', message: 'Draft matches the active policy.' }
+          : {
+              tone: 'warning',
+              message:
+                'The active policy changed. Fields changed elsewhere now show the active settings. Check your draft before validating again.',
+            },
+      )
+    }
+  }
+  useDraftIndicator('policy', draftDisplay.changed && stage !== 'activated')
+  const keepDraft = () => {
+    setConfirmDiscard(false)
+    requestAnimationFrame(() => discardTrigger.current?.focus())
+  }
+  const discardDraft = () => {
+    setSession({ base: activePolicy, draft: activePolicy })
+    setSnapshotId(undefined)
+    setPreviewActivePolicyId(undefined)
+    setPreview(undefined)
+    setStage('editing')
+    setConfirmDiscard(false)
+    setStatus({ tone: 'success', message: 'Policy draft changes discarded.' })
+    requestAnimationFrame(() => document.getElementById(`policy-${activeChapter}`)?.focus())
+  }
   const fieldChanged = (field: FieldDefinition) => {
     const fallback = fieldDefaults[field.key]
     const activeOption = data.state.profile.options[field.key] ?? fallback?.option ?? ''
@@ -363,8 +442,10 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
     label: 'Identity',
   }
   const visibleFields = fields.filter((field) => field.chapter === activeChapter)
+  const chapterChanges = (key: PolicySection) =>
+    changedFields.filter((field) => field.chapter === key).length
   const changedChapterLabels = chapters
-    .filter((chapter) => changedFields.some((field) => field.chapter === chapter.key))
+    .filter((chapter) => chapterChanges(chapter.key))
     .map((chapter) => chapter.label)
   // A library's changed rules are previewed only where one of its sampled
   // comparisons evaluated that field. Any other changed rule was not previewed
@@ -448,6 +529,21 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
     // A current cover is replaced only as Current covers allows (#1363).
     if (field.key === 'cover_order') return 'Fills an empty cover.'
     if (field.key === 'language_rendering') return `${operationScopeLabels.fill_or_respell}.`
+    // An ebook's ISBN-10 is written as the ISBN-13 a source gives (#2992).
+    if (media === 'ebook' && field.key === 'isbn_form' && option === 'prefer_isbn13')
+      return 'Fills an empty ISBN, or writes an ISBN-10 as its ISBN-13.'
+    // An ebook's empty subtitle is filled under Fill only when empty (#2992).
+    if (media === 'ebook' && field.key === 'subtitle' && option === 'replace_descriptive')
+      return 'Replaces a subtitle that is only an award, bestseller or adaptation announcement.'
+    // Genres are read through the library's genre list (#1347).
+    if (field.key === 'genres')
+      return option === 'add'
+        ? 'Renames, removes and adds genres through your genre list.'
+        : option === 'replace'
+          ? "Replaces genres with the sources' genres."
+          : media === 'audiobook'
+            ? 'Fills empty genres, or genres that name only the format.'
+            : 'Fills empty genres.'
     const grouped = new Map<TargetDestination, string[]>()
     for (const entry of available) {
       if ('operation_scope' in entry)
@@ -586,7 +682,9 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
       finishMessageRef.current?.focus({ preventScroll: true })
   }, [noticeShown])
 
+  const enteredPolicy = useRef(false)
   useEffect(() => {
+    const held = document.activeElement
     const frame = requestAnimationFrame(() => {
       // Description advice and Current covers are linked to from other pages.
       const linked =
@@ -598,10 +696,15 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
               } as Record<string, string>
             )[window.location.hash]
           : undefined
-      const descriptionLink = linked !== undefined
-      const target = document.getElementById(linked ?? `policy-${activeChapter}`)
-      target?.focus({ preventScroll: true })
-      if (descriptionLink) target?.scrollIntoView({ block: 'start' })
+      const entry = !enteredPolicy.current && activeChapter === 'identity' && !linked
+      enteredPolicy.current = true
+      const target = document.getElementById(
+        entry ? 'policy-heading' : (linked ?? `policy-${activeChapter}`),
+      )
+      if (focusChapter(target, held)) {
+        if (entry) window.scrollTo({ top: 0 })
+        else target?.scrollIntoView({ block: 'start' })
+      }
     })
     return () => cancelAnimationFrame(frame)
   }, [activeChapter])
@@ -642,26 +745,52 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
           : stage === 'validating'
             ? ''
             : draftDisplay.changed
-              ? `Changes in ${changedChapterLabels.join(', ')}.`
+              ? `Changes in ${changedChapterLabels.join(', ')}. Draft kept in this tab.`
               : 'Change any field to create a new draft.'
 
   return (
     <div className="cm-policy-route" data-route-focus tabIndex={-1}>
       <header className="cm-page-heading">
         <div>
-          <h1>Library policy</h1>
+          <h1 id="policy-heading" tabIndex={-1}>
+            Library policy
+          </h1>
         </div>
       </header>
+      <PolicyAutomatic
+        state={data.state}
+        posture={posture}
+        safety={safety}
+        pending={command.isPending}
+        summaryRef={safetySummaryRef}
+        run={runAuxiliary}
+      />
       <div className="cm-policy-editor">
         <aside className="cm-policy-sidebar">
           <header>
             <strong>{data.state.profile.name}</strong>
             <small>Active policy</small>
           </header>
+          <div className="cm-policy-compact-sections">
+            <Dropdown
+              ariaLabel="Policy section"
+              value={activeChapter}
+              options={chapters.map((chapter) => {
+                const changes = chapterChanges(chapter.key)
+                return {
+                  value: chapter.key,
+                  label: `${chapter.label}${changes ? ` · ${String(changes)} changed` : ''}`,
+                }
+              })}
+              onChange={(value) => {
+                const chapter = chapters.find((chapter) => chapter.key === value)
+                if (chapter) void openChapter(chapter.key)
+              }}
+            />
+          </div>
           <nav aria-label="Policy chapters">
             {chapters.map((chapter) => {
-              const chapterFields = fields.filter((field) => field.chapter === chapter.key)
-              const changes = chapterFields.filter(fieldChanged).length
+              const changes = chapterChanges(chapter.key)
               const labelId = `policy-${chapter.key}-label`
               return (
                 <button
@@ -683,13 +812,6 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
             })}
           </nav>
           {changedFields.length ? <p className="cm-policy-chapter-legend">Changed fields</p> : null}
-          <PolicySafety
-            posture={posture}
-            safety={safety}
-            pending={command.isPending}
-            summaryRef={safetySummaryRef}
-            run={runAuxiliary}
-          />
         </aside>
         <section className="cm-policy-content" id={`policy-${activeChapter}`} tabIndex={-1}>
           <header>
@@ -726,15 +848,30 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
                     automaticEffect(field, option, 'ebook') === 'Not offered.' &&
                     automaticEffect(field, option, 'audiobook') === 'Not offered.' ? null : (
                       <p className="cm-policy-media-scope">
-                        <strong>Automatic on ebooks:</strong>{' '}
-                        {automaticEffect(field, option, 'ebook')}
-                        <br />
-                        <strong>Automatic on audiobooks:</strong>{' '}
-                        {automaticEffect(field, option, 'audiobook')}
+                        {/* Genres says one line where both kinds of book read the same. */}
+                        {field.key === 'genres' &&
+                        automaticEffect(field, option, 'ebook') ===
+                          automaticEffect(field, option, 'audiobook') ? (
+                          <>
+                            <strong>Automatic on ebooks and audiobooks:</strong>{' '}
+                            {automaticEffect(field, option, 'ebook')}
+                          </>
+                        ) : (
+                          <>
+                            <strong>Automatic on ebooks:</strong>{' '}
+                            {automaticEffect(field, option, 'ebook')}
+                            <br />
+                            <strong>Automatic on audiobooks:</strong>{' '}
+                            {automaticEffect(field, option, 'audiobook')}
+                          </>
+                        )}
                       </p>
                     )}
                     <div className="cm-policy-disclosures">
-                      {data.state.audiobook_qualification.some(
+                      {/* Genres' audiobook operations are the qualification's
+                          words; the audiobooks line above says what happens. */}
+                      {field.key !== 'genres' &&
+                      data.state.audiobook_qualification.some(
                         (entry) => entry.field === field.key && entry.option === option,
                       ) ? (
                         <Disclosure summary="Audiobook operations">
@@ -763,6 +900,11 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
                           <p>
                             One source can be enough for a series. Its number comes from that source
                             and is not checked for each work.
+                          </p>
+                        ) : null}
+                        {field.key === 'genres' ? (
+                          <p>
+                            When two sources share no genre, Automatic leaves the genres to you.
                           </p>
                         ) : null}
                         <ul>
@@ -1082,54 +1224,91 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
             </ol>
           }
           actions={
-            <>
-              {stage === 'preview' ? (
-                <button disabled={command.isPending} onClick={() => setStage('editing')}>
-                  Back to editing
+            confirmDiscard ? (
+              <div
+                className="cm-policy-discard"
+                role="group"
+                aria-label="Discard policy draft"
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault()
+                    keepDraft()
+                  }
+                }}
+              >
+                <strong>
+                  Discard {changedFields.length} draft{' '}
+                  {changedFields.length === 1 ? 'change' : 'changes'}?
+                </strong>
+                <button type="button" autoFocus onClick={keepDraft}>
+                  Keep editing
                 </button>
-              ) : null}
-              {stage === 'activation' ? (
-                <button disabled={command.isPending} onClick={() => setStage('preview')}>
-                  Back to preview
-                </button>
-              ) : null}
-              {/* One button through validation, so focus stays on it while it runs. */}
-              {stage === 'editing' || stage === 'validating' ? (
-                <Button
-                  variant="primary"
-                  disabled={stage === 'editing' && !draftDisplay.changed}
-                  aria-disabled={command.isPending || stage === 'validating' || undefined}
-                  onClick={() => {
-                    if (stage === 'editing' && !command.isPending) void validateAndPreview()
-                  }}
-                >
-                  {stage === 'validating' ? 'Validating…' : 'Validate and preview'}
+                <Button type="button" variant="danger" onClick={discardDraft}>
+                  Discard changes
                 </Button>
-              ) : null}
-              {stage === 'preview' ? (
-                <Button
-                  variant="primary"
-                  disabled={command.isPending || !snapshotId || !preview || !previewActivePolicyId}
-                  onClick={() => setStage('activation')}
-                >
-                  Review activation
-                </Button>
-              ) : null}
-              {stage === 'activation' ? (
-                <Button
-                  variant="primary"
-                  disabled={command.isPending}
-                  onClick={() => void activate()}
-                >
-                  {command.isPending ? 'Activating…' : 'Activate policy'}
-                </Button>
-              ) : null}
-              {stage === 'activated' ? (
-                <Button variant="primary" onClick={() => setStage('editing')}>
-                  Continue editing
-                </Button>
-              ) : null}
-            </>
+              </div>
+            ) : (
+              <>
+                {draftDisplay.changed && stage !== 'activated' ? (
+                  <button
+                    type="button"
+                    ref={discardTrigger}
+                    disabled={command.isPending || stage === 'validating'}
+                    onClick={() => setConfirmDiscard(true)}
+                  >
+                    Discard changes
+                  </button>
+                ) : null}
+                {stage === 'preview' ? (
+                  <button disabled={command.isPending} onClick={() => setStage('editing')}>
+                    Back to editing
+                  </button>
+                ) : null}
+                {stage === 'activation' ? (
+                  <button disabled={command.isPending} onClick={() => setStage('preview')}>
+                    Back to preview
+                  </button>
+                ) : null}
+                {/* One button through validation, so focus stays on it while it runs. */}
+                {stage === 'editing' || stage === 'validating' ? (
+                  <Button
+                    variant="primary"
+                    disabled={stage === 'editing' && !draftDisplay.changed}
+                    aria-disabled={command.isPending || stage === 'validating' || undefined}
+                    onClick={() => {
+                      if (stage === 'editing' && !command.isPending) void validateAndPreview()
+                    }}
+                  >
+                    {stage === 'validating' ? 'Validating…' : 'Validate and preview'}
+                  </Button>
+                ) : null}
+                {stage === 'preview' ? (
+                  <Button
+                    variant="primary"
+                    disabled={
+                      command.isPending || !snapshotId || !preview || !previewActivePolicyId
+                    }
+                    onClick={() => setStage('activation')}
+                  >
+                    Review activation
+                  </Button>
+                ) : null}
+                {stage === 'activation' ? (
+                  <Button
+                    variant="primary"
+                    disabled={command.isPending}
+                    onClick={() => void activate()}
+                  >
+                    {command.isPending ? 'Activating…' : 'Activate policy'}
+                  </Button>
+                ) : null}
+                {stage === 'activated' ? (
+                  <Button variant="primary" onClick={() => setStage('editing')}>
+                    Continue editing
+                  </Button>
+                ) : null}
+              </>
+            )
           }
         >
           {stage === 'validating' ? (

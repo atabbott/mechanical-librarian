@@ -148,10 +148,78 @@ const sent = (http: ReturnType<typeof owner>): DecisionCommand[] =>
   http.recordDecision.mock.calls.map(([, command]) => command)
 
 describe('owner-entered values', () => {
-  it('V1 offers Enter a value in place of the no-choice copy', async () => {
+  it('keeps a title edit across fields and routes until it is explicitly discarded', async () => {
+    const user = userEvent.setup()
+    const http = owner(() => [
+      contextTitle,
+      { ...contextTitle, destination: 'subtitle', ownerControl: null },
+    ])
+    const { router } = renderRoute('/library?lens=all&preview=case-1&field=title', http)
+    const panel = await screen.findByRole('region', { name: 'Your value for Title' })
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
+    const input = within(panel).getByRole('textbox')
+    expect(input).toHaveValue('THE SILENT ORCHARD (Disc 2)')
+    await user.clear(input)
+    await user.click(within(panel).getByRole('button', { name: 'Use current title' }))
+    expect(input).toHaveFocus()
+    expect(input).toHaveValue('THE SILENT ORCHARD (Disc 2)')
+    await user.type(input, ' revised')
+    const rail = screen.getByRole('navigation', { name: 'Review fields' })
+    await user.click(within(rail).getByRole('button', { name: /^Subtitle/u }))
+    const back = await within(rail).findByRole('button', { name: /^Title/u })
+    expect(back).toHaveAccessibleDescription('Unsaved draft in this tab')
+    expect(screen.queryByRole('textbox', { name: 'Your value for Title' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Resume title draft' }))
+    const value = () => screen.findByRole('textbox', { name: 'Your value for Title' })
+    expect(await value()).toHaveValue('THE SILENT ORCHARD (Disc 2) revised')
+    await act(() =>
+      router.navigate({
+        to: '/activity',
+        search: { eventType: 'all', rangeDays: 30, page: 1, pageSize: 25 },
+      }),
+    )
+    const libraryLink = screen.getByRole('link', { name: 'Library' })
+    expect(libraryLink).toHaveAccessibleDescription('Unsaved draft in this tab')
+    await user.click(libraryLink)
+    await user.click(await screen.findByRole('button', { name: /Title draft/u }))
+    expect(await value()).toHaveValue('THE SILENT ORCHARD (Disc 2) revised')
+    await user.click(screen.getByRole('button', { name: 'Discard draft' }))
+    expect(libraryLink).not.toHaveAttribute('aria-describedby')
+    expect(screen.queryByText('Title draft')).toBeNull()
+    expect(http.recordDecision).not.toHaveBeenCalled()
+  })
+
+  it('does not restore an edit over a newer recorded value', async () => {
+    const user = userEvent.setup()
+    let field = contextTitle
+    const http = owner(() => [field])
+    const { router, queryClient } = renderRoute(
+      '/library?lens=all&preview=case-1&field=title',
+      http,
+    )
+    const panel = await screen.findByRole('region', { name: 'Your value for Title' })
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
+    await user.clear(within(panel).getByRole('textbox'))
+    await user.type(within(panel).getByRole('textbox'), 'Older text')
+    await act(() => router.navigate({ to: '/library', search: { lens: 'all' } }))
+    field = enteredTitle
+    await act(() => queryClient.invalidateQueries())
+    await act(() =>
+      router.navigate({
+        to: '/library',
+        search: { lens: 'all', preview: 'case-1', field: 'title' },
+      }),
+    )
+    expect(await screen.findByText('You entered “The Silent Orchard”.')).toBeVisible()
+    expect(screen.queryByDisplayValue('Older text')).toBeNull()
+    expect(screen.getByRole('link', { name: 'Library' })).not.toHaveAttribute('aria-describedby')
+    expect(http.recordDecision).not.toHaveBeenCalled()
+  })
+
+  it('V1 offers Edit current title in place of the no-choice copy', async () => {
     const http = owner(() => [contextTitle])
     const panel = await open(http)
-    expect(within(panel).getByRole('button', { name: 'Enter a value' })).toBeVisible()
+    expect(within(panel).getByRole('button', { name: 'Edit current title' })).toBeVisible()
     expect(
       screen.queryByText('No source offered a different value.', { selector: '.decision-context' }),
     ).toBeNull()
@@ -164,7 +232,43 @@ describe('owner-entered values', () => {
         selector: '.decision-context',
       }),
     ).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Enter a value' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Edit current title' })).toBeNull()
+  })
+
+  it('asks again over the current value where an answer was lost and nothing is offered (#3013)', async () => {
+    const user = userEvent.setup()
+    const lost: Field = {
+      ...contextTitle,
+      classification: 'needs_attention',
+      classificationCause: 'asked_again',
+      classificationReason: 'This field needs your choice.',
+      needsAttention: true,
+      navigationRole: 'decide',
+      pinControl: { pin: 'available', unpin: false },
+      askedAgain: {
+        reason: 'target_changed',
+        earlier: {
+          outcome: 'owner_entered',
+          value: { kind: 'text', value: 'The Silent Orchard' },
+          occurred_at: 1_785_000_000,
+        },
+      },
+    }
+    const http = owner(() => [lost])
+    const panel = await open(http)
+    // Said once, in the header, over the value it is asked about.
+    expect(
+      screen.getAllByText(/Audiobookshelf shows a different value from when you entered/u),
+    ).toHaveLength(1)
+    expect(screen.queryByText('This field needs your choice.')).toBeNull()
+    expect(screen.queryByText('You decided this field. You can change it here.')).toBeNull()
+    const current = screen.getByRole('region', { name: 'Title current value' })
+    expect(current).toHaveTextContent('THE SILENT ORCHARD (Disc 2)')
+    expect(screen.queryByRole('radiogroup')).toBeNull()
+    // Two ways to answer it: a typed value, or a pin on the current one.
+    expect(within(panel).getByRole('button', { name: 'Edit current title' })).toBeVisible()
+    await user.click(within(current).getByRole('button', { name: 'Pin this value' }))
+    await waitFor(() => expect(sent(http).map(({ outcome }) => outcome)).toEqual(['pin']))
   })
 
   it('V2 records once while busy and says a refusal beside the input', async () => {
@@ -180,7 +284,7 @@ describe('owner-entered values', () => {
       },
     )
     const panel = await open(http)
-    await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
     const input = within(panel).getByRole('textbox', { name: 'Your value for Title' })
     expect(input).toHaveFocus()
     const count = panel.querySelector('.owner-count')
@@ -188,6 +292,7 @@ describe('owner-entered values', () => {
     expect(count).toHaveAttribute('aria-live', 'polite')
     expect(count).toHaveTextContent('')
     const record = within(panel).getByRole('button', { name: 'Record this value' })
+    await user.clear(input)
     await user.click(record)
     expect(within(panel).getByRole('alert')).toHaveTextContent('Enter a title.')
     expect(http.recordDecision).not.toHaveBeenCalled()
@@ -248,7 +353,8 @@ describe('owner-entered values', () => {
     await queryClient.query(detailQuery(http, 'case-2'))
     const press = async () => {
       if (row.press === 'Record this value') {
-        await user.click(await screen.findByRole('button', { name: 'Enter a value' }))
+        await user.click(await screen.findByRole('button', { name: 'Edit current title' }))
+        await user.clear(screen.getByRole('textbox', { name: 'Your value for Title' }))
         await user.type(
           screen.getByRole('textbox', { name: 'Your value for Title' }),
           'The Silent Orchard',
@@ -270,11 +376,76 @@ describe('owner-entered values', () => {
     expect(http.recordDecision.mock.calls.map(([caseId]) => caseId)).toEqual(['case-1', 'case-2'])
   })
 
+  it('keeps this work’s recorded field named when a work left behind answers late (#1517)', async () => {
+    const user = userEvent.setup()
+    const subtitle: Field = { ...contextTitle, destination: 'subtitle', ownerControl: null }
+    const answered = new Set<string>()
+    const caseOf = (id: string) => ({
+      ...detail,
+      id,
+      fields: [answered.has(id) ? enteredTitle : contextTitle, subtitle],
+    })
+    const plain = owner(() => [])
+    let answerFirst: (() => void) | undefined
+    const http = {
+      ...owner(
+        () => [],
+        async (caseId, command) => {
+          if (caseId === 'case-1')
+            await new Promise<void>((resolve) => {
+              answerFirst = resolve
+            })
+          answered.add(caseId)
+          return {
+            ...(await plain.recordDecision(caseId, command)),
+            confirmation: { status: 'confirmed', case: caseOf(caseId) },
+          }
+        },
+      ),
+      getCaseDetail: vi.fn(async (id: string) => caseOf(id)),
+    }
+    const { queryClient, router } = renderRoute(
+      '/library?lens=all&preview=case-1&field=title',
+      http,
+    )
+    await queryClient.query(detailQuery(http, 'case-2'))
+    const record = async () => {
+      await user.click(await screen.findByRole('button', { name: 'Edit current title' }))
+      await user.click(screen.getByRole('button', { name: 'Use “The Silent Orchard”' }))
+      await user.click(screen.getByRole('button', { name: 'Record this value' }))
+    }
+    await record()
+    await act(() =>
+      router.navigate({
+        to: '/library',
+        search: { lens: 'all', preview: 'case-2', field: 'title' },
+      }),
+    )
+    await record()
+    await screen.findByText('You entered “The Silent Orchard”.')
+    const rail = screen.getByRole('navigation', { name: 'Review fields' })
+    await user.click(within(rail).getByRole('button', { name: /^Subtitle/u }))
+    expect(await screen.findByText('Title recorded.')).toBeVisible()
+    answerFirst?.()
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData(detailQuery(http, 'case-1').queryKey)?.fields[0]?.humanDecision,
+      ).toBeTruthy(),
+    )
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+    // It moves in once: coming back to its place later is not news.
+    expect(screen.getByText('Title recorded.')).not.toHaveClass('is-settled')
+    await user.click(within(rail).getByRole('button', { name: /^Title/u }))
+    await waitFor(() => expect(screen.queryByText('Title recorded.')).toBeNull())
+    await user.click(within(rail).getByRole('button', { name: /^Subtitle/u }))
+    expect(await screen.findByText('Title recorded.')).toHaveClass('is-settled')
+  })
+
   it('V3 fills the input from a suggestion without recording', async () => {
     const user = userEvent.setup()
     const http = owner(() => [contextTitle])
     const panel = await open(http)
-    await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
     await user.click(within(panel).getByRole('button', { name: 'Use “The Silent Orchard”' }))
     const input = within(panel).getByRole('textbox', { name: 'Your value for Title' })
     expect(input).toHaveValue('The Silent Orchard')
@@ -287,13 +458,14 @@ describe('owner-entered values', () => {
     let fields: readonly Field[] = [contextTitle]
     const http = owner(() => fields)
     const panel = await open(http)
-    await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
     await user.click(within(panel).getByRole('button', { name: 'Use “The Silent Orchard”' }))
     fields = [enteredTitle]
     await user.click(within(panel).getByRole('button', { name: 'Record this value' }))
     const recorded = await screen.findByText('You entered “The Silent Orchard”.')
     await waitFor(() => expect(recorded).toHaveFocus())
     expect(screen.getByText('Your value is recorded.')).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Library' })).not.toHaveAttribute('aria-describedby')
   })
 
   it('V4 submits a genre subset as raw values in union order', async () => {
@@ -344,6 +516,65 @@ describe('owner-entered values', () => {
         destination: 'genres' as const,
         outcome: 'owner_entered',
         selectedValue: { kind: 'list', value: ['Fantasy', 'Mystery'] },
+      }),
+    ])
+  })
+
+  it('V4 opens Change on a recorded genre list with only the genres the subset offers (#1347)', async () => {
+    const user = userEvent.setup()
+    // An answer applied from Library → Genres: Weird West replaced by Western,
+    // which none of current, proposed or previous holds.
+    const genres: Field = {
+      ...contextTitle,
+      destination: 'genres' as const,
+      classification: 'human_recorded',
+      classificationCause: 'human_decided',
+      classificationReason: 'You decided this field. You can change it here.',
+      editable: true,
+      currentValue: 'Drama, Weird West',
+      currentRaw: ['Drama', 'Weird West'],
+      proposedValues: [{ kind: 'list', value: ['Fantasy'] }],
+      proposalId: 'proposal-genres',
+      targetFingerprint: 'fingerprint-genres',
+      humanDecision: {
+        ...decision('owner_entered', { kind: 'list', value: ['Drama', 'Western'] }),
+        destination: 'genres' as const,
+      },
+      ownerControl: control({
+        current: ['Drama', 'Weird West'],
+        clear: true,
+        withdraw: 'available',
+        subset: {
+          maxItems: 32,
+          options: [
+            { value: 'Drama', current: true, proposed: false, previous: false },
+            { value: 'Weird West', current: true, proposed: false, previous: false },
+            { value: 'Fantasy', current: false, proposed: true, previous: false },
+          ],
+        },
+      }),
+    }
+    const http = owner(() => [genres])
+    renderRoute('/library?lens=all&preview=case-1&field=genres', http)
+    const panel = await screen.findByRole('region', { name: 'Your value for Genres' })
+    await user.click(within(panel).getByRole('button', { name: 'Change' }))
+    const group = within(panel).getByRole('group', { name: 'Choose genres' })
+    expect(
+      within(group)
+        .getAllByRole('checkbox')
+        .filter((box) => (box as HTMLInputElement).checked)
+        .map((box) => box.closest('label')?.textContent),
+    ).toEqual(['DramaCurrent'])
+    // With Drama unchecked no genre is chosen, so the button says it clears,
+    // as pressing it would; a hidden Western must not keep it at Record.
+    await user.click(within(group).getByRole('checkbox', { name: /Drama/u }))
+    expect(within(panel).getByRole('button', { name: 'Clear genres' })).toBeVisible()
+    await user.click(within(group).getByRole('checkbox', { name: /Fantasy/u }))
+    await user.click(within(panel).getByRole('button', { name: 'Record these genres' }))
+    expect(sent(http)).toEqual([
+      expect.objectContaining({
+        outcome: 'owner_entered',
+        selectedValue: { kind: 'list', value: ['Fantasy'] },
       }),
     ])
   })
@@ -418,6 +649,8 @@ describe('owner-entered values', () => {
       expect(screen.queryByRole('region', { name: 'Your value for Title' })).toBeNull(),
     )
     expect(column?.style.minHeight).toBe('')
+    // Taking an answer back is not recording one (#1517).
+    expect(document.querySelector('.field-receipt')).toBeEmptyDOMElement()
   })
 
   it.each(['withdraw', 'record'] as const)(
@@ -437,7 +670,7 @@ describe('owner-entered values', () => {
       const { queryClient } = renderRoute('/library?lens=all&preview=case-1&field=title', http)
       const panel = await screen.findByRole('region', { name: 'Your value for Title' })
       if (command === 'record') {
-        await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+        await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
         await user.click(within(panel).getByRole('button', { name: 'Use “The Silent Orchard”' }))
       }
       fields = [command === 'withdraw' ? contextTitle : enteredTitle]
@@ -492,7 +725,7 @@ describe('owner-entered values', () => {
       const panel = await open(http)
       listed = false
       if (outcome === 'entered') {
-        await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+        await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
         await user.click(within(panel).getByRole('button', { name: 'Use “The Silent Orchard”' }))
         fields = [enteredTitle]
         await user.click(within(panel).getByRole('button', { name: 'Record this value' }))
@@ -545,7 +778,7 @@ describe('choosing the previous value again', () => {
     const http = owner(() => [written])
     const panel = await open(http)
     expect(within(panel).queryByRole('button', { name: /Restore/u })).toBeNull()
-    await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
     await user.click(
       within(panel).getByRole('button', {
         name: 'Use previous value “THE SILENT ORCHARD (Disc 2)”',
@@ -695,20 +928,24 @@ describe('owner review fixes', () => {
     }
     const { router } = renderRoute('/library?lens=all&preview=case-1&field=title', http)
     const panel = await screen.findByRole('region', { name: 'Your value for Title' })
-    await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
     await user.type(within(panel).getByRole('textbox'), 'A Fresh Orchard')
+    expect(screen.getByRole('link', { name: 'Library' })).toHaveAccessibleDescription(
+      'Unsaved draft in this tab',
+    )
     await user.click(within(panel).getByRole('button', { name: 'Record this value' }))
     await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'))
     const moved = await screen.findByRole('region', { name: 'Your value for Title' })
     expect(
       await within(moved).findByText('Not recorded. The work changed. Review it again.'),
     ).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Library' })).not.toHaveAttribute('aria-describedby')
     await waitFor(() => expect(heading()).toHaveFocus())
     expect(router.state.location.search.field).toBe('title')
     expect(screen.queryByText(/Selected work could not be loaded/u)).toBeNull()
     expect(screen.getByRole('heading', { level: 2, name: 'A Book' })).toBeVisible()
     // Acting on the replacement case clears the notice; a fresh input is valid.
-    await user.click(within(moved).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(moved).getByRole('button', { name: 'Edit current title' }))
     expect(within(moved).getByRole('textbox')).not.toHaveAttribute('aria-invalid')
     expect(within(moved).queryByText(/the work changed/u)).toBeNull()
   })
@@ -729,7 +966,7 @@ describe('owner review fixes', () => {
     }
     const { router } = renderRoute('/library?lens=all&preview=case-1&field=title', http, updates)
     const panel = await screen.findByRole('region', { name: 'Your value for Title' })
-    await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
     stale = true
     await act(async () => {
       updates.announce({ sequence: 80, subject: null, topic: 'library' })
@@ -741,7 +978,7 @@ describe('owner review fixes', () => {
     await waitFor(() => expect(heading()).toHaveFocus())
     expect(screen.queryByText(/Selected work could not be loaded/u)).toBeNull()
     expect(screen.queryByText(/not in the current list of works/u)).toBeNull()
-    await user.click(within(moved).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(moved).getByRole('button', { name: 'Edit current title' }))
     expect(within(moved).queryByText('The work changed. Review it again.')).toBeNull()
   })
 
@@ -807,7 +1044,7 @@ describe('owner review fixes', () => {
       }
       const { router } = renderRoute('/library?lens=all&preview=case-1&field=title', http, updates)
       const panel = await screen.findByRole('region', { name: 'Your value for Title' })
-      await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+      await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
       const observer = new MutationObserver((records) => {
         for (const record of records)
           for (const node of record.addedNodes) frames.push(node.textContent ?? '')
@@ -876,8 +1113,9 @@ describe('owner review fixes', () => {
     }
     renderRoute('/library?lens=all&preview=case-1&field=title', http, updates)
     const panel = await screen.findByRole('region', { name: 'Your value for Title' })
-    await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
     const input = within(panel).getByRole('textbox', { name: 'Your value for Title' })
+    await user.clear(input)
     await user.type(input, 'Half typed')
     stale = true
     await act(async () => {
@@ -915,7 +1153,7 @@ describe('owner review fixes', () => {
     }
     renderRoute('/library?lens=all&preview=case-1&field=title', http, updates)
     const panel = await screen.findByRole('region', { name: 'Your value for Title' })
-    await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
     stale = true
     await act(async () => {
       updates.announce({ sequence: 81, subject: null, topic: 'library' })
@@ -980,14 +1218,15 @@ describe('owner review fixes', () => {
   it('S2 ties a refusal to the input it is about', async () => {
     const user = userEvent.setup()
     const panel = await open(owner(() => [contextTitle]))
-    await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
     const input = within(panel).getByRole('textbox', { name: 'Your value for Title' })
+    await user.clear(input)
     await user.click(within(panel).getByRole('button', { name: 'Record this value' }))
     expect(input).toHaveAttribute('aria-invalid', 'true')
     expect(input).toHaveAccessibleDescription(/Enter a title\./u)
     expect(within(panel).getAllByRole('alert')).toHaveLength(1)
     await user.keyboard('{Escape}')
-    expect(within(panel).getByRole('button', { name: 'Enter a value' })).toHaveFocus()
+    expect(within(panel).getByRole('button', { name: 'Edit current title' })).toHaveFocus()
   })
 
   it('S4 announces an owner command once, in its own words', async () => {
@@ -1882,6 +2121,8 @@ describe('a pin in the No change panel', () => {
       ['publisher', 'pin'],
       ['publisher', 'unpin'],
     ])
+    // Its row says so; a pin is not another recorded answer (#1517).
+    expect(document.querySelector('.field-receipt')).toBeEmptyDOMElement()
     expect(within(row()).getByRole('button', { name: 'Pin this value' })).toHaveFocus()
     expect(row()).toHaveTextContent('No source offered a different value.')
     expect(row()).not.toHaveTextContent('Pinned')
@@ -2229,9 +2470,7 @@ describe('an earlier answer asked again', () => {
     expect(
       await within(rail).findByRole('button', { name: `Title · ${sentence}, A Book` }),
     ).toBeVisible()
-    expect(
-      within(rail).getByRole('button', { name: 'Authors · This field needs your choice., A Book' }),
-    ).toBeVisible()
+    expect(within(rail).getByRole('button', { name: 'Authors, A Book' })).toBeVisible()
   })
 
   it('says in History which choice a carried answer kept', async () => {
@@ -2267,7 +2506,11 @@ describe('an earlier answer asked again', () => {
     expect(subtitle).not.toHaveTextContent('Kept from your choice')
   })
 
-  it('reads a carried history event off the wire as an owner row with its kept-from line', async () => {
+  it.each([
+    ['with its kept-from line', {}, ', because the same choices were offered.'],
+    // Nothing was offered there, so no line says it was (#3013).
+    ['kept where nothing was offered', { kept_unoffered: true }, '.'],
+  ])('reads a carried history event off the wire as an owner row %s', async (_, unoffered, why) => {
     // The wire's own `human_decision_carried` event, through the client's
     // decoder and mapper, is the row History words (#2039).
     const document = caseHistory({
@@ -2276,6 +2519,7 @@ describe('an earlier answer asked again', () => {
           application: 'settled',
           kind: 'human_decision_carried',
           kept_from: at,
+          ...unoffered,
           occurred_at: at + 86_400,
           outcome: 'keep_current',
           previous_value: { kind: 'text', value: 'Kept title' },
@@ -2291,8 +2535,707 @@ describe('an earlier answer asked again', () => {
     renderRoute('/review/case-1?field=title&subview=history', { ...createHttp(), getHistory })
     const title = (await screen.findByRole('heading', { name: 'Title' })).closest('article')
     expect(title).toHaveTextContent('You kept the current value.')
-    expect(title).toHaveTextContent(
-      `Kept from your choice on ${formatDate(at, new Date())}, because the same choices were offered.`,
+    expect(title?.querySelector('.diagnostic-note')?.textContent).toBe(
+      `Kept from your choice on ${formatDate(at, new Date())}${why}`,
     )
   })
 })
+
+describe('Library entry draft reconciliation', () => {
+  it.each(['replacement', 'null', 'same', 'error'] as const)(
+    'checks remembered drafts once with a %s answer outside the current filter',
+    async (answer) => {
+      const user = userEvent.setup()
+      const http: ReviewHttp = owner(() => [contextTitle])
+      http.getCaseSuccessor = vi.fn(async () => {
+        if (answer === 'error') throw new ApiError(503, 'unavailable')
+        return answer === 'replacement' ? 'case-2' : answer === 'same' ? 'case-1' : null
+      })
+      const { router } = renderRoute(
+        '/library?lens=all&preview=case-1&field=title',
+        http,
+        createLiveStream(),
+      )
+      const panel = await screen.findByRole('region', { name: 'Your value for Title' })
+      expect(http.getCaseSuccessor).not.toHaveBeenCalled()
+      await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
+      await user.type(within(panel).getByRole('textbox'), ' Local')
+      const libraryLink = () => screen.getByRole('link', { name: 'Library' })
+      expect(libraryLink()).toHaveAccessibleDescription('Unsaved draft in this tab')
+      await user.click(screen.getByRole('link', { name: 'Activity' }))
+      await screen.findByRole('heading', { name: 'Activity' })
+      http.getLibrary = vi.fn(async () => ({ ...quietLibrary, works: [], total: 0 }))
+      await act(() =>
+        router.navigate({ to: '/library', search: { lens: 'all', q: 'another book', page: 2 } }),
+      )
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+      await waitFor(() =>
+        expect(http.getCaseSuccessor).toHaveBeenCalledExactlyOnceWith(
+          'case-1',
+          expect.any(AbortSignal),
+        ),
+      )
+      if (answer === 'replacement')
+        await waitFor(() => expect(libraryLink()).not.toHaveAccessibleDescription())
+      else expect(libraryLink()).toHaveAccessibleDescription('Unsaved draft in this tab')
+      // Filter and paging changes within the same entry cannot fan out more reads.
+      await act(() => router.navigate({ to: '/library', search: { lens: 'all', page: 1 } }))
+      expect(http.getCaseSuccessor).toHaveBeenCalledTimes(1)
+      expect(http.recordDecision).not.toHaveBeenCalled()
+    },
+  )
+
+  it('moves a still-selected cached predecessor without transferring its text', async () => {
+    const user = userEvent.setup()
+    const http: ReviewHttp = owner(() => [contextTitle])
+    let successor!: (value: string | null) => void
+    http.getCaseSuccessor = vi.fn(
+      () =>
+        new Promise<string | null>((resolve) => {
+          successor = resolve
+        }),
+    )
+    http.getCaseDetail = vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({
+      ...detail,
+      id,
+      fields: [contextTitle],
+    }))
+    const { router } = renderRoute(
+      '/library?lens=all&preview=case-1&field=title',
+      http,
+      createLiveStream(),
+    )
+    const panel = await screen.findByRole('region', { name: 'Your value for Title' })
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
+    await user.type(within(panel).getByRole('textbox'), ' Local')
+    await user.click(screen.getByRole('link', { name: 'Activity' }))
+    await screen.findByRole('heading', { name: 'Activity' })
+    await act(() =>
+      router.navigate({
+        to: '/library',
+        search: { lens: 'all', preview: 'case-1', field: 'title' },
+      }),
+    )
+    await screen.findByDisplayValue('THE SILENT ORCHARD (Disc 2) Local')
+    await act(async () => successor('case-2'))
+    await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'))
+    expect(await screen.findByRole('button', { name: 'Edit current title' })).toBeVisible()
+    expect(screen.queryByDisplayValue(/ Local/u)).toBeNull()
+    expect(screen.getByRole('link', { name: 'Library' })).not.toHaveAccessibleDescription()
+    expect(http.getCaseSuccessor).toHaveBeenCalledTimes(1)
+    expect(http.recordDecision).not.toHaveBeenCalled()
+  })
+
+  it('does not pull a later selection back or erase a newer entry from a late lookup', async () => {
+    const user = userEvent.setup()
+    const http: ReviewHttp = owner(() => [contextTitle])
+    const replies: ((value: string | null) => void)[] = []
+    http.getCaseSuccessor = vi.fn(
+      () =>
+        new Promise<string | null>((resolve) => {
+          replies.push(resolve)
+        }),
+    )
+    http.getCaseDetail = vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({
+      ...detail,
+      id,
+      fields: [contextTitle],
+    }))
+    const { router } = renderRoute(
+      '/library?lens=all&preview=case-1&field=title',
+      http,
+      createLiveStream(),
+    )
+    const edit = async (text: string) => {
+      const panel = await screen.findByRole('region', { name: 'Your value for Title' })
+      const open = within(panel).queryByRole('button', { name: 'Edit current title' })
+      if (open) await user.click(open)
+      await user.type(within(panel).getByRole('textbox'), text)
+    }
+    await edit(' First')
+    await user.click(screen.getByRole('link', { name: 'Activity' }))
+    await screen.findByRole('heading', { name: 'Activity' })
+    await act(() =>
+      router.navigate({
+        to: '/library',
+        search: { lens: 'all', preview: 'case-1', field: 'title' },
+      }),
+    )
+    await waitFor(() => expect(replies).toHaveLength(1))
+    await user.click(screen.getByRole('link', { name: 'Activity' }))
+    await screen.findByRole('heading', { name: 'Activity' })
+    await act(() =>
+      router.navigate({
+        to: '/library',
+        search: { lens: 'all', preview: 'case-1', field: 'title' },
+      }),
+    )
+    await waitFor(() => expect(replies).toHaveLength(2))
+    await screen.findByDisplayValue('THE SILENT ORCHARD (Disc 2) First')
+    await edit(' Newer')
+    await act(async () => replies[0]?.('case-2'))
+    expect(router.state.location.search.preview).toBe('case-1')
+    expect(screen.getByDisplayValue('THE SILENT ORCHARD (Disc 2) First Newer')).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Library' })).toHaveAccessibleDescription(
+      'Unsaved draft in this tab',
+    )
+    // The current entry's answer cannot overwrite an edit made after its snapshot.
+    await act(async () => replies[1]?.('case-2'))
+    expect(screen.getByDisplayValue('THE SILENT ORCHARD (Disc 2) First Newer')).toBeVisible()
+    await act(() =>
+      router.navigate({
+        to: '/library',
+        search: { lens: 'all', preview: 'case-3', field: 'title' },
+      }),
+    )
+    expect(router.state.location.search.preview).toBe('case-3')
+    expect(http.getCaseSuccessor).toHaveBeenCalledTimes(2)
+    expect(http.recordDecision).not.toHaveBeenCalled()
+  })
+})
+
+it('keeps a field added after the entry check started and checks both fields only once next entry', async () => {
+  const user = userEvent.setup()
+  const subtitle: Field = {
+    ...contextTitle,
+    destination: 'subtitle',
+    currentValue: 'A subtitle',
+    currentRaw: 'A subtitle',
+    ownerControl: control({
+      current: 'A subtitle',
+      entry: { maxCharacters: 512, suggestions: [] },
+    }),
+  }
+  const http: ReviewHttp = owner(() => [contextTitle, subtitle])
+  const replies: ((value: string | null) => void)[] = []
+  http.getCaseSuccessor = vi.fn(
+    () =>
+      new Promise<string | null>((resolve) => {
+        replies.push(resolve)
+      }),
+  )
+  const { router } = renderRoute(
+    '/library?lens=all&preview=case-1&field=title',
+    http,
+    createLiveStream(),
+  )
+  const title = await screen.findByRole('region', { name: 'Your value for Title' })
+  await user.click(within(title).getByRole('button', { name: 'Edit current title' }))
+  await user.type(within(title).getByRole('textbox'), ' Local')
+  await user.click(screen.getByRole('link', { name: 'Activity' }))
+  await screen.findByRole('heading', { name: 'Activity' })
+  await act(() =>
+    router.navigate({
+      to: '/library',
+      search: { lens: 'all', preview: 'case-1', field: 'subtitle' },
+    }),
+  )
+  await waitFor(() => expect(replies).toHaveLength(1))
+  const panel = await screen.findByRole('region', { name: 'Your value for Subtitle' })
+  await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+  await user.type(within(panel).getByRole('textbox'), 'New subtitle')
+  await act(async () => replies[0]?.('case-2'))
+  expect(screen.getByDisplayValue('New subtitle')).toBeVisible()
+  expect(router.state.location.search.preview).toBe('case-1')
+  expect(screen.getByRole('link', { name: 'Library' })).toHaveAccessibleDescription(
+    'Unsaved draft in this tab',
+  )
+  await user.click(screen.getByRole('link', { name: 'Activity' }))
+  await screen.findByRole('heading', { name: 'Activity' })
+  await act(() => router.navigate({ to: '/library', search: { lens: 'all' } }))
+  await waitFor(() => expect(replies).toHaveLength(2))
+  // A later work selection must stay selected when the old case's answer arrives.
+  await act(() => router.navigate({ to: '/library', search: { lens: 'all', preview: 'case-3' } }))
+  await act(async () => replies[1]?.('case-2'))
+  expect(router.state.location.search.preview).toBe('case-3')
+  await waitFor(() =>
+    expect(screen.getByRole('link', { name: 'Library' })).not.toHaveAccessibleDescription(),
+  )
+  expect(http.getCaseSuccessor).toHaveBeenCalledTimes(2)
+  expect(http.recordDecision).not.toHaveBeenCalled()
+})
+
+it('bounds entry requests to one at a time and one per distinct drafted case', async () => {
+  const user = userEvent.setup()
+  const http: ReviewHttp = {
+    ...owner(() => [contextTitle]),
+    getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async (id) => ({
+      ...detail,
+      id,
+      fields: [contextTitle],
+    })),
+  }
+  const replies: ((value: string | null) => void)[] = []
+  http.getCaseSuccessor = vi.fn(
+    () =>
+      new Promise<string | null>((resolve) => {
+        replies.push(resolve)
+      }),
+  )
+  const { router } = renderRoute(
+    '/library?lens=all&preview=case-1&field=title',
+    http,
+    createLiveStream(),
+  )
+  for (const id of ['case-1', 'case-3']) {
+    await act(() =>
+      router.navigate({ to: '/library', search: { lens: 'all', preview: id, field: 'title' } }),
+    )
+    const panel = await screen.findByRole('region', { name: 'Your value for Title' })
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
+    await user.type(within(panel).getByRole('textbox'), ' Local')
+  }
+  expect(http.getCaseSuccessor).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('link', { name: 'Activity' }))
+  await screen.findByRole('heading', { name: 'Activity' })
+  await act(() => router.navigate({ to: '/library', search: { lens: 'all' } }))
+  await waitFor(() => expect(replies).toHaveLength(1))
+  expect(http.getCaseSuccessor).toHaveBeenCalledExactlyOnceWith('case-1', expect.any(AbortSignal))
+  await act(async () => replies[0]?.(null))
+  await waitFor(() => expect(replies).toHaveLength(2))
+  expect(http.getCaseSuccessor).toHaveBeenNthCalledWith(2, 'case-3', expect.any(AbortSignal))
+  await act(async () => replies[1]?.('case-4'))
+  expect(screen.getByRole('link', { name: 'Library' })).toHaveAccessibleDescription(
+    'Unsaved draft in this tab',
+  )
+  await act(() =>
+    router.navigate({ to: '/library', search: { lens: 'all', preview: 'case-1', field: 'title' } }),
+  )
+  expect(await screen.findByDisplayValue('THE SILENT ORCHARD (Disc 2) Local')).toBeVisible()
+  expect(http.getCaseSuccessor).toHaveBeenCalledTimes(2)
+  expect(http.recordDecision).not.toHaveBeenCalled()
+})
+
+describe('Owner draft acknowledgement lifetime', () => {
+  it.each(['in_progress', 'unavailable'] as const)(
+    'retains same-authority text while %s blocks its editor',
+    async (block) => {
+      const user = userEvent.setup()
+      let field = enteredTitle
+      const http = owner(() => [field])
+      const { router, queryClient } = renderRoute(
+        '/library?lens=all&preview=case-1&field=title',
+        http,
+      )
+      const panel = await screen.findByRole('region', { name: 'Your value for Title' })
+      await user.click(within(panel).getByRole('button', { name: 'Change' }))
+      await user.type(within(panel).getByRole('textbox'), ' Draft')
+      await user.click(screen.getByRole('link', { name: 'Activity' }))
+      await screen.findByRole('heading', { name: 'Activity' })
+      field = {
+        ...enteredTitle,
+        ownerControl: control({
+          ...entry,
+          withdraw: block === 'in_progress' ? 'in_progress' : 'available',
+          entry: block === 'unavailable' ? null : entry.entry,
+        }),
+      }
+      await act(() =>
+        queryClient.invalidateQueries({ queryKey: detailQuery(http, 'case-1').queryKey }),
+      )
+      await act(() =>
+        router.navigate({
+          to: '/library',
+          search: { lens: 'all', preview: 'case-1', field: 'title' },
+        }),
+      )
+      await waitFor(() => expect(http.getCaseDetail).toHaveBeenCalledTimes(2))
+      expect(screen.queryByRole('textbox', { name: 'Your value for Title' })).toBeNull()
+      expect(screen.getByRole('link', { name: 'Library' })).toHaveAccessibleDescription(
+        'Unsaved draft in this tab',
+      )
+      await user.click(screen.getByRole('link', { name: 'Activity' }))
+      await screen.findByRole('heading', { name: 'Activity' })
+      field = enteredTitle
+      await act(() =>
+        queryClient.invalidateQueries({ queryKey: detailQuery(http, 'case-1').queryKey }),
+      )
+      await act(() =>
+        router.navigate({
+          to: '/library',
+          search: { lens: 'all', preview: 'case-1', field: 'title' },
+        }),
+      )
+      expect(await screen.findByDisplayValue('The Silent Orchard Draft')).toBeVisible()
+      expect(http.recordDecision).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([false, true])(
+    'clears only the submitted draft on a late decision reply (newer draft: %s)',
+    async (newer) => {
+      const user = userEvent.setup()
+      let field = contextTitle
+      const http = owner(() => [field])
+      const record = http.recordDecision
+      let release!: () => void
+      http.recordDecision = vi.fn<ReviewHttp['recordDecision']>(async (id, command) => {
+        field = enteredTitle
+        const answer = await record(id, command)
+        await new Promise<void>((resolve) => {
+          release = resolve
+        })
+        return answer
+      })
+      const { router, queryClient } = renderRoute(
+        '/library?lens=all&preview=case-1&field=title',
+        http,
+      )
+      const panel = await screen.findByRole('region', { name: 'Your value for Title' })
+      await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
+      await user.clear(within(panel).getByRole('textbox'))
+      await user.type(within(panel).getByRole('textbox'), 'The Silent Orchard')
+      await user.click(within(panel).getByRole('button', { name: 'Record this value' }))
+      await waitFor(() => expect(http.recordDecision).toHaveBeenCalledOnce())
+      await user.click(screen.getByRole('link', { name: 'Activity' }))
+      await screen.findByRole('heading', { name: 'Activity' })
+      if (newer) {
+        await act(() =>
+          queryClient.invalidateQueries({ queryKey: detailQuery(http, 'case-1').queryKey }),
+        )
+        await act(() =>
+          router.navigate({
+            to: '/library',
+            search: { lens: 'all', preview: 'case-1', field: 'title' },
+          }),
+        )
+        const restored = await screen.findByRole('region', { name: 'Your value for Title' })
+        await user.click(await within(restored).findByRole('button', { name: 'Change' }))
+        await user.type(within(restored).getByRole('textbox'), ' Newer')
+      }
+      await act(async () => release())
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+      if (newer)
+        expect(screen.getByRole('link', { name: 'Library' })).toHaveAccessibleDescription(
+          'Unsaved draft in this tab',
+        )
+      else expect(screen.getByRole('link', { name: 'Library' })).not.toHaveAccessibleDescription()
+      await user.click(screen.getByRole('link', { name: 'Activity' }))
+      await screen.findByRole('heading', { name: 'Activity' })
+      await act(() =>
+        router.navigate({
+          to: '/library',
+          search: { lens: 'all', preview: 'case-1', field: 'title' },
+        }),
+      )
+      if (newer) expect(await screen.findByDisplayValue('The Silent Orchard Newer')).toBeVisible()
+      else expect(await screen.findByRole('button', { name: 'Change' })).toBeVisible()
+      expect(http.recordDecision).toHaveBeenCalledOnce()
+    },
+  )
+})
+
+const contextualPublisher: Field = {
+  ...contextTitle,
+  destination: 'publisher',
+  inventoryRole: 'contextual',
+  currentValue: 'Example House',
+  currentRaw: 'Example House',
+  proposedValues: [],
+  preservationOnly: false,
+  ownerControl: control({
+    current: 'Example House',
+    clear: true,
+    entry: { maxCharacters: 512, suggestions: [] },
+  }),
+}
+
+it('edits a contextual Publisher without moving the selected ribbon field', async () => {
+  const publisher = contextualPublisher
+  let fields = [contextTitle, publisher]
+  const http = owner(
+    () => fields,
+    async (caseId, command) => {
+      fields = [
+        contextTitle,
+        {
+          ...publisher,
+          inventoryRole: 'primary',
+          classification: 'human_recorded',
+          classificationCause: 'human_decided',
+          humanDecision: {
+            ...decision('owner_entered', command.selectedValue ?? null),
+            destination: 'publisher',
+            target_fingerprint: publisher.targetFingerprint,
+            proposal_id: publisher.proposalId,
+          },
+        },
+      ]
+      return {
+        ...recordedAcknowledgement(
+          { ...detail, id: caseId },
+          {
+            ...decision('owner_entered', command.selectedValue ?? null),
+            destination: 'publisher',
+            application: 'apply',
+            target_fingerprint: publisher.targetFingerprint,
+            proposal_id: publisher.proposalId,
+            schema_version: 'human-decision-ack-v2',
+            invalidation_sequences: [],
+          },
+        ),
+        confirmation: { status: 'confirmed', case: { ...detail, fields } },
+      }
+    },
+  )
+  const { router } = renderRoute('/library?lens=all&preview=case-1&field=title', http)
+  await screen.findByRole('region', { name: 'Your value for Title' })
+  const rail = screen.getByRole('navigation', { name: 'Review fields' })
+  const title = within(rail).getByRole('button', { name: /^Title/u })
+  expect(title).toHaveAttribute('aria-current', 'true')
+  await userEvent.click(screen.getByText('No change: Publisher'))
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+  await userEvent.clear(screen.getByRole('textbox', { name: 'Your value for Publisher' }))
+  await userEvent.type(
+    screen.getByRole('textbox', { name: 'Your value for Publisher' }),
+    'New House',
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Record this value' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  expect(sent(http)).toHaveLength(1)
+  expect(sent(http)[0]).toMatchObject({
+    destination: 'publisher',
+    outcome: 'owner_entered',
+    selectedValue: { kind: 'text', value: 'New House' },
+  })
+  expect(router.state.location.search.field).toBe('title')
+  expect(title).toHaveAttribute('aria-current', 'true')
+  // Recorded, it leaves the No change panel, so its tab is the way back to it.
+  await userEvent.click(await within(rail).findByRole('button', { name: /^Publisher/u }))
+  expect(await screen.findByRole('region', { name: 'Your value for Publisher' })).toBeVisible()
+})
+
+it('moves focus to the open tab when a withdrawn field leaves the ribbon', async () => {
+  const user = userEvent.setup()
+  const entered: Field = {
+    ...enteredTitle,
+    destination: 'publisher',
+    humanDecision: enteredTitle.humanDecision && {
+      ...enteredTitle.humanDecision,
+      destination: 'publisher',
+    },
+  }
+  let fields: readonly Field[] = [contextTitle, entered]
+  const http = owner(() => fields)
+  renderRoute('/library?lens=all&preview=case-1&field=publisher', http)
+  const panel = await screen.findByRole('region', { name: 'Your value for Publisher' })
+  fields = [contextTitle, contextualPublisher]
+  await user.click(within(panel).getByRole('button', { name: 'Withdraw' }))
+  await waitFor(() =>
+    expect(screen.queryByRole('region', { name: 'Your value for Publisher' })).toBeNull(),
+  )
+  const rail = screen.getByRole('navigation', { name: 'Review fields' })
+  await waitFor(() => expect(within(rail).getByRole('button', { name: /^Title/u })).toHaveFocus())
+})
+
+it('allows a corrected contextual value after a definitive refusal', async () => {
+  const http = owner(
+    () => [contextTitle, contextualPublisher],
+    async () => {
+      throw new ApiError(422, 'owner_value_invalid')
+    },
+  )
+  await open(http)
+  await userEvent.click(screen.getByText('No change: Publisher'))
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+  await userEvent.clear(screen.getByRole('textbox', { name: 'Your value for Publisher' }))
+  await userEvent.type(
+    screen.getByRole('textbox', { name: 'Your value for Publisher' }),
+    'https://example.invalid',
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Record this value' }))
+  await waitFor(() =>
+    expect(within(screen.getByRole('dialog')).getByRole('alert')).not.toBeEmptyDOMElement(),
+  )
+  await userEvent.clear(screen.getByRole('textbox', { name: 'Your value for Publisher' }))
+  await userEvent.type(
+    screen.getByRole('textbox', { name: 'Your value for Publisher' }),
+    'Corrected House',
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Record this value' }))
+  await waitFor(() => expect(sent(http)).toHaveLength(2))
+  expect(sent(http)[1]?.selectedValue).toEqual({ kind: 'text', value: 'Corrected House' })
+  expect(sent(http)[1]?.idempotencyKey).not.toBe(sent(http)[0]?.idempotencyKey)
+})
+
+it('retries an uncertain contextual command with its original key and value', async () => {
+  const http = owner(
+    () => [contextTitle, contextualPublisher],
+    async () => {
+      throw new ApiError(503, 'persistence')
+    },
+  )
+  await open(http)
+  await userEvent.click(screen.getByText('No change: Publisher'))
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+  await userEvent.clear(screen.getByRole('textbox', { name: 'Your value for Publisher' }))
+  await userEvent.type(
+    screen.getByRole('textbox', { name: 'Your value for Publisher' }),
+    'New House',
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Record this value' }))
+  const retry = await screen.findByRole('button', { name: 'Try the same choice again' })
+  expect(screen.getByRole('button', { name: 'Record this value' })).toBeDisabled()
+  await userEvent.click(retry)
+  await waitFor(() => expect(sent(http)).toHaveLength(2))
+  expect(sent(http)[1]).toEqual(sent(http)[0])
+})
+
+it('records the value on screen, not the one that failed, once it is corrected', async () => {
+  const http = owner(
+    () => [contextTitle, contextualPublisher],
+    async () => {
+      throw new ApiError(503, 'persistence')
+    },
+  )
+  await open(http)
+  await userEvent.click(screen.getByText('No change: Publisher'))
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+  const input = screen.getByRole('textbox', { name: 'Your value for Publisher' })
+  await userEvent.clear(input)
+  await userEvent.type(input, 'First House')
+  await userEvent.click(screen.getByRole('button', { name: 'Record this value' }))
+  await screen.findByRole('button', { name: 'Try the same choice again' })
+  await userEvent.clear(input)
+  await userEvent.type(input, 'Second House')
+  expect(screen.queryByRole('button', { name: 'Try the same choice again' })).toBeNull()
+  expect(within(screen.getByRole('dialog')).getByRole('alert')).toBeEmptyDOMElement()
+  await userEvent.click(screen.getByRole('button', { name: 'Record this value' }))
+  await waitFor(() => expect(sent(http)).toHaveLength(2))
+  expect(sent(http)[1]?.selectedValue).toEqual({ kind: 'text', value: 'Second House' })
+  expect(sent(http)[1]?.idempotencyKey).not.toBe(sent(http)[0]?.idempotencyKey)
+  // The new command is the one to try again now.
+  await userEvent.click(await screen.findByRole('button', { name: 'Try the same choice again' }))
+  await waitFor(() => expect(sent(http)).toHaveLength(3))
+  expect(sent(http)[2]).toEqual(sent(http)[1])
+})
+
+it('offers a failed clear again only where the owner is clearing', async () => {
+  const http = owner(
+    () => [contextTitle, contextualPublisher],
+    async () => {
+      throw new ApiError(503, 'persistence')
+    },
+  )
+  await open(http)
+  await userEvent.click(screen.getByText('No change: Publisher'))
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+  await userEvent.type(screen.getByRole('textbox', { name: 'Your value for Publisher' }), ' Two')
+  await userEvent.click(screen.getByRole('button', { name: 'Clear publisher' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Clear publisher' }))
+  await screen.findByRole('button', { name: 'Try the same choice again' })
+  await userEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+  expect(screen.queryByRole('button', { name: 'Try the same choice again' })).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: 'Record this value' }))
+  await waitFor(() => expect(sent(http)).toHaveLength(2))
+  expect(sent(http).map((command) => command.selectedValue)).toEqual([
+    { kind: 'empty', value: null },
+    { kind: 'text', value: 'Example House Two' },
+  ])
+})
+
+it('retains a contextual draft when recording and the detail reload fail', async () => {
+  let unavailable = false
+  const http = owner(
+    () => [contextTitle, contextualPublisher],
+    async () => {
+      unavailable = true
+      throw new ApiError(503, 'persistence')
+    },
+  )
+  http.getCaseDetail.mockImplementation(async () => {
+    if (unavailable) throw new ApiError(503, 'unavailable')
+    return { ...detail, fields: [contextTitle, contextualPublisher] }
+  })
+  await open(http)
+  await userEvent.click(screen.getByText('No change: Publisher'))
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+  await userEvent.clear(screen.getByRole('textbox', { name: 'Your value for Publisher' }))
+  await userEvent.type(
+    screen.getByRole('textbox', { name: 'Your value for Publisher' }),
+    'New House',
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Record this value' }))
+  await screen.findByText(/Selected work could not be loaded/)
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  unavailable = false
+  await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  await userEvent.click(await screen.findByText('No change: Publisher'))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Edit Publisher' })).toBeEnabled())
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+  expect(screen.getByRole('textbox', { name: 'Your value for Publisher' })).toHaveValue('New House')
+  expect(sent(http)).toHaveLength(1)
+})
+
+it.each([false, true])(
+  'records after a silent offer-check refusal without closing (changed binding: %s)',
+  async (changed) => {
+    let publisher = contextualPublisher
+    let attempts = 0
+    const http = owner(
+      () => [contextTitle, publisher],
+      async (caseId, command) => {
+        attempts += 1
+        if (attempts === 1) {
+          if (changed) publisher = { ...publisher, offerDigest: 'refreshed-offer' }
+          throw new ApiError(409, 'offer_changed')
+        }
+        const answer = {
+          ...decision('owner_entered', command.selectedValue ?? null),
+          destination: 'publisher',
+          application: 'apply' as const,
+          target_fingerprint: publisher.targetFingerprint,
+          proposal_id: publisher.proposalId,
+        }
+        publisher = {
+          ...publisher,
+          inventoryRole: 'primary',
+          classification: 'human_recorded',
+          classificationCause: 'human_decided',
+          humanDecision: answer,
+        }
+        return {
+          ...recordedAcknowledgement(
+            { ...detail, id: caseId },
+            {
+              ...answer,
+              schema_version: 'human-decision-ack-v2',
+              invalidation_sequences: [],
+            },
+          ),
+          confirmation: {
+            status: 'confirmed',
+            case: { ...detail, fields: [contextTitle, publisher] },
+          },
+        }
+      },
+    )
+    await open(http)
+    await userEvent.click(screen.getByText('No change: Publisher'))
+    await userEvent.click(screen.getByRole('button', { name: 'Edit Publisher' }))
+    const dialog = screen.getByRole('dialog')
+    const input = within(dialog).getByRole('textbox')
+    await userEvent.clear(input)
+    await userEvent.type(input, 'New House')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Record this value' }))
+    await waitFor(() => expect(sent(http)).toHaveLength(1))
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Close' })).toBeEnabled())
+    expect(within(dialog).getByRole('alert')).toBeEmptyDOMElement()
+    expect(input).toHaveValue('New House')
+    if (changed) {
+      expect(within(dialog).getByRole('button', { name: 'Record this value' })).toBeDisabled()
+      await userEvent.click(
+        within(dialog).getByRole('button', { name: 'I reviewed the current value' }),
+      )
+      expect(sent(http)).toHaveLength(1)
+    }
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Record this value' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(sent(http)).toHaveLength(2)
+    expect(sent(http)[1]?.idempotencyKey).not.toBe(sent(http)[0]?.idempotencyKey)
+    expect(sent(http)[1]?.selectedValue).toEqual({ kind: 'text', value: 'New House' })
+    expect(sent(http)[1]?.offerDigest).toBe(
+      changed ? 'refreshed-offer' : contextualPublisher.offerDigest,
+    )
+  },
+)

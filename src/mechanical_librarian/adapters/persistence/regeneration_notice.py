@@ -37,18 +37,27 @@ run's ledger formats before and after name the migration steps it ran, and
 those steps' words say what they reset (#2156). A step resets only once the
 owner confirmed it, so a run that crossed one reset it; nothing more is
 stored.
+
+What the notice names as a changed option is read from the same runs: a run
+that crossed the derived version from which an option means something new,
+while a configured library's current resolution sends that option to
+Automatic (#1347).
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
-from typing import cast
+from typing import Final, cast
 
 from mechanical_librarian.adapters.persistence import ledger_migrations
+from mechanical_librarian.adapters.persistence.genre_lists import (
+    current_library_resolution,
+)
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     answer_written_sql,
 )
+from mechanical_librarian.adapters.persistence.review_sql import result_ignored_sql
 from mechanical_librarian.adapters.persistence.transactions import ConnectionScoped
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.regeneration_notice import (
@@ -77,13 +86,15 @@ _LATEST_SQL = (
 )
 # Each answer given before the regeneration, at its first final outcome of
 # the regeneration's epoch: kept, and asked again on a field with decision
-# actions (the notice counts no field there is nothing to answer on).
+# actions, or over a value that was still to be written and was lost
+# (`lost_answer_sql`, #3013); the notice counts no other field there is
+# nothing to answer on.
 _FIRST_CASES_SQL = (
     "WITH earlier(decision_id) AS (SELECT decision_id FROM human_decisions "
     "WHERE ordinal<=:hwm UNION ALL SELECT decision_id "
     "FROM owner_authored_descriptions WHERE ordinal<=:hwm), "
     "checked AS (SELECT outcome.review_case_id,outcome.destination,"
-    "outcome.outcome,ROW_NUMBER() OVER (PARTITION BY outcome.answer_id "
+    "outcome.answer_id,outcome.outcome,ROW_NUMBER() OVER (PARTITION BY outcome.answer_id "
     "ORDER BY outcome.checked_at,outcome.review_case_id,outcome.episode) place "
     "FROM carry_outcomes outcome WHERE outcome.derived_epoch=:epoch "
     f"AND outcome.outcome NOT IN ({_PROVISIONAL}) "
@@ -91,9 +102,13 @@ _FIRST_CASES_SQL = (
     "SELECT COALESCE(SUM(checked.outcome='carried'),0),"
     "COALESCE(SUM(checked.outcome IN ('question_changed','target_changed',"
     "'asked_again','invalid') AND EXISTS (SELECT 1 FROM review_case_field_facts "
-    "facts WHERE facts.review_case_id=checked.review_case_id "
+    "facts JOIN review_cases rc ON rc.review_case_id=facts.review_case_id "
+    "WHERE facts.review_case_id=checked.review_case_id "
     "AND facts.destination=checked.destination "
-    "AND facts.has_owner_decision_actions=1)),0) "
+    "AND (facts.has_owner_decision_actions=1 OR (checked.destination<>'cover' "
+    "AND checked.outcome<>'question_changed' AND EXISTS (SELECT 1 "
+    "FROM human_decisions lost WHERE lost.decision_id=checked.answer_id) "
+    "AND NOT " + result_ignored_sql("rc", "facts.destination") + ")))),0) "
     "FROM checked WHERE checked.place=1"
 )
 # The record's answers from before the regeneration that the check runs on
@@ -190,6 +205,19 @@ _FORMATS_SQL = (
     "AND regeneration_id<=:regeneration ORDER BY regeneration_id"
 )
 _REVIEWER_REQUESTS_SQL = "SELECT COALESCE(SUM(requests),0) FROM reviewer_requests"
+# The derived version from which Add missing values for genres is Tidy and
+# add (#1347): a regeneration that crossed it changed what the option does.
+GENRES_ADD_TIDIES_FROM: Final = 79
+# Whether one of those regenerations crossed it; the notice then names it
+# for a configured library whose current resolution has genres on Tidy and
+# add with Automatic deciding them.
+_GENRES_ADD_TIDIES_SQL = (
+    "SELECT EXISTS(SELECT 1 FROM derived_regenerations "
+    f"WHERE regeneration_id>{_LAST_DISMISSED} "
+    "AND regeneration_id<=:regeneration "
+    f"AND derived_version_before<{GENRES_ADD_TIDIES_FROM} "
+    f"AND derived_version_after>={GENRES_ADD_TIDIES_FROM})"
+)
 
 
 class ReviewerRequestCounting(ConnectionScoped):
@@ -285,6 +313,18 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
                         for word in step.reset_words
                     )
                 )
+                (crossed,) = self._connection.execute(
+                    _GENRES_ADD_TIDIES_SQL, listed
+                ).fetchone()
+                tidies = crossed and any(
+                    resolved is not None
+                    and dict(resolved.options).get("genres") == "add"
+                    and dict(resolved.destinations).get("genres") == "automatic"
+                    for resolved in (
+                        current_library_resolution(self._connection, library)
+                        for library in sorted({library for _, library in configured})
+                    )
+                )
                 notice = RegenerationNotice(
                     regeneration_id=regeneration_id,
                     derived_epoch=epoch,
@@ -300,6 +340,7 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
                     reviewer_requests=requests,
                     writes_kept_for_readback=readback,
                     reset=reset,
+                    changed_options=("genres_add_tidies",) if tidies else (),
                 )
             transaction.commit()
             return notice

@@ -52,11 +52,15 @@ from mechanical_librarian.application.review_application import (
 )
 from mechanical_librarian.application.review_covers import cover_page
 from mechanical_librarian.application.review_pipeline import pipeline_scan_id
+from mechanical_librarian.application.review_web import InspectCurrentReviewCase
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain import cover_qualification_policy
 from mechanical_librarian.domain.cover_automatic_decision import CoverAutomaticDecision
 from mechanical_librarian.domain.cover_evidence import (
+    CoverSource,
+    CoverSourceKind,
     CoverSourceState,
+    cover_source_id,
 )
 from mechanical_librarian.domain.cover_rules import (
     COLOUR_BINS,
@@ -100,7 +104,7 @@ from tests.support.cover_rule_changes import (
     _service,
 )
 from tests.support.cover_selections import ALL_COVER_SELECTIONS
-from tests.support.owner_field_record import mark_cover_taken_over
+from tests.support.owner_field_record import mark_cover_taken_over, resume
 from tests.support.preparation_pipeline import _pipeline_configuration
 from tests.support.prepared_library import current_proposal
 
@@ -1034,6 +1038,187 @@ def test_a_larger_copy_switch_is_planned_and_applied_to_verified(
         assert target.read(operation.plan).value == artifact_id
 
 
+def _reading_with_cover(
+    prepared: _Prepared, number: int, shown: str, previous: MetadataReport
+) -> _Prepared:
+    """A later reading of the work whose current cover is the picture ``shown``,
+    with any original kept from its switch offered to put back."""
+    artifacts = {
+        source.artifact.artifact_id: source.artifact
+        for source in prepared.report.cover_sources
+        if source.artifact is not None
+    }
+    kept = prepared.repository.retained_cover_original("primary", "ebooks", "item-1")
+    sources = [
+        replace(
+            source,
+            artifact=artifacts[shown],
+        )
+        if source.kind is CoverSourceKind.ABS
+        else source
+        for source in prepared.report.cover_sources
+    ]
+    if kept is not None:
+        sources.append(
+            CoverSource(
+                cover_source_id(CoverSourceKind.RETAINED, kept[1]),
+                CoverSourceKind.RETAINED,
+                CoverSourceState.RETRIEVED,
+                artifacts["cover_" + kept[0]],
+            )
+        )
+    report = _later_reading(
+        prepared.report,
+        number,
+        tuple(sorted(sources, key=lambda source: source.source_id)),
+    )
+    return _read_again(prepared.root, prepared.repository, report, previous)[0]
+
+
+def _switched(prepared: _Prepared) -> tuple[str, str]:
+    """Write the work's automatic switch; its original and its new cover."""
+    application, operation, target = _planned(prepared)
+    _service(prepared)
+    target.seed(operation.plan)
+    assert application.apply(operation.plan.plan_id).state == "verified"
+    return str(operation.plan.pre_value), str(operation.plan.desired_value)
+
+
+def _answer_cover(
+    later: _Prepared, outcome: str, artifact_id: str | None = None
+) -> HumanDecision:
+    """Record the owner's answer on the work's current comparison."""
+    repository = later.repository
+    document = repository.current_cover_consideration_document(later.review_case_id)
+    assert document is not None
+    case = ReviewCase.create_from_data(
+        json.loads(repository.get_review_case(later.review_case_id))["case"]
+    )
+    proposal = next(row for row in case.proposals if row["destination"] == "cover")
+    decision = HumanDecision.create(
+        case,
+        proposal_id=str(proposal["proposal_id"]),
+        target_fingerprint=case.target_fingerprint,
+        destination="cover",
+        actor="owner",
+        outcome=outcome,
+        selected_value=None
+        if artifact_id is None
+        else {"kind": "cover", "value": artifact_id},
+        idempotency_key=f"synthetic-answer-after-a-switch-{outcome}",
+        occurred_at=200,
+    )
+    (selection,) = _selections(repository)
+    repository.record_human_decision(
+        decision,
+        cover_consideration_id=json.loads(document)["consideration_id"],
+        cover_confirmation={
+            "expected_selection_id": selection["selection_id"],
+            "confirm_unverified_match": artifact_id is not None,
+        },
+    )
+    return decision
+
+
+def _asked_reading_ended(repository: SQLiteMetadataReportRepository) -> None:
+    """The next scan claimed the fresh reading a verified write asks for, and
+    it completed."""
+    repository._connection.execute(
+        "UPDATE review_preparation_work SET refresh_requested=0"
+    )
+    repository._connection.commit()
+
+
+def _cover_closed(later: _Prepared) -> bool:
+    snapshot = later.repository.read_current_review_case(later.review_case_id, None)
+    return "cover" in snapshot.override_blocked_destinations
+
+
+@pytest.mark.parametrize("answer", ("keep_current", "accept"))
+def test_a_written_switch_is_answered_once_its_work_is_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    # Until the next reading the comparison still shows the replaced cover as
+    # the current one, so nothing can be answered. From then on the owner
+    # keeps the new cover or puts the old one back, and that write lands.
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
+    with _prepared(tmp_path) as prepared:
+        original, switched = _switched(prepared)
+        assert _cover_closed(prepared)
+        with pytest.raises(HumanDecisionError, match="already_decided"):
+            _answer_cover(prepared, "keep_current")
+
+        later = _reading_with_cover(prepared, 1, switched, prepared.report)
+        detail = InspectCurrentReviewCase(later.repository, _service(later)).run(
+            later.review_case_id
+        )
+        (cover,) = [
+            field
+            for field in cast("list[dict[str, Any]]", detail["fields"])
+            if field["destination"] == "cover"
+        ]
+        assert cover["decision_actions"] == ["keep_current", "accept"]
+        decision = _answer_cover(
+            later, answer, None if answer == "keep_current" else original
+        )
+        (selection,) = _selections(later.repository)
+        assert selection["kind"] == "owner"
+        if answer == "accept":
+            application, operation, target = _planned(later, owner=decision)
+            _service(later)
+            assert operation.plan.pre_value == switched
+            assert operation.plan.desired_value == original
+            target.seed(operation.plan)
+            assert application.apply(operation.plan.plan_id).state == "verified"
+            # The owner's own written cover opens at its next reading too.
+            assert _cover_closed(later)
+            again = _reading_with_cover(prepared, 2, original, later.report)
+            assert not _cover_closed(again)
+
+
+@pytest.mark.parametrize("by_hand", (False, True))
+def test_a_cover_changed_in_audiobookshelf_is_only_suggested_a_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, by_hand: bool
+) -> None:
+    # The owner uploads the old cover in Audiobookshelf itself: Automatic
+    # wrote another, so it leaves this one and only suggests the switch
+    # again (ADR-0085, Amendment 7). The owner's Keep then holds the cover
+    # until Resume, which hands it back.
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
+    with _prepared(tmp_path) as prepared:
+        repository = prepared.repository
+        original, switched = _switched(prepared)
+        later = _reading_with_cover(
+            prepared, 1, original if by_hand else switched, prepared.report
+        )
+        document = repository.current_cover_consideration_document(later.review_case_id)
+        assert document is not None
+        assert _pending(repository) == []
+        # A reading that overlapped the write shows the old cover too, so one
+        # that shows it opens only once the reading the write asked for ends.
+        assert _cover_closed(later) is by_hand
+        _asked_reading_ended(repository)
+        assert not _cover_closed(later)
+        if not by_hand:
+            assert _stage(document)["outcome"] != "replace"
+            return
+        assert _stage(document)["outcome"] == "replace"
+        _answer_cover(later, "keep_current")
+        kept = _reading_with_cover(prepared, 2, original, later.report)
+        _asked_reading_ended(repository)
+        assert _pending(repository) == []
+        assert resume(repository, kept.review_case_id, "cover", 300)
+        assert len(_pending(repository)) == 1
+
+
 def test_the_owner_can_choose_a_larger_copy_without_a_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1553,9 +1738,13 @@ def test_a_fill_is_planned_again_after_book_matching_is_widened(
         _replaced(before, _fill(repository, prepared.review_case_id))
 
 
-def _later_reading(report: MetadataReport, number: int) -> MetadataReport:
+def _later_reading(
+    report: MetadataReport,
+    number: int,
+    cover_sources: tuple[CoverSource, ...] | None = None,
+) -> MetadataReport:
     """A later reading of the same work, whose file changed, that still offers
-    the same pictures."""
+    the same pictures unless it is given others."""
     return MetadataReport.create(
         target=report.target,
         file=replace(
@@ -1565,7 +1754,7 @@ def _later_reading(report: MetadataReport, number: int) -> MetadataReport:
         local_claims=report.local_claims,
         local_reasons=report.local_reasons,
         providers=report.providers,
-        cover_sources=report.cover_sources,
+        cover_sources=report.cover_sources if cover_sources is None else cover_sources,
     )
 
 

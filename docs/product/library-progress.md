@@ -38,27 +38,25 @@ offers Reload.
 
 ## On Activity
 
-While Library has works, Activity has a Library progress card after the status
-box and above Events. It shows the linked line for the whole library. With
+While Library has works, Activity’s Progress view has a Library progress card
+after the operational status. It shows the linked line for the whole library. With
 two or more libraries, "By library" repeats the line for each one under its
 name. "Fields that need you" lists each field with works that need you, most
 first, such as "Cover 120 works". These rows are plain text, because Library
 has no filter by library or field.
 
-At 760 pixels and narrower Events comes first, so the card follows Events
-and the status box, shown in full.
-
 While the counts load, the card says "Counting works…" and the line reads `…`.
 A failed read says "Library progress could not be loaded." with Try again, and
 a tab from an earlier build offers Reload. A link to
-`/activity#activity-library-progress` moves focus to the card once it has
-loaded. The card follows Library's live updates, so its counts move as works
+`/activity#activity-library-progress` opens Progress and focuses its start, keeping the view switch and notices
+above the counts. The card follows Library's live updates, so its counts move as works
 are decided.
 
 ## New since your last visit
 
 While works have arrived since your last visit, Library has a New lens,
-straight after All, with their count: "New 2". With nothing new the lens is
+straight after All, with their count: "New 2", or "New (2)" in the phone
+filter picker. With nothing new the lens is
 not there. Chosen, it lists those works in All's order under "2 new works
 since your last visit", or "1 new work since your last visit". Under a search
 the status reads "Found 1 of 2 works". A screen reader also hears "new since

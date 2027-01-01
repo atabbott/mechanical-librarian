@@ -15,7 +15,8 @@ as any answer does; Resume over that answer hands the field back.
 
 A change is noticed once per value: a field already held, or whose latest
 row already names the same write or keep and the same library value, records
-nothing. Covers are left out: Automatic never replaces a populated cover.
+nothing. A cover's change is not recorded here: `cover_changed_in_library`
+reads it from the cover writes, and Automatic then only suggests.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectError,
     FieldEffectOperation,
     field_value_version,
+    series_landed,
 )
 from mechanical_librarian.domain.field_value_comparison import canonical_text
 from mechanical_librarian.domain.metadata_report import TargetDestination
@@ -222,13 +224,16 @@ UNVERIFIED_WRITES_SQL = (
 
 def _sends(sent: object, observed: str, destination: str, value: object) -> bool:
     """Whether a library value is what a write of `sent` leaves: the same
-    version, or for a description the same text without spacing, case or a
-    leading header line, as the question check compares descriptions."""
+    version, for a series list the same series in Audiobookshelf's own order
+    and capitals, or for a description the same text without spacing, case or
+    a leading header line, as the question check compares descriptions."""
     try:
         if field_value_version(destination, sent) == observed:
             return True
     except FieldEffectError:
         return False
+    if destination == "series":
+        return series_landed(sent, value)
     if destination != "description" or type(value) is not str or type(sent) is not str:
         return False
     description = TargetDestination.DESCRIPTION
@@ -317,7 +322,7 @@ def notice_library_edits(
             continue
         if (
             observed == basis.version
-            or _description_landed(connection, destination, basis, value)
+            or _basis_landed(connection, destination, basis, observed, value)
             or _unverified_write_sends(connection, key, basis, observed, value)
         ):
             continue
@@ -355,27 +360,51 @@ def notice_library_edits(
     return tuple(recorded)
 
 
-def _description_landed(
+def cover_changed_in_library(
+    connection: sqlite3.Connection,
+    key: tuple[str, str, str],
+    report_id: str,
+    current: str | None,
+) -> bool:
+    """Whether the book's cover, read as ``current`` by ``report_id``, is
+    another than the one the product last left there, by the rules above: an
+    earlier reading, a later Resume or an unconfirmed write of that same cover
+    is no sign of a hand. A missing cover is none either, and is filled."""
+    if current is None:
+        return False
+    field = (*key, "cover")
+    basis = _basis(connection, field)
+    observed = field_value_version("cover", current)
+    return (
+        basis is not None
+        and report_id != basis.report_id
+        and observed != basis.version
+        and connection.execute(RESUMED_SINCE_BASIS_SQL, (*field, basis.at)).fetchone()
+        is None
+        and not _unverified_write_sends(connection, field, basis, observed, current)
+    )
+
+
+def _basis_landed(
     connection: sqlite3.Connection,
     destination: str,
     basis: _Basis,
+    observed: str,
     value: object,
 ) -> bool:
-    """Whether a description reads as what the basis write sent, compared
-    without spacing, case or a leading header line, as the question check
-    compares descriptions."""
-    if destination != "description" or basis.kind != "write" or type(value) is not str:
+    """Whether a description or series list reads as what the basis write
+    sent, in the form Audiobookshelf keeps it (`_sends`)."""
+    if destination not in {"description", "series"} or basis.kind != "write":
         return False
     row = connection.execute(
         "SELECT document FROM field_effects WHERE plan_id=?", (basis.basis_id,)
     ).fetchone()
-    if row is None:
-        return False
-    sent = FieldEffectOperation.from_json(row[0]).plan.desired_value
-    if type(sent) is not str:
-        return False
-    description = TargetDestination.DESCRIPTION
-    return canonical_text(description, value) == canonical_text(description, sent)
+    return row is not None and _sends(
+        FieldEffectOperation.from_json(row[0]).plan.desired_value,
+        observed,
+        destination,
+        value,
+    )
 
 
 def library_edit_id(row: dict[str, object]) -> str:
@@ -393,6 +422,7 @@ __all__ = [
     "OWNER_LIBRARY_EDITS_KEY_INDEX_SQL",
     "OWNER_LIBRARY_EDITS_SQL",
     "OWNER_LIBRARY_EDIT_TRIGGERS",
+    "cover_changed_in_library",
     "library_edit_id",
     "notice_library_edits",
 ]

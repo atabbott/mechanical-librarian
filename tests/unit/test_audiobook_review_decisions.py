@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -34,6 +35,7 @@ from mechanical_librarian.domain import (
     proposal_set,
     shadow_outcome,
 )
+from mechanical_librarian.domain.audiobook_corroboration import other_recording_asin
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     F46_AUDIOBOOK_IDENTITIES,
     F46_PASSING_AUTOMATIC_OPTIONS,
@@ -48,6 +50,7 @@ from mechanical_librarian.domain.field_effect import (
     SUPPORTED_DESTINATIONS,
     project_decision_value,
 )
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.human_decision import (
     RECORDED_ONLY_REASON,
     DecisionScope,
@@ -69,6 +72,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
     TargetField,
     TargetFieldState,
+    TargetSeries,
 )
 from mechanical_librarian.domain.proposal_set import (
     ProposalSet,
@@ -82,6 +86,7 @@ from mechanical_librarian.domain.rich_metadata_preview import (
 )
 from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
 from mechanical_librarian.domain.shadow_outcome import (
+    ShadowFieldOutcome,
     ShadowOutcomeSet,
 )
 from mechanical_librarian.domain.shadow_review import (
@@ -1462,7 +1467,8 @@ _KEPT_SERIES = {"name": "Example Cycle", "sequence": "1"}
             "add",
             ["Fantasy", "Mystery"],
             ["Fantasy", "Horror"],
-            None,
+            # Tidy and add removes names through the genre list (#1347).
+            "genres:add:audiobook_genres_replace",
         ),
         (
             "series",
@@ -1584,7 +1590,7 @@ _KEPT_SERIES = {"name": "Example Cycle", "sequence": "1"}
         "tags-add-keeps-every-member",
         "tags-add-drops-a-member",
         "tags-replace-drops-a-member",
-        "genres-add-drops-a-member",
+        "genres-add-drops-a-member-as-tidy",
         "series-add-drops-a-member",
         "series-add-beside-separate-accents",
         "isbn-same-book",
@@ -1847,7 +1853,8 @@ def test_audio_series_add_preserves_equivalent_existing_pair(name, sequence, ope
             )
 
 
-@pytest.mark.parametrize("destination", ("genres", "tags"))
+# Genres under add are tidied through the genre list instead (test_genre_tidy).
+@pytest.mark.parametrize("destination", ("tags",))
 @pytest.mark.parametrize("new_member", (False, True))
 def test_audio_taxonomy_add_retains_equivalent_incumbent(destination, new_member):
     current = ["SCIENCE FICTION & FANTASY"]
@@ -1889,7 +1896,7 @@ def test_audio_add_actual_preview_matches_effect_reconstruction(field, new_membe
         if new_member:
             current = (TargetSeries("Another Cycle", "3"),)
     else:
-        current = ("SCIENCE FICTION & FANTASY",)
+        current = ("SCIENCE FICTION",)
         providers = []
         for provider in report.providers:
             candidates = []
@@ -1907,7 +1914,7 @@ def test_audio_add_actual_preview_matches_effect_reconstruction(field, new_membe
                     )
                     for ordinal, value in enumerate(
                         (
-                            "Science Fiction & Fantasy",
+                            "Science Fiction",
                             *(["Mystery"] if new_member else []),
                         )
                     )
@@ -1960,7 +1967,9 @@ def test_audio_add_actual_preview_matches_effect_reconstruction(field, new_membe
     )
     preview = next(
         item
-        for item in compile_rich_metadata_preview(policy, report, proposal).fields
+        for item in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if item.field == field
     )
     assert preview.outcome == ("projected" if new_member else "no_op")
@@ -1977,6 +1986,7 @@ def test_audio_add_actual_preview_matches_effect_reconstruction(field, new_membe
         option + ":audiobook_" + field + "_" + operation,
         selected_candidate.value.to_data(),
         current,
+        genre_list=starter_genre_list(),
     )
     preview_value = preview.desired_value
     assert type(preview_value) is list or type(preview_value) is tuple
@@ -2035,7 +2045,7 @@ def test_audiosilo_complete_sets_survive_or_refuse_at_reopened_effect_boundary(
             if malformed == "authors" and not populated:
                 assert len(matching) == 1
                 assert _automatic_decision_value(
-                    matching[0], case, report, proposal, outcome
+                    matching[0], case, report, proposal, outcome, starter_genre_list()
                 ) == {"kind": "list", "value": ["Synthetic Author"]}
             else:
                 assert not matching
@@ -2048,9 +2058,9 @@ def test_audiosilo_complete_sets_survive_or_refuse_at_reopened_effect_boundary(
             assert not matching
             continue
         assert len(matching) == 1, field
-        value = _automatic_decision_value(matching[0], case, report, proposal, outcome)[
-            "value"
-        ]
+        value = _automatic_decision_value(
+            matching[0], case, report, proposal, outcome, starter_genre_list()
+        )["value"]
         assert (
             value
             == {
@@ -2375,6 +2385,7 @@ def test_final_author_target_precedes_lookup_and_normalization_authority(
                 report,
                 proposal,
                 ShadowOutcomeSet.from_json(raw_outcome),
+                starter_genre_list(),
             )
             is None
         )
@@ -2438,6 +2449,10 @@ def test_an_unsupported_policy_leaves_a_rich_field_unsupported():
     )
     assert explicit.reason_code == "unsupported_destination"
 
+
+# A title withheld so as not to lose the series abstains, which Attention lists
+# (`test_a_title_that_would_lose_the_series_asks_on_both_media`).
+_WITHHELD_TITLE = ("automatic", "abstention", "title_and_subtitle")
 
 _SERIES_STRIP: dict[str, Any] = {
     "title": "Saltmarsh: Saltmarsh Chronicles, Book 1",
@@ -2618,7 +2633,7 @@ def test_a_two_sided_series_losing_strip_is_asked(monkeypatch):
         source_subtitle=None,
     )
     title = _recording_outcomes(report, ("title_layout",))["title"]
-    assert _routing(title) == ("ask", "manual", "title_and_subtitle")
+    assert _routing(title) == _WITHHELD_TITLE
     # Without the guard the same strip is the qualified automatic replacement.
     monkeypatch.setattr(shadow_outcome, "title_strip_series_label", lambda *_args: None)
     assert _routing(_recording_outcomes(report, ("title_layout",))["title"]) == (
@@ -2642,7 +2657,7 @@ def test_a_wholly_enclosed_title_projects_as_at_the_base(title, monkeypatch):
 @pytest.mark.parametrize(
     "variant,routing",
     (
-        ("series_empty", ("ask", "manual", "title_and_subtitle")),
+        ("series_empty", _WITHHELD_TITLE),
         (
             "series_populated",
             (
@@ -2690,9 +2705,9 @@ _UNDERSCORE_STRIP: dict[str, Any] = {
 @pytest.mark.parametrize(
     "variant,routing",
     (
-        ("series_empty", ("ask", "manual", "title_and_subtitle")),
+        ("series_empty", _WITHHELD_TITLE),
         ("series_populated", _REPLACED_TITLE),
-        ("named_by_a_subtitle_label", ("ask", "manual", "title_and_subtitle")),
+        ("named_by_a_subtitle_label", _WITHHELD_TITLE),
     ),
 )
 def test_an_underscore_strip_deleting_an_unpreserved_series_label_is_asked(
@@ -2725,7 +2740,7 @@ def test_an_underscore_strip_deleting_an_unpreserved_series_label_is_asked(
 @pytest.mark.parametrize(
     "variant,routing",
     (
-        ("series_not_elected", ("ask", "manual", "title_and_subtitle")),
+        ("series_not_elected", _WITHHELD_TITLE),
         ("series_elected", _REPLACED_TITLE),
         ("series_populated", _REPLACED_TITLE),
     ),
@@ -2821,7 +2836,75 @@ def test_a_paired_layout_carries_the_stripped_series_label_to_its_subtitle(split
         )
         assert audiobook_title_subtitle_bundle((title, elsewhere)) is None
     else:
-        assert _routing(title) == ("ask", "manual", "title_and_subtitle")
+        assert _routing(title) == _WITHHELD_TITLE
+
+
+def _ebook_title(report: MetadataReport) -> ShadowFieldOutcome:
+    """Project an ebook's title outcome with Title layout Automatic."""
+    from mechanical_librarian.domain.metadata_policy import (
+        DEFAULT_OPTIONS,
+        OPTION_CATALOGUE,
+        MetadataPolicyProfile,
+        human_review_destinations,
+        resolve_policy,
+    )
+
+    destinations = {
+        name: "unsupported" if name == "explicit" else "ask"
+        for name in OPTION_CATALOGUE
+    }
+    destinations["title_layout"] = "automatic"
+    policy = resolve_policy(
+        MetadataPolicyProfile.create(
+            "Ebook title", dict(DEFAULT_OPTIONS), destinations
+        ),
+        report.target.library,
+    )
+    proposal = evaluate_report(
+        report, policy.resolved_id, human_review_destinations(policy)
+    )
+    case = ReviewCase.create(proposal, report)
+    outcome = ShadowOutcomeSet.create(
+        case,
+        decide_shadow_packet(ShadowReviewPacket.create(case, proposal, report)),
+        policy,
+        2,
+        report,
+        proposal,
+        media_kind="ebook",
+        genre_list=starter_genre_list(),
+    )
+    return next(value for value in outcome.outcomes if value.destination == "title")
+
+
+@pytest.mark.parametrize(
+    "current,series,disposition",
+    (
+        ("Example Title (Saga Book 2)", None, "abstention"),
+        ("Example Title (Saga Book 2)", "Saga", "candidate"),
+        ("Example Title (Unabridged)", None, "candidate"),
+    ),
+    ids=("series_empty", "series_populated", "no_series_label"),
+)
+def test_an_ebook_title_strip_losing_its_series_label_is_asked(
+    current, series, disposition, monkeypatch
+):
+    """An ebook's title loses a series label only where the series is kept
+    too, as an audiobook's does (#2992)."""
+    from tests.support.evidence_led_titles import isbn_title_report
+
+    report = isbn_title_report(
+        current=current,
+        titles=("Example Title",),
+        target_series=() if series is None else (TargetSeries(series, "2"),),
+    )
+    title = _ebook_title(report)
+    assert title.policy_option == "replace_target:isbn_creator_supported"
+    assert (title.policy_destination, title.disposition) == ("automatic", disposition)
+    assert (title.reason_code == "title_drops_series") is (disposition == "abstention")
+    # Without the guard, as at the base, every such strip was Automatic.
+    monkeypatch.setattr(shadow_outcome, "title_strip_series_label", lambda *_args: None)
+    assert _ebook_title(report).disposition == "candidate"
 
 
 @pytest.mark.parametrize(
@@ -2895,6 +2978,67 @@ def test_a_narrator_replacement_disjoint_from_the_files_own_cast_is_asked(
         )
         == automatic
     )
+
+
+@pytest.mark.parametrize(
+    "local,subtitle,asked",
+    (
+        ((), None, False),
+        (("Ilsa Brandt",), None, False),
+        (("Rory Sample, Ilsa Brandt",), None, False),
+        (("Rory Sample",), None, True),
+        (("Ilsa Brandt",), "Booktrack Edition", True),
+        # The words must be the edition's own name.
+        ((), "The Edition of 1900", False),
+        ((), "A Sea Story (booktrack edition)", True),
+        # Any title that names Booktrack is one of its own releases (#3079).
+        ((), "Booktrack Soundtrack Edition", True),
+        ((), "Booktrack-Edition", True),
+        ((), "Booktrack  Edition", True),
+        ((), "Booktrack", True),
+        ((), "Booktracker", False),
+    ),
+)
+def test_an_asin_of_another_version_of_the_recording_is_left_to_the_owner(
+    local, subtitle, asked
+):
+    """The record's cast or its title says it is not this file's version (#3059)."""
+    report = corroborated_audiobook_report(local_narrators=local, subtitle=subtitle)
+    asin = _recording_outcomes(report, ("asin",))["asin"]
+    assert _routing(asin) == (
+        ("ask", "manual", "preserve_exact:audiobook_asin_fill")
+        if asked
+        else ("automatic", "candidate", "preserve_exact:audiobook_asin_fill")
+    )
+
+
+@pytest.mark.parametrize("word,held", (("Booktrack", True), ("Booktracker", False)))
+def test_a_record_title_that_names_booktrack_is_another_version(word, held):
+    """The record's title counts as its subtitle does (#3079)."""
+    report = corroborated_audiobook_report()
+    record = audiobook_candidate(report.local_claims, title=f"Ember Tide: {word}")
+    observed = SimpleNamespace(
+        audio=report.audio,
+        target=report.target,
+        local_claims=report.local_claims,
+        providers=(SimpleNamespace(candidates=(record,)),),
+    )
+    assert other_recording_asin(cast("MetadataReport", observed), "B0SYNE7P1K") is held
+
+
+def test_another_version_holds_back_only_its_own_record_and_the_asin():
+    """No other record's ASIN and no other field waits for the owner (#3079)."""
+    report = corroborated_audiobook_report(subtitle="Booktrack", isbn="9780306406157")
+    outcomes = _recording_outcomes(report, ("asin", "isbn_form"))
+    assert _routing(outcomes["asin"])[0] == "ask"
+    assert _routing(outcomes["isbn"])[:2] == ("automatic", "candidate")
+    asin = next(
+        claim.value
+        for claim in report.providers[0].candidates[0].claims
+        if claim.kind is ClaimKind.ASIN
+    )
+    assert other_recording_asin(report, asin)
+    assert not other_recording_asin(report, "B000000000")
 
 
 @pytest.mark.parametrize(
@@ -3169,7 +3313,13 @@ def test_a_cast_repeating_a_member_in_two_spellings_is_never_written(destination
         for value in evaluate_report(report).results
         if value.destination.value == destination
     )
-    assert [value.value.value for value in result.alternatives] == [members]
+    # Audiobookshelf keeps the author the book has first and adds the other
+    # spelling after it, so the authors alternative is offered in that order
+    # (#2880); narrators keep the provider's order.
+    offered = (
+        members if destination == "narrators" else ("Seán Example", "Sean Example")
+    )
+    assert [value.value.value for value in result.alternatives] == [offered]
 
 
 @pytest.mark.parametrize(

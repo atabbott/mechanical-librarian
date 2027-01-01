@@ -35,6 +35,7 @@ from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
 )
 from mechanical_librarian.adapters.persistence.regeneration_notice import (
+    GENRES_ADD_TIDIES_FROM,
     SQLiteRegenerationNoticeStore,
 )
 from mechanical_librarian.application.catalogue import CatalogueEntry
@@ -266,18 +267,41 @@ def test_the_notice_counts_its_first_new_cases_and_a_second_regeneration_superse
             _CONFIGURED
         ) == RegenerationNotice(2, 2, _SECOND_FINISHED, 0, 1, 0, False)
 
-        # Negative control: a field with nothing to answer on is not asked
-        # again in the notice's count (contract R1), read on the derived fact.
+        # A field with nothing to choose from is asked again in the notice's
+        # count only where a write was lost (contract R1, #3013), read on the
+        # derived fact.
         connection = store.repository._connection
         connection.execute(
             "UPDATE review_case_field_facts SET has_owner_decision_actions=0 "
             "WHERE review_case_id=? AND destination='title'",
             (first_case,),
         )
-        notice = _notices(store).read_regeneration_notice(_CONFIGURED)
-        assert notice is not None and notice.asked_again == 0
+        for outcome, asked in (("target_changed", 1), ("question_changed", 0)):
+            _overwrite_outcome(connection, first_case, outcome)
+            notice = _notices(store).read_regeneration_notice(_CONFIGURED)
+            assert notice is not None and notice.asked_again == asked
     finally:
         store.close()
+
+
+def _overwrite_outcome(
+    connection: sqlite3.Connection, case_id: str, outcome: str
+) -> None:
+    """The title's check on one case with another outcome, which no writer can
+    leave behind it."""
+    guards = connection.execute(
+        "SELECT name,sql FROM sqlite_schema WHERE type='trigger' "
+        "AND tbl_name='carry_outcomes'"
+    ).fetchall()
+    for name, _ in guards:
+        connection.execute("DROP TRIGGER " + name)
+    connection.execute(
+        "UPDATE carry_outcomes SET outcome=? WHERE review_case_id=? "
+        "AND destination='title'",
+        (outcome, case_id),
+    )
+    for _, sql in guards:
+        connection.execute(sql)
 
 
 def _discovery(store: OwnerStore, at: int) -> Any:
@@ -1178,3 +1202,69 @@ def test_the_notice_lists_what_each_upgrade_since_the_dismissal_reset(
     assert _dismiss(path, *_latest_run(path))
     _start_again(path)
     assert _reset_listed(path) == ()
+
+
+# --- What the run changed the meaning of (#1347) -------------------------------
+
+
+def _genres_store(path: Path, option: str) -> tuple[str, str]:
+    """A store whose library sends genres to Automatic under `option`, at the
+    derived version before Tidy and add; returns its configured library."""
+    from tests.support.genre_reports import genre_report, publish_genre_case
+
+    report = genre_report()
+    repository = open_repository(path)
+    try:
+        publish_genre_case(repository, report, options={"genres": option})
+    finally:
+        repository.close()
+    assert (
+        rewrite(
+            path,
+            "UPDATE ledger_meta SET derived_version=?",
+            (GENRES_ADD_TIDIES_FROM - 1,),
+        )
+        == 1
+    )
+    return report.target.connection, report.target.library
+
+
+def _changed(path: Path, configured: frozenset[tuple[str, str]]) -> tuple[str, ...]:
+    repository = open_repository(path, create=False)
+    try:
+        notice = repository.regeneration_notice_store().read_regeneration_notice(
+            configured
+        )
+    finally:
+        repository.close()
+    assert notice is not None
+    return notice.changed_options
+
+
+@pytest.mark.parametrize("option", ("add", "fill_empty", "replace"))
+def test_the_notice_names_tidy_and_add_for_a_library_that_sends_it_to_automatic(
+    tmp_path: Path, option: str
+) -> None:
+    """An upgrade that crosses the version from which Add missing values for
+    genres is Tidy and add names it, for a configured library whose genres
+    are on that option with Automatic deciding them, through the saved policy
+    where it has no stored resolution yet; Fill only and Replace name nothing,
+    nor does a library the settings no longer name. Once the
+    owner dismisses it, a later upgrade that crosses nothing names none."""
+    path = tmp_path / "application.sqlite3"
+    library = _genres_store(path, option)
+    outcome = regenerate_derived(
+        SQLiteRegenerationStore(path, lambda: _FIRST_FINISHED),
+        retire_pending=False,
+        configuration=_store_mode,
+    )
+    assert outcome.kind == "regenerated", outcome
+    expected = ("genres_add_tidies",) if option == "add" else ()
+    assert _changed(path, frozenset({library})) == expected
+    # A library none of whose books was proposed since the save has no
+    # stored resolution; it follows the saved policy, as preparation does.
+    assert _changed(path, frozenset({(library[0], "newly-added")})) == expected
+    assert _changed(path, frozenset()) == ()
+    assert _dismiss(path, *_latest_run(path))
+    _regenerate(path, _SECOND_FINISHED)
+    assert _changed(path, frozenset({library})) == ()

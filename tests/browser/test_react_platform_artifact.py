@@ -9,7 +9,7 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 import pytest
@@ -47,9 +47,9 @@ from tests.browser.fidelity_cohort import (
     synthetic_preview,
     synthetic_preview_key,
 )
-from tests.browser.test_review_browser import _FOCUSED, _POLICY_MID_WORD, _TWO_FRAMES
 from tests.browser.text_size import set_root_text
 from tests.support.cover_images import synthetic_image
+from tests.support.page_measures import _FOCUSED, _POLICY_MID_WORD, _TWO_FRAMES
 from tests.support.widened_text import _ROW_PROMISES, _WIDER_TEXT
 
 # The outcome the review controller renders when a decision request is lost
@@ -474,7 +474,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                         (390, 844, "compact"),
                     ):
                         page.set_viewport_size({"width": width, "height": height})
-                        if name == "activity-labels":
+                        if name == "activity-progress":
                             expect(
                                 page.get_by_role("region", name="Source retries")
                                 .get_by_text("Waiting to retry", exact=True)
@@ -519,13 +519,18 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     // A silent [] for a missing rail would make this assertion
                     // pass without measuring anything.
                     if (!rail) return [['.library-works', 'is missing', 0, 0, 0, 0]]
+                    const lensControls = [...rail.querySelectorAll('.lenses, .library-lens-picker')]
+                    if (!lensControls.length) return [['lenses', 'are missing', 0, 0, 0, 0]]
+                    // A selected compact work intentionally hides the whole index.
+                    if (!rail.getClientRects().length) return []
                     const box = rail.getBoundingClientRect()
                     const style = getComputedStyle(rail)
                     const left = box.left + parseFloat(style.paddingLeft)
                     const right = box.right - parseFloat(style.paddingRight)
                     // Lenses scroll sideways inside their own row, so the row,
                     // not each lens, must stay within the panel's border.
-                    const lenses = rail.querySelector('.lenses')?.getBoundingClientRect()
+                    const lensControl = lensControls.find(node => node.getClientRects().length)
+                    const lenses = lensControl?.getBoundingClientRect()
                     const lensOverrun = !lenses || lenses.left < box.left || lenses.right > box.right
                         ? [['lenses', 'overrun the panel', 0, 0, 0, 0]] : []
                     return lensOverrun.concat([...rail.querySelectorAll(
@@ -802,12 +807,21 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     before_entry += 2
             if path.startswith("/policy"):
                 section = path.rsplit("=", 1)[-1]
-                expect(page.locator(f"#policy-{section}")).to_be_focused()
                 expect(
-                    page.get_by_role("navigation", name="Policy chapters").locator(
-                        "button[aria-current='page']"
+                    page.locator(
+                        "#policy-heading"
+                        if section == "identity"
+                        else f"#policy-{section}"
                     )
-                ).to_have_count(1)
+                ).to_be_focused()
+                expect(
+                    page.get_by_role("combobox", name="Policy section")
+                ).to_have_text(
+                    "Additional fields" if section == "unsupported" else section.title()
+                )
+                expect(
+                    page.get_by_role("navigation", name="Policy chapters")
+                ).to_be_hidden()
                 assert page.url.endswith(path), f"{path} restored as {page.url}"
                 if section == "unsupported":
                     # The setting note wraps whole and never pushes an
@@ -854,6 +868,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             if path == "/activity":
                 stage[0] = "activity:compact-initial-geometry"
                 expect(page.locator(".cm-page-heading")).to_be_focused()
+                page.get_by_role("button", name="Progress", exact=True).click()
                 recovery = page.get_by_role("region", name="Source retries")
                 expected_recovery = {
                     "Waiting to retry": "2 sources",
@@ -888,6 +903,8 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     recovery.get_by_role("button", name="Retry", exact=False).count()
                     == 0
                 )
+                capture_visual_proof("activity-progress")
+                page.get_by_role("button", name="Events", exact=True).click()
                 activity_ledger = page.locator(".cm-activity-ledger")
                 prior_viewport = page.viewport_size
                 assert prior_viewport is not None
@@ -899,6 +916,14 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     assert page.viewport_size == {"width": 320, "height": 844}
                     page.evaluate("() => window.scrollTo(0, 0)")
                     heading = page.locator(".cm-page-heading")
+                    # Compact reading order stays in document order: title,
+                    # view switch, then current status, without overlap.
+                    header_boxes = heading.locator(":scope > *").evaluate_all(
+                        "nodes => nodes.map(node => { const b = node.getBoundingClientRect(); return {top: b.top, bottom: b.bottom}; })"
+                    )
+                    assert len(header_boxes) == 3
+                    assert header_boxes[0]["bottom"] <= header_boxes[1]["top"]
+                    assert header_boxes[1]["bottom"] <= header_boxes[2]["top"]
                     ledger_heading = ledger.locator(".cm-activity-ledger-heading")
                     controls = ledger.locator(".cm-activity-tools")
                     filters = controls.locator(".cm-activity-filters")
@@ -954,14 +979,23 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     assert settings_box["x"] + settings_box["width"] <= (
                         navigation_box["x"] + navigation_box["width"]
                     )
+                    # A connection that needs the owner's attention comes
+                    # first even on a narrow phone. The history still fits
+                    # its window once the owner reaches it.
                     assert (
                         heading_box["y"]
+                        < notice_box["y"]
                         < ledger_heading_box["y"]
                         < controls_box["y"]
                         < first_row_box["y"]
-                        < notice_box["y"]
                     ), state
-                    assert first_row_box["y"] < 844, state
+                    assert notice_box["y"] >= 0, state
+                    assert notice_box["y"] + notice_box["height"] <= 844, state
+                    ledger_heading.evaluate(
+                        "node => node.scrollIntoView({block: 'start'})"
+                    )
+                    first_row_box = first_row.bounding_box()
+                    assert first_row_box is not None
                     assert (
                         min(first_row_box["y"] + first_row_box["height"], 844)
                         - max(first_row_box["y"], 0)
@@ -1272,7 +1306,9 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                         page.get_by_role("button", name=wanted_control).click()
                     for width in (1440, 1024, 390):
                         page.set_viewport_size({"width": width, "height": 900})
+                        page.get_by_role("button", name="Progress", exact=True).click()
                         expect(recovery).to_be_visible()
+                        page.get_by_role("button", name="Events", exact=True).click()
                         assert (
                             page.evaluate("() => document.documentElement.scrollWidth")
                             <= width
@@ -1317,6 +1353,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 assert page.evaluate(
                     "() => matchMedia('(prefers-reduced-motion: reduce)').matches"
                 )
+                page.get_by_role("button", name="Progress", exact=True).click()
                 assert (
                     recovery.evaluate("node => getComputedStyle(node).animationName")
                     == "none"
@@ -1341,6 +1378,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     .get_by_role("checkbox")
                 )
                 spoken.check()
+                page.get_by_role("button", name="Events", exact=True).click()
                 page.get_by_role("heading", name="Events", exact=True).wait_for()
                 page.get_by_label("Search activity").wait_for()
                 for width, height in ((1440, 900), (390, 844)):
@@ -1398,6 +1436,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 )
                 # The history controls above refetch Activity without changing
                 # its consent basis, so the reviewed draft and its tick survive.
+                page.get_by_role("button", name="Write permissions", exact=True).click()
                 expect(page.locator(".activity-consent-library")).to_have_count(3)
                 expect(spoken).to_be_checked()
                 expect(
@@ -1485,6 +1524,8 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 evidence_toggle.click()
                 panel = comparison.locator(".cover-choice > .choice-evidence")
                 expect(panel).to_have_count(1)
+                # It opens with a brief movement (#1517), so measure it at rest.
+                page.evaluate(_FINITE_MOTION_SETTLED)
                 inset = panel.evaluate(
                     """node => {
                       const frame = node.parentElement.getBoundingClientRect();
@@ -1691,7 +1732,12 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         assert "Subtitle" in automatic_context
         assert "Series" not in automatic_context
         genres.click()
-        expect(page.get_by_role("button", name=re.compile(r"^Genres"))).to_be_focused()
+        # Within the filmstrip: Library's view switch has a Genres button too.
+        expect(
+            page.locator(".field-filmstrip").get_by_role(
+                "button", name=re.compile(r"^Genres")
+            )
+        ).to_be_focused()
         assert [
             label.splitlines()[0]
             for label in page.locator(".field-filmstrip button").all_inner_texts()
@@ -1762,23 +1808,23 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         expect(page.locator(".attention-rail")).to_be_visible()
         expect(
             page.locator(".attention-rail .attention-queue-copy b").first
-        ).to_have_text("Title · This field needs your choice.")
+        ).to_have_text("Title")
         assert (
             0
             == page.locator(".attention-rail")
             .get_by_text("Conflicting retained evidence", exact=True)
             .count()
         )
-        expect(page.locator(".library-works")).to_be_visible()
+        expect(page.locator(".library-works")).to_have_count(0)
         expect(page.locator(".workspace-detail")).to_be_visible()
         assert (
             page.locator(".library-workspace").evaluate(
                 "node => getComputedStyle(node).gridTemplateColumns.split(' ').length"
             )
-            == 3
+            == 2
         )
         page.locator(".attention-rail header button").click()
-        assert page.locator(".library-work-row").count() == 6
+        expect(page.locator(".library-work-row")).to_have_count(6)
         page.locator(".library-work-row").first.get_by_text(
             "Mara Venn", exact=False
         ).wait_for()
@@ -1854,7 +1900,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         expect(page.locator(".library-work-row")).to_have_count(6)
         page.get_by_role("button", name="Next \u2192").click()
         page.get_by_text("Unicode shelves:", exact=False).wait_for()
-        assert page.locator(".library-work-row").count() == 6
+        expect(page.locator(".library-work-row")).to_have_count(6)
         page.get_by_text("Page 2", exact=False).wait_for()
         # A published work with no review case still opens, and says so.
         page.get_by_text("Pre-admission observation", exact=True).click()
@@ -1945,7 +1991,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         page.get_by_text("Catalogue-only work", exact=True).wait_for()
         page.evaluate("() => { document.body.tabIndex = -1; document.body.focus(); }")
         assert page.evaluate("() => document.activeElement === document.body")
-        for _ in range(21):
+        for _ in range(22):
             page.keyboard.press("Tab")
             if page.evaluate("() => document.activeElement.matches('.lenses a')"):
                 break
@@ -2032,33 +2078,20 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         page.get_by_role("button", name="Attention 5 works").click()
         expect(page.locator(".attention-rail")).to_be_visible()
         expect(page.locator(".library-works")).to_be_hidden()
-        expect(page.locator(".workspace-detail")).to_be_visible()
+        expect(page.locator(".workspace-detail")).to_be_hidden()
         assert (
             page.locator(".attention-rail").evaluate(
                 "node => getComputedStyle(node).position"
             )
-            == "fixed"
+            == "static"
         )
 
         def attention_rail_clears_masthead() -> None:
-            # Visibility does not wait for the fixed rail's `top` calculation.
-            # Take both measurements in one browser-side layout snapshot after
-            # the masthead-to-rail clearance reaches its accepted layout state.
-            snapshot = page.wait_for_function(
-                """() => {
-                  const masthead = document.querySelector('.masthead')
-                  const rail = document.querySelector('.attention-rail')
-                  if (masthead === null || rail === null) return false
-                  const mastheadBottom = masthead.getBoundingClientRect().bottom
-                  const railY = rail.getBoundingClientRect().y
-                  return railY >= mastheadBottom + 8 ? [railY, mastheadBottom] : false
-                }"""
-            ).json_value()
-            assert type(snapshot) is list and len(snapshot) == 2
-            rail_y, masthead_bottom = snapshot
-            assert type(rail_y) in {int, float}
-            assert type(masthead_bottom) in {int, float}
-            assert rail_y >= masthead_bottom + 8
+            heading = page.locator(".attention-rail h2")
+            expect(heading).to_be_in_viewport()
+            assert heading.evaluate(
+                "node => node.getBoundingClientRect().top >= document.querySelector('.masthead').getBoundingClientRect().bottom - 1"
+            )
 
         attention_rail_clears_masthead()
         capture_visual_proof("library-attention-rail")
@@ -2068,7 +2101,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             page.locator(".attention-rail").evaluate(
                 "node => getComputedStyle(node).position"
             )
-            == "fixed"
+            == "static"
         )
         # A masthead grown to 140 px is under a sixth of this 900 px window,
         # so it still sticks and the rail must clear its new height.
@@ -2188,7 +2221,9 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             )
             assert fit == {"lines": 1, "overflow": 0, "inside": True}, (more_width, fit)
         compact_genres.click()
-        revealed_genres = page.get_by_role("button", name=re.compile(r"^Genres"))
+        revealed_genres = page.locator(".field-filmstrip").get_by_role(
+            "button", name=re.compile(r"^Genres")
+        )
         expect(revealed_genres).to_be_focused()
         page.wait_for_timeout(500)
         rail_box = page.locator(".field-filmstrip").bounding_box()
@@ -2206,13 +2241,23 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         expect(page.locator("#choice-evidence-current")).to_be_visible()
         # A guarded field with no recorded change has no library card (#1519).
         expect(page.locator(".field-apply-context")).to_have_count(0)
+        questions = page.get_by_role("navigation", name="Question navigation")
+        expect(questions).to_be_visible()
+        expect(
+            questions.get_by_role("button", name="Next question", exact=True)
+        ).to_be_visible()
+        # Revealing an omitted field focuses it; selecting it leaves the queue's
+        # question controls behind while keeping the full work available.
+        revealed_genres.click()
+        expect(revealed_genres).to_have_attribute("aria-current", "true")
+        expect(questions).to_have_count(0)
         assert page.get_by_role("button", name="Previous").count() == 0
         assert page.get_by_role("button", name="Next").count() == 0
-        # One toolbar in both states, the Library title's Works, Covers,
-        # Duplicates, Names and File health switch (#1337, #1342, #1522, #1343)
-        # beside the Attention toggle and Keys; Back to works leads the workspace
-        # (#1284). The closed key list's button is not shown.
-        expect(page.locator(".library-header button:visible")).to_have_count(7)
+        # The phone has one view picker beside Library, then Attention and
+        # Keys; Back to works leads the workspace. Desktop segments are hidden.
+        expect(page.locator(".library-header button:visible")).to_have_count(2)
+        expect(page.get_by_role("combobox", name="Library view")).to_have_value("works")
+        expect(page.get_by_role("group", name="Library views")).to_be_hidden()
         expect(
             page.locator(".library-header .library-title").get_by_role(
                 "heading", level=1, name="Library", exact=True
@@ -2221,14 +2266,15 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         expect(
             page.locator(".library-workspace > .compact-workspace-back:first-child")
         ).to_be_visible()
-        expect(page.get_by_role("button", name="Back to works")).to_be_visible()
+        expect(page.get_by_role("button", name="Back to Attention")).to_be_visible()
         for control in (
             page.locator(".library-header button:visible").all()
             + page.locator(".compact-workspace-back").all()
         ):
             assert control.bounding_box()["height"] >= 44
-        page.get_by_role("button", name="Back to works").click()
-        expect(page.locator(".library-works")).to_be_visible()
+        page.get_by_role("button", name="Back to Attention").click()
+        expect(page.locator(".attention-rail")).to_be_visible()
+        expect(page.locator(".library-works")).to_have_count(0)
         expect(page.locator(".workspace-detail")).to_be_hidden()
         # Evidence and History are read-only per-work diagnostics. Library
         # remains the only decision surface, and owns the exact route back.
@@ -2646,11 +2692,10 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         page.go_back()
         page.get_by_role("heading", name="Works", exact=True).wait_for()
         for control in page.locator(
-            ".lenses a, .library-pager button, .library-work-row"
+            ".library-lens-picker select, .library-pager button, .library-work-row"
         ).all():
             assert control.bounding_box()["height"] >= 44
-        for lens in page.locator(".lenses a").all():
-            assert lens.bounding_box()["width"] >= 44
+        expect(page.get_by_role("combobox", name="Filter works")).to_be_visible()
         compact_title = (
             page.locator(".library-work-row")
             .filter(has_text=LONG_TITLE)
@@ -2679,9 +2724,9 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         stage[0] = "policy:chapters-and-preview"
         page.get_by_role("link", name="Policy", exact=True).click()
         page.get_by_role("heading", name="Library policy").wait_for()
-        page.get_by_role("navigation", name="Policy chapters").get_by_role(
-            "button", name="Curation"
-        ).click()
+        section_picker = page.get_by_role("combobox", name="Policy section")
+        section_picker.click()
+        page.get_by_role("option", name="Curation").click()
         expect(page.locator("#policy-curation")).to_be_focused()
         assert page.evaluate(_SHORT_SUMMARIES) == []
         cover_policy = page.get_by_role("region", name="Cover")
@@ -2729,9 +2774,8 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         )
         cover_help.get_by_text("What this changes", exact=True).click()
         capture_visual_proof("policy-cover")
-        page.get_by_role("navigation", name="Policy chapters").get_by_role(
-            "button", name="Identity"
-        ).click()
+        section_picker.click()
+        page.get_by_role("option", name="Identity").click()
         expect(page.locator("#policy-identity")).to_be_focused()
         subtitle_policy = page.get_by_role("region", name="Subtitle", exact=True)
         expect(subtitle_policy.get_by_role("button", name="Automatic")).to_be_enabled()
@@ -2743,7 +2787,20 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         page.locator(".cm-finish-tray").get_by_text(
             "Draft matches the active policy", exact=True
         ).wait_for()
+        expect(
+            page.get_by_role("region", name="Active Automatic policy")
+        ).to_be_visible()
+        expect(
+            page.get_by_text("1 of 14 field rules uses Automatic in the active policy.")
+        ).to_be_visible()
+        expect(
+            page.get_by_role("link", name="Review write permissions in Activity")
+        ).to_have_attribute("href", re.compile(r"/activity.*#activity-consent$"))
         page.locator(".cm-policy-mode summary").click()
+        page.get_by_role("button", name="Review return to Automatic").click()
+        return_review = page.get_by_role("region", name="Review return to Automatic")
+        expect(return_review.get_by_text("Resume automatic decisions?")).to_be_visible()
+        return_review.get_by_role("button", name="Cancel", exact=True).click()
         page.get_by_text(
             "Preview records what Automatic would do. Nothing is decided or written.",
             exact=True,
@@ -3149,49 +3206,11 @@ _FOCUS_ON_BODY = (
     "() => document.activeElement === null || document.activeElement === document.body"
 )
 
-# Each remedy link reads as part of its own entry -- on its sentence's line or
-# the line after it, never nearer the next entry -- and every entry is spaced
-# from the next by the same measured text gap, link or none (#1282 R3 F5).
+# The compact status and account recovery links retain distinct, non-overlapping
+# touch targets when text wraps (#3058).
 _THROTTLE_ENTRY_LAYOUT = """() => {
-  const textBox = (node) => {
-    let top = Infinity, bottom = -Infinity;
-    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-      if (!text.data.trim()) continue;
-      const range = document.createRange();
-      range.selectNodeContents(text);
-      for (const rect of range.getClientRects())
-        if (rect.width > 0) {
-          top = Math.min(top, rect.top);
-          bottom = Math.max(bottom, rect.bottom);
-        }
-    }
-    return { top, bottom };
-  };
-  const rows = [...document.querySelectorAll('.provider-throttle-notice li')].map(item => {
-    const link = item.querySelector('a');
-    return {
-      name: item.querySelector('strong').textContent.trim(),
-      sentence: textBox(item.querySelector(':scope > span')),
-      link: link && textBox(link),
-      all: textBox(item),
-      line: parseFloat(getComputedStyle(item.querySelector(':scope > span')).lineHeight),
-      // A wrapped link is a target on every line it occupies.
-      target: link && Math.min(...[...link.getClientRects()].map(rect => rect.height)),
-    };
-  });
+  const links = [...document.querySelectorAll('.settings-source-status, .settings-source-recovery a')];
   const found = [];
-  rows.forEach((row, index) => {
-    if (!row.link) return;
-    const own = Math.max(0, row.link.top - row.sentence.bottom);
-    const next = rows[index + 1];
-    const toNext = next ? next.all.top - row.link.bottom : Infinity;
-    if (own > row.line / 2 || own >= toNext)
-      found.push(`${row.name} its link is ${Math.round(own)}px below it and ` +
-        `${Math.round(toNext)}px above the next entry`);
-  });
-  // No two entries' padded link targets share a point (#1367 R13).
-  const links = [...document.querySelectorAll('.provider-throttle-notice li a')];
   links.forEach((link, index) => {
     for (const other of links.slice(index + 1))
       for (const a of link.getClientRects())
@@ -3199,18 +3218,14 @@ _THROTTLE_ENTRY_LAYOUT = """() => {
           const across = Math.min(a.right, b.right) - Math.max(a.left, b.left);
           const down = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
           if (across > 0 && down > 0)
-            found.push(`"${link.textContent}" overlaps "${other.textContent}" by ` +
-              `${Math.round(across)}x${Math.round(down)}px`);
+            found.push('Source recovery targets overlap');
         }
   });
-  const gaps = rows.slice(1).map((row, index) => row.all.top - rows[index].all.bottom);
-  if (gaps.length && Math.max(...gaps) - Math.min(...gaps) > rows[0].line * 0.15)
-    found.push(`entries are spaced unevenly: ${gaps.map(Math.round)}`);
-  return {
-    found,
-    targets: rows.filter(row => row.link).map(row => [row.name, row.target]),
-  };
+  return { found, targets: links.map(link => [
+    link.textContent, Math.min(...[...link.getClientRects()].map(rect => rect.height))
+  ]) };
 }"""
+
 
 # A retry time and its meridiem never wrap apart. With `sweep`, each entry is
 # narrowed step by step so every line break position is tried (#1282 R3 F8).
@@ -3231,9 +3246,9 @@ _TIME_TOGETHER = """(sweep) => {
           found.add(`"${match[0]}" wraps apart in ${span.querySelector('strong').textContent}`);
       }
   };
-  for (const span of document.querySelectorAll('.provider-throttle-notice li > span')) {
+  for (const span of document.querySelectorAll('.settings-source-recovery p:has(strong)')) {
     if (!sweep) { check(span); continue; }
-    const item = span.closest('li');
+    const item = span;
     // Narrower than the time itself, any break is the only way to fit it.
     const floor = Math.max(0, ...[...span.textContent.matchAll(
       /\\d{1,2}[:.]\\d{2}(?:\\s*[AaPp]\\.?\\s?[Mm]\\.?)?/g)].map(match => {
@@ -3273,7 +3288,7 @@ _REMEDY_RING = """() => {
   };
   const found = [];
   const contrasts = [];
-  for (const link of document.querySelectorAll('.provider-throttle-notice li a')) {
+  for (const link of document.querySelectorAll('.settings-source-status, .settings-source-recovery a')) {
     link.focus({ focusVisible: true });
     const ring = [link, ...link.querySelectorAll('*')].find(node => {
       const style = getComputedStyle(node);
@@ -3285,7 +3300,7 @@ _REMEDY_RING = """() => {
     }
     const style = getComputedStyle(ring);
     const reach = parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth);
-    const item = link.closest('li');
+    const item = link.parentElement;
     const words = [];
     const walker = document.createTreeWalker(item, NodeFilter.SHOW_TEXT);
     for (let text = walker.nextNode(); text; text = walker.nextNode())
@@ -3308,7 +3323,7 @@ _REMEDY_RING = """() => {
       }
     }
     contrasts.push([link.textContent, contrast(style.outlineColor,
-      getComputedStyle(link.closest('.provider-throttle-notice')).backgroundColor)]);
+      getComputedStyle(link.closest('.provider-throttle-notice, .settings-source-recovery')).backgroundColor)]);
   }
   document.activeElement?.blur();
   return { found, contrasts };
@@ -3330,7 +3345,7 @@ _RETRY_OUTCOME = """() => {
     ink: getComputedStyle(document.body).color,
     line: parseFloat(style.lineHeight),
     distance: box.top - button.parentElement.getBoundingClientRect().bottom,
-    aboveList: box.top < notice.querySelector('ul').getBoundingClientRect().top,
+    aboveList: box.top < notice.querySelector('.settings-source-status').getBoundingClientRect().top,
   };
 }"""
 
@@ -3419,30 +3434,60 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
         page = browser.new_page(viewport={"width": 1440, "height": 900}, locale="en-US")
         page.route("**/*", fulfill)
         page.goto("https://react-platform.invalid/library?lens=all")
+        cue = page.get_by_role("button", name=re.compile("View source details"))
+        expect(cue).to_contain_text("10,215 lookups delayed")
+        for width in (1440, 390, 320):
+            page.set_viewport_size({"width": width, "height": 900})
+            cue.click()
+            sources = page.get_by_role("region", name="Source lookups", exact=True)
+            expect(sources.get_by_role("listitem")).to_have_count(4)
+            expect(sources.get_by_role("heading")).to_be_focused()
+            expect(sources.get_by_role("heading")).to_be_in_viewport()
+            assert sources.get_by_role("listitem").first.evaluate(
+                """node => {
+                    const row = node.getBoundingClientRect();
+                    const panel = node.closest('.preparation-popover').getBoundingClientRect();
+                    return row.top >= panel.top && row.bottom <= panel.bottom;
+                }"""
+            )
+            expect(sources.get_by_role("button", name="Retry now")).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(cue).to_be_focused()
+            assert page.evaluate("() => document.documentElement.scrollWidth") <= width
+        # A short viewport makes the masthead static. Opening the still-visible
+        # Library cue must bring its popover heading back from above the viewport.
+        page.set_viewport_size({"width": 390, "height": 400})
+        expect(page.locator("html")).to_have_attribute("data-masthead", "static")
+        cue.evaluate(
+            "node => scrollTo(0, scrollY + node.getBoundingClientRect().top - 80)"
+        )
+        assert (
+            page.locator(".masthead").evaluate(
+                "node => node.getBoundingClientRect().bottom"
+            )
+            < 0
+        )
+        expect(cue).to_be_in_viewport()
+        cue.click()
+        heading = page.get_by_role("heading", name="Source lookups", exact=True)
+        expect(heading).to_be_focused()
+        expect(heading).to_be_in_viewport(ratio=1)
+        assert heading.evaluate(
+            "node => { const b = node.getBoundingClientRect(); return node.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)); }"
+        )
+        page.keyboard.press("Escape")
+        expect(cue).to_be_focused()
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.goto("https://react-platform.invalid/settings?group=providers")
         notice = page.get_by_role("region", name="Source lookups waiting to retry")
-        entries = notice.get_by_role("listitem")
-        expect(entries).to_have_count(3)
-        expect(entries.nth(0)).to_contain_text(
-            "Google Books · Synthetic ebooks: Limiting requests. "
-            "214 lookups waiting. Next automatic retry "
+        expect(notice.get_by_role("listitem")).to_have_count(0)
+        source_status = notice.get_by_role(
+            "link", name="Metadata sources 3 need you · 1 retrying"
         )
-        # The burst resets on the next day, so the time names the day.
-        expect(entries.nth(0).locator(":scope > span")).to_have_text(
-            re.compile(r"Next automatic retry [^.]+, [^.]+\.$")
-        )
-        expect(entries.nth(1)).to_contain_text(
-            "Hardcover · Synthetic ebooks: Refused the API key. "
-            "1 lookup waiting. Retried once the source answers another lookup. "
-            "Otherwise fix the source, then retry."
-        )
-        expect(entries.nth(2)).to_contain_text(
-            "Open Library · Synthetic audiobooks with a long library name: Did "
-            "not answer. 10,000 lookups waiting. No automatic retry remains."
-        )
-        expect(
-            entries.nth(1).get_by_role("link", name="Check the source’s API key")
-        ).to_have_attribute("href", "/settings?group=providers")
-        expect(entries.nth(2).get_by_role("link")).to_have_count(0)
+        expect(source_status).to_be_visible()
+        expect(page.get_by_text(re.compile("214 lookups waiting"))).to_be_visible()
+        expect(page.get_by_text(re.compile("1 lookup waiting"))).to_be_visible()
+        expect(page.get_by_text(re.compile("10,000 lookups waiting"))).to_be_visible()
         status = notice.get_by_role("status")
         alert = notice.get_by_role("alert")
         expect(status).to_have_text("")
@@ -3498,7 +3543,7 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
 
         # The remedy opens Settings at Metadata sources, which carries the same
         # notice and no generation number.
-        entries.nth(0).get_by_role("link", name="Add a Google Books API key").click()
+        source_status.click()
         page.wait_for_url("**/settings?group=providers")
         expect(notice).to_be_visible()
         expect(notice.get_by_role("button", name="Retry now")).to_be_visible()
@@ -3514,8 +3559,14 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
         for attempt in range(5):
             for via in ("remedy", "nav"):
                 page.goto("https://react-platform.invalid/library?lens=all")
+                page.get_by_role(
+                    "button", name=re.compile("View source details")
+                ).click()
+                source_entries = page.get_by_role(
+                    "region", name="Source lookups", exact=True
+                ).get_by_role("listitem")
                 link = (
-                    entries.nth(1).get_by_role("link")
+                    source_entries.nth(1).get_by_role("link")
                     if via == "remedy"
                     else page.get_by_role("navigation").get_by_role(
                         "link", name="Settings", exact=True
@@ -3541,9 +3592,9 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
                 color_scheme="dark" if dark else "light",
                 reduced_motion="reduce" if dark else "no-preference",
             )
-            for route in ("/library?lens=all", "/settings?group=providers"):
+            for route in ("/settings?group=providers",):
                 page.goto(f"https://react-platform.invalid{route}")
-                expect(entries).to_have_count(3)
+                expect(source_status).to_be_visible()
                 expect(page.locator("html")).to_have_attribute("data-theme", scheme)
                 for width in (1440, 1100, 884, 761, 760, 390, 320):
                     page.set_viewport_size({"width": width, "height": 900})
@@ -3554,8 +3605,8 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
                     failures = [
                         failure
                         for selector in (
-                            ".provider-throttle-notice li",
-                            ".provider-throttle-notice li > span",
+                            ".settings-source-recovery",
+                            ".settings-source-recovery p:has(strong)",
                             ".provider-throttle-notice a",
                             ".provider-throttle-retry button",
                             ".provider-throttle-retry small",
@@ -3593,24 +3644,22 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
                             full_page=True,
                         )
 
-        # With 200% root text the links wrap; each line's ring still crosses
-        # no neighbouring word, in either theme, and nothing scrolls sideways.
+        # At 200% root text the compact link retains its target and focus ring,
+        # and inline recovery stays within the phone viewport.
         widened = False
         for dark in (False, True):
             page.emulate_media(color_scheme="dark" if dark else "light")
-            page.goto("https://react-platform.invalid/library?lens=all")
-            expect(entries).to_have_count(3)
+            page.goto("https://react-platform.invalid/settings?group=providers")
+            expect(source_status).to_be_visible()
             set_root_text(page, "200%")
             for width in (390, 320):
                 page.set_viewport_size({"width": width, "height": 900})
                 where = f"{'dark' if dark else 'light'} 200% text at {width}px"
                 settled = page.evaluate(_REMEDY_LINKS_SETTLED)
                 assert settled is not None, f"{where}: the remedy links never settled"
-                wrapped = page.locator(".provider-throttle-notice li a").evaluate_all(
-                    "links => links.filter(link => link.getClientRects().length > 1)"
-                    ".length"
-                )
-                assert wrapped > 0, f"{where}: no remedy link wraps"
+                expect(source_status).to_be_visible()
+                source_box = source_status.bounding_box()
+                assert source_box is not None and source_box["height"] >= 44
                 ring = page.evaluate(_REMEDY_RING)
                 assert ring["found"] == [], f"{where}: {ring['found']}"
                 low = [item for item in ring["contrasts"] if item[1] < 3]
@@ -3628,7 +3677,7 @@ _REMEDY_LINKS_SETTLED = """async () => {
   const frame = () => new Promise(done => requestAnimationFrame(done));
   const boxes = () => JSON.stringify([
     document.documentElement.scrollWidth,
-    ...[...document.querySelectorAll('.provider-throttle-notice li a')].map(link =>
+    ...[...document.querySelectorAll('.settings-source-status, .settings-source-recovery a')].map(link =>
       [...link.getClientRects()].map(box => [box.left, box.top, box.width, box.height])),
   ]);
   let previous = boxes();
@@ -3741,7 +3790,7 @@ def test_library_attention_groups_works_and_counts_never_read_zero_while_loading
         expect(groups).to_have_count(4)
         rows = rail.locator("button.attention-queue-item")
         expect(rows).to_have_count(6)
-        expect(rail.locator("header p")).to_have_text("5 works need you")
+        expect(rail.locator("header p")).to_have_text("6 questions · 4 works")
         titles = groups.evaluate_all(
             "groups => groups.map(group => group.querySelector('strong').textContent)"
         )
@@ -3800,15 +3849,15 @@ def test_library_attention_groups_works_and_counts_never_read_zero_while_loading
             "row => row.getAttribute('aria-label').slice(row.querySelector('b').textContent.length + 2)"
         )
         page.keyboard.press("Enter")
-        expect(page).not_to_have_url(re.compile(r"attention=open"))
+        expect(page).to_have_url(re.compile(r"attention=open"))
         expect(page.locator(".selected-work-header h2")).to_have_text(expected)
         page.evaluate(_TWO_FRAMES)
         assert not page.evaluate(_FOCUS_ON_BODY)
-        page.get_by_role("button", name="Attention 5 works").click()
+        expect(rail).to_be_visible()
         expect(
             rail.locator("button.attention-queue-item[aria-current='true']")
         ).to_have_text(rows.nth(1).inner_text())
-        rail.get_by_role("button", name="Close").click()
+        rail.get_by_role("button", name="All works").click()
         page.evaluate(_TWO_FRAMES)
         assert not page.evaluate(_FOCUS_ON_BODY)
         assert all("q=" not in query for query in requests), requests
@@ -4201,12 +4250,16 @@ def test_compact_selection_brings_back_to_works_into_view() -> None:
                 for width in (390, 320):
                     where = f"{text} at {width}px{' reduced' if reduced else ''}"
                     page.set_viewport_size({"width": width, "height": 844})
-                    page.goto("https://react-platform.invalid/library?lens=all")
+                    page.goto(
+                        "https://react-platform.invalid/library?lens=needs_attention"
+                    )
                     # The last work that opens, far below the first screen.
                     rows = page.locator("button.library-work-row")
                     expect(rows.first).to_be_visible()
                     last = rows.nth(rows.count() - 1)
                     last.scroll_into_view_if_needed()
+                    list_url = page.url
+                    list_scroll = page.evaluate("scrollY")
                     last.click()
                     expect(page).to_have_url(re.compile(r"[?&](preview|work)="))
                     page.locator(".compact-workspace-back").wait_for()
@@ -4214,6 +4267,12 @@ def test_compact_selection_brings_back_to_works_into_view() -> None:
                     back = page.evaluate(_BACK_IN_VIEW)
                     assert back["visible"], f"{where}: {back}"
                     assert not page.evaluate(_FOCUS_ON_BODY), where
+                    page.get_by_role("button", name="Back to works").click()
+                    expect(page).to_have_url(list_url)
+                    expect(last).to_be_focused()
+                    page.wait_for_function(
+                        "expected => Math.abs(scrollY - expected) <= 1", arg=list_scroll
+                    )
 
 
 _PULSE = """() => getComputedStyle(
@@ -4290,7 +4349,9 @@ def test_attention_beside_a_work_never_clips_its_choices() -> None:
         failures = []
         for width in (1200, 1240, 1280, 1320, 1360, 1440):
             page.set_viewport_size({"width": width, "height": 900})
-            page.goto("https://react-platform.invalid/library?lens=all&attention=open")
+            page.goto(
+                "https://react-platform.invalid/library?lens=all&attention=open&preview=case-1"
+            )
             page.wait_for_load_state("networkidle")
             expect(
                 page.locator(".workspace-detail .direct-choice-grid").first
@@ -4335,7 +4396,7 @@ def test_closing_the_rail_keeps_back_to_works_in_view() -> None:
         heading = rail.get_by_role("heading", name="Attention")
         toggle = page.locator(".attention-toggle")
         closers = {
-            "Close": rail.get_by_role("button", name="Close", exact=True),
+            "Close": rail.get_by_role("button", name="All works", exact=True),
             "the toggle": toggle,
         }
         for closer, control in closers.items():
@@ -4365,19 +4426,9 @@ def test_closing_the_rail_keeps_back_to_works_in_view() -> None:
 
 
 def test_attention_drawer_holds_focus_and_returns_it() -> None:
-    """Opening Attention focuses its heading. Between 761 and 1199px the rail
-    is a drawer: the page behind it, but for the toolbar that toggles it, is
-    inert and Tab wraps inside it, and crossing out of that range while it is
-    open releases the page. Escape or Close shuts it at any width and hands
-    focus back to the toggle, or at 760px and below to the selected work it
-    reveals; whatever takes focus is in view (#1288)."""
-    inert = """() => ['.masthead', '.library-works', '.workspace-detail']
-      .filter(selector => document.querySelector(selector)?.closest('[inert]'))"""
-    inside = """() => Boolean(document.activeElement?.closest('.attention-rail'))"""
-    in_view = """() => {
-      const bounds = document.activeElement.getBoundingClientRect();
-      return bounds.top >= -1 && bounds.bottom <= innerHeight + 1;
-    }"""
+    """The persistent queue keeps the page operable and returns focus on exit.
+    Compact review is list to detail; desktop keeps the queue beside the work.
+    """
     with ExitStack() as stack:
         playwright = stack.enter_context(sync_playwright())
         browser = playwright.chromium.launch(headless=True)
@@ -4385,68 +4436,40 @@ def test_attention_drawer_holds_focus_and_returns_it() -> None:
         page = browser.new_page(viewport={"width": 1440, "height": 900}, locale="en-US")
         _serve_cohort(page)
         rail = page.get_by_role("complementary", name="Attention queue")
-        heading = rail.get_by_role("heading", name="Attention")
         toggle = page.locator(".attention-toggle")
         for scheme in ("light", "dark"):
             page.emulate_media(color_scheme=scheme)
-            for width, drawer, preview in (
-                (1440, False, False),
-                (1100, True, False),
-                (900, True, False),
-                (900, True, True),
-                (390, False, False),
-                (390, False, True),
-                (320, False, False),
-            ):
-                where = f"{scheme} at {width}px{' over a work' if preview else ''}"
+            for width in (1440, 1100, 900, 390, 320):
                 page.set_viewport_size({"width": width, "height": 900})
                 page.goto(
-                    "https://react-platform.invalid/library?lens=all"
-                    + ("&preview=case-1" if preview else "")
+                    "https://react-platform.invalid/library?lens=all&preview=case-1"
                 )
-                page.locator(".attention-toggle strong").filter(
-                    has_text=re.compile(r"works?$")
-                ).wait_for()
-                if preview:
-                    page.locator(".selected-work-header").wait_for()
                 toggle.click()
-                expect(heading).to_be_focused()
-                assert page.evaluate(in_view), f"{where}: heading out of view"
-                assert page.evaluate(inert) == (
-                    [".masthead", ".library-works", ".workspace-detail"]
-                    if drawer
-                    else []
-                ), where
-                # The toolbar that opened the drawer can still close it.
-                assert not toggle.evaluate("node => Boolean(node.closest('[inert]'))")
-                if drawer:
-                    stops = rail.locator("button, a[href], input").count()
-                    for key in ("Tab", "Shift+Tab"):
-                        for _ in range(stops + 1):
-                            page.keyboard.press(key)
-                            assert page.evaluate(inside), (
-                                f"{where}: {key} left the drawer"
-                            )
-                if width == 1100:
-                    page.set_viewport_size({"width": 1440, "height": 900})
-                    page.wait_for_function(f"() => ({inert})().length === 0")
-                    page.set_viewport_size({"width": width, "height": 900})
-                    page.wait_for_function(f"() => ({inert})().length === 3")
+                expect(rail.get_by_role("heading", name="Attention")).to_be_focused()
+                assert page.locator("[inert]").count() == 0
+                # Below 16px a phone zooms into a field it gives focus.
+                expect(rail.get_by_role("searchbox")).to_have_css("font-size", "16px")
+                expect(page.locator(".library-works")).to_have_count(0)
+                rail.locator(".attention-queue-item").first.focus()
+                page.keyboard.press("Enter")
+                expect(page).to_have_url(re.compile("attention=open"))
+                expect(page.locator(".workspace-detail")).to_be_visible()
+                if width <= 1024:
+                    expect(rail).to_be_hidden()
+                    page.get_by_role(
+                        "button", name="Back to Attention", exact=True
+                    ).click()
                     expect(rail).to_be_visible()
-                # Each width leaves once by Escape and once by Close.
+                else:
+                    expect(rail).to_be_visible()
+                rail.get_by_role("heading", name="Attention").focus()
                 if scheme == "light":
                     page.keyboard.press("Escape")
                 else:
-                    rail.get_by_role("button", name="Close", exact=True).click()
+                    rail.get_by_role("button", name="All works", exact=True).click()
                 expect(rail).to_have_count(0)
-                if preview and not drawer and width <= 760:
-                    expect(page.locator(".selected-work-header")).to_be_focused()
-                else:
-                    expect(toggle).to_be_focused()
-                # The close-reveal may still be scrolling; focus must end in view.
-                page.wait_for_function(in_view, timeout=2_000)
-                assert page.evaluate(inert) == [], where
-                assert page.locator("[inert]").count() == 0, where
+                expect(toggle).to_be_focused()
+                assert page.locator("[inert]").count() == 0
 
 
 # Every visible disclosure summary under a full 44px target (#1288).
@@ -4524,7 +4547,7 @@ def test_library_toolbar_is_one_and_selection_never_moves_the_workspace() -> Non
                 has_text=re.compile(r"works?$")
             ).wait_for()
             expect(page.locator(".cm-library-handoff h2")).to_have_text(
-                "20 works are in Library. Writes are off."
+                "20 works are in Library. Writes are off"
             )
             page.evaluate(_TWO_FRAMES)
 
@@ -4554,39 +4577,34 @@ def test_library_toolbar_is_one_and_selection_never_moves_the_workspace() -> Non
                     ".attention-rail header p",
                     ".attention-rail header button",
                     ".attention-work-count",
-                    # The handoff's primary link keeps its words whole (#1288).
-                    ".cm-library-handoff a.button-primary",
+                    # Both handoff links keep their words whole (#1288).
+                    ".cm-library-handoff-action > a",
                 )
                 for word in page.evaluate(_POLICY_MID_WORD, selector)
             ]
             assert split == [], f"{where}: words split {split}"
             document = page.evaluate("() => document.documentElement.scrollWidth")
             assert document <= width, f"{where}: the page is {document}px wide"
-            # The primary-styled link reads as the primary button beside it would
-            # (#1288): same type, no underline, a full target.
-            parity = page.locator(".cm-library-handoff a.button-primary").evaluate(
-                """link => {
-                  const twin = document.createElement('button');
-                  twin.className = 'button-primary';
-                  twin.textContent = link.textContent;
-                  link.after(twin);
-                  const read = node => {
-                    const style = getComputedStyle(node);
-                    return [style.fontSize, style.fontWeight, style.fontFamily, style.lineHeight];
-                  };
-                  const result = {
-                    same: JSON.stringify(read(link)) === JSON.stringify(read(twin)),
-                    link: read(link), button: read(twin),
-                    underline: getComputedStyle(link).textDecorationLine,
-                    height: link.getBoundingClientRect().height,
-                  };
-                  twin.remove();
-                  return result;
-                }"""
-            )
-            assert parity["same"], f"{where}: primary link type {parity}"
-            assert parity["underline"] == "none", f"{where}: {parity}"
-            assert parity["height"] >= 44, f"{where}: {parity}"
+            handoff = page.locator(".cm-library-handoff")
+            assert handoff.get_by_role("link").count() == 2
+            styles = []
+            # Preparing keeps its explanation. Phone links use their short
+            # visible labels while retaining the full accessible action names.
+            for label in ("Review write permissions", "Review write activity"):
+                link = handoff.get_by_role("link", name=label, exact=True)
+                shown = (
+                    label.removeprefix("Review ").capitalize()
+                    if width <= 760
+                    else label
+                )
+                expect(link).to_have_text(shown, use_inner_text=True)
+                styles.append(
+                    link.evaluate(
+                        "node => { const s = getComputedStyle(node); return [s.fontSize, s.fontWeight, s.fontFamily, s.textDecorationLine, node.getBoundingClientRect().height]; }"
+                    )
+                )
+            assert styles[0][:4] == styles[1][:4], styles
+            assert all(style[4] >= 44 for style in styles), styles
 
         for dark in (False, True):
             page.emulate_media(
@@ -4806,7 +4824,7 @@ def test_owner_controls_keep_every_word_whole_in_both_themes() -> None:
                         "&preview=case-1&field=title"
                     )
                     title = page.get_by_role("region", name="Your value for Title")
-                    title.get_by_role("button", name="Enter a value").click()
+                    title.get_by_role("button", name="Edit current title").click()
                     expect(
                         title.get_by_role(
                             "button",
@@ -4846,7 +4864,8 @@ def test_owner_controls_keep_every_word_whole_in_both_themes() -> None:
                     series.get_by_role("button", name="Change").click()
                     series.get_by_role("button", name="Add a series").click()
                     expect(series.get_by_role("textbox")).to_have_count(4)
-                    page.evaluate(_TWO_FRAMES)
+                    # A size read while the editor still opens is a hair off (#1517).
+                    page.evaluate(_FINITE_MOTION_SETTLED)
                     broken = [
                         word
                         for word in page.evaluate(_POLICY_MID_WORD, ".owner-controls")
@@ -5199,7 +5218,7 @@ def test_compact_and_enlarged_masthead_never_covers_content() -> None:
                     # The heading is there before the page's reads land, and
                     # until then it may hold nothing to tab to.
                     page.locator(
-                        "main :is(a[href], button:enabled, input:enabled)"
+                        "main :is(a[href], button:enabled, input:enabled):visible"
                     ).first.wait_for()
                     page.evaluate(_TWO_FRAMES)
                     cover = page.evaluate(_MASTHEAD_COVER)
@@ -5974,7 +5993,7 @@ def test_insets_and_columns_never_cut_a_word_short() -> None:
             page.set_viewport_size({"width": width, "height": 900})
             page.goto(
                 "https://react-platform.invalid/activity"
-                "?eventType=all&rangeDays=30&page=1&pageSize=25"
+                "?eventType=all&rangeDays=30&page=1&pageSize=25#activity-library-progress"
             )
             page.wait_for_load_state("networkidle")
             expect(page.locator(".activity-recovery")).to_be_visible()
@@ -6004,6 +6023,78 @@ def test_insets_and_columns_never_cut_a_word_short() -> None:
                 )
             ]
         assert failures == [], "\n".join(failures)
+
+
+@pytest.mark.parametrize(
+    "theme",
+    (
+        pytest.param("light", id="light"),
+        pytest.param("dark", id="dark"),
+    ),
+)
+@pytest.mark.parametrize(
+    ("width", "height"),
+    (
+        pytest.param(1280, 720, id="wide"),
+        pytest.param(390, 844, id="phone"),
+        pytest.param(320, 844, id="narrow"),
+    ),
+)
+def test_policy_summary_starts_in_view_and_prepared_changes_fit(
+    theme: Literal["light", "dark"], width: int, height: int
+) -> None:
+    """The active policy is visible on entry; comparisons keep space at 320px."""
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        stack.callback(browser.close)
+        page = browser.new_page(locale="en-US")
+        page.add_init_script(_LIVE_UPDATE_STREAM)
+        _serve_cohort(page)
+        page.emulate_media(color_scheme=theme)
+        page.set_viewport_size({"width": width, "height": height})
+        page.goto("https://react-platform.invalid/policy")
+        heading = page.get_by_role("heading", name="Library policy")
+        expect(heading).to_be_focused()
+        # The page places this focus, so it draws no ring.
+        expect(heading).to_have_css("outline-style", "none")
+        page.evaluate(_TWO_FRAMES)
+        assert page.evaluate("scrollY") == 0
+        for target in (
+            heading,
+            page.get_by_role("region", name="Active Automatic policy"),
+        ):
+            box = target.bounding_box()
+            assert box is not None and 0 <= box["y"] < height
+            assert box["y"] + box["height"] <= height
+        page.get_by_role("button", name="See changes", exact=True).click()
+        rows = page.locator("#policy-prepared-changes .write-plan-row")
+        rows.first.wait_for()
+        page.evaluate(_TWO_FRAMES)
+        assert page.evaluate("document.documentElement.scrollWidth") <= width
+        assert (
+            page.evaluate(
+                _ESCAPED_CONTROLS,
+                ".cm-policy-automatic :is(button, summary, a)",
+            )
+            == []
+        )
+        for row in rows.all():
+            spaces = row.evaluate("""node => {
+                const work = node.querySelector('.write-plan-work');
+                const title = work.querySelector('strong').getBoundingClientRect();
+                const author = work.querySelector('span').getBoundingClientRect();
+                const values = node.querySelector('.write-plan-values').getBoundingClientRect();
+                const why = node.querySelector('.write-plan-why').getBoundingClientRect();
+                return {author: author.top >= title.bottom || author.left > title.right,
+                    why: why.top > values.bottom};
+            }""")
+            assert spaces == {"author": True, "why": True}
+        for count in page.locator("#policy-prepared-changes .write-plan-count").all():
+            assert (
+                count.evaluate("node => parseFloat(getComputedStyle(node).columnGap)")
+                > 0
+            )
 
 
 def test_policy_sidebar_keeps_its_header_in_view_on_short_screens() -> None:
@@ -6037,7 +6128,9 @@ def test_policy_sidebar_keeps_its_header_in_view_on_short_screens() -> None:
             for target in (
                 ".cm-policy-sidebar > header strong",
                 ".cm-policy-sidebar > header small",
-                ".cm-policy-sidebar nav button",
+                ".cm-policy-compact-sections .cm-dropdown-trigger"
+                if width <= 760
+                else ".cm-policy-sidebar nav button",
             ):
                 found = page.locator(target).first.evaluate(
                     """node => {
@@ -6245,10 +6338,10 @@ def test_write_permission_panel_fits_a_phone_at_200_percent_text() -> None:
         page.route("**/api/v1/activity?*", writes_off)
         failures = []
         page.goto("https://react-platform.invalid/activity")
-        entry = page.locator(".cm-write-consent").get_by_role(
+        entry = page.locator(".activity-write-summary").get_by_role(
             "button", name="Review write permissions"
         )
-        for surface in (".cm-write-consent", "#activity-consent"):
+        for surface in (".activity-write-summary", "#activity-consent"):
             if surface == "#activity-consent":
                 page.set_viewport_size({"width": 390, "height": 844})
                 entry.click()
@@ -6300,6 +6393,10 @@ def _open_write_permissions(page: Page) -> None:
     page.goto("https://react-platform.invalid/activity")
     page.get_by_role("button", name="Review write permissions").first.click()
     page.get_by_role("heading", name="Write permissions", exact=True).wait_for()
+    page.get_by_text("Backup checked.", exact=True).wait_for()
+    controls = page.get_by_role("button", name=re.compile("^View fields for "))
+    for _ in range(controls.count()):
+        controls.first.click()
     page.locator(".write-plan-field").first.wait_for()
     page.evaluate(_TWO_FRAMES)
 
@@ -6439,6 +6536,19 @@ def test_policy_tray_beside_the_rail_keeps_its_actions_inside_the_editor() -> No
                     for failure in page.evaluate(_PAST_THE_EDITOR)
                     + page.evaluate(_ESCAPED_CONTROLS, ".cm-finish-tray button")
                 ]
+                discard = page.get_by_role("button", name="Discard changes")
+                discard.click()
+                expect(page.get_by_role("button", name="Keep editing")).to_be_focused()
+                failures += [
+                    f"{where}, discard: {failure}"
+                    for failure in page.evaluate(_PAST_THE_EDITOR)
+                    + page.evaluate(_ESCAPED_CONTROLS, ".cm-finish-tray button")
+                ]
+                discard.click()
+                expect(page.locator("#policy-identity")).to_be_focused()
+                expect(
+                    page.get_by_role("button", name="Activate policy")
+                ).to_have_count(0)
         assert failures == [], "\n".join(failures)
 
 
@@ -6801,10 +6911,9 @@ def test_library_handoff_arrives_with_the_works() -> None:
 
 
 def test_library_progress_card_and_run_box_line_keep_their_places() -> None:
-    """The Activity card follows the status box above the Ledger on a wide
-    screen and, on a phone where the Ledger comes first, follows the Ledger
-    and the status box in full; a finished run's line sits in its box beside
-    its button, never in it, and no width scrolls sideways (#1335)."""
+    """Status and the Library progress card precede Events at all widths.
+    A finished run's line sits in its box beside its button, never in it,
+    and no width scrolls sideways (#1335)."""
 
     def progress(page: Page, state: str) -> None:
         def fulfill(route: Route) -> None:
@@ -6849,7 +6958,7 @@ def test_library_progress_card_and_run_box_line_keep_their_places() -> None:
             )
             _serve_cohort(page)
             progress(page, "two_libraries")
-            page.goto(activity)
+            page.goto(activity + "#activity-library-progress")
             card = page.get_by_role("region", name="Library progress")
             expect(card).to_contain_text("1,840 of 2,026 works settled")
             ledger = page.locator(".cm-activity-ledger")
@@ -6861,18 +6970,15 @@ def test_library_progress_card_and_run_box_line_keep_their_places() -> None:
             ).to_be_visible()
             expect(card.get_by_role("listitem")).to_have_count(6)
             mine = card.bounding_box()
-            ledger_box = ledger.bounding_box()
             status = page.locator(".cm-activity-status").bounding_box()
-            assert mine is not None and ledger_box is not None and status is not None
+            assert mine is not None and status is not None
             assert mine["y"] >= status["y"] + status["height"] - 1, (width, mine)
-            if width > 760:
-                assert mine["y"] + mine["height"] <= ledger_box["y"] + 1, (width, mine)
-            else:
-                # The phone puts the Ledger first; the card follows it.
-                assert mine["y"] >= ledger_box["y"] + ledger_box["height"] - 1, (
-                    width,
-                    mine,
-                )
+            expect(ledger).to_have_count(0)
+            page.get_by_role("button", name="Events", exact=True).click()
+            expect(ledger).to_be_visible()
+            expect(card).to_have_count(0)
+            page.get_by_role("button", name="Progress", exact=True).click()
+            expect(card).to_be_visible()
             _fits_its_container(page, ".activity-library-progress", width)
             no_sideways_scroll(page, width)
             page.close()
@@ -6888,7 +6994,7 @@ def test_library_progress_card_and_run_box_line_keep_their_places() -> None:
                 )
                 _serve_cohort(page)
                 progress(page, state)
-                page.goto(activity)
+                page.goto(activity + "#activity-library-progress")
                 card = page.get_by_role("region", name="Library progress")
                 expect(card).to_contain_text(words)
                 _fits_its_container(page, ".activity-library-progress", width)
@@ -7190,3 +7296,168 @@ def test_focus_rings_on_the_work_screen_are_never_cut_off() -> None:
                 control.focus()
                 assert control.evaluate(_RING_CUT) == [], (width, name)
             page.close()
+
+
+@pytest.mark.parametrize("width", [320, 390])
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_mobile_library_picker_reaches_every_view_and_browser_back(
+    width: int, scheme: str
+) -> None:
+    """The phone replaces all six segments with one labelled native picker."""
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 844})
+            page.emulate_media(
+                color_scheme=cast("Any", scheme), reduced_motion="reduce"
+            )
+            _serve_cohort(page, writes_off_handoff=True)
+            page.goto("https://react-platform.invalid/library?lens=all")
+            picker = page.get_by_role("combobox", name="Library view")
+            expect(picker).to_have_value("works")
+            expect(picker.locator("option")).to_have_text(
+                ["Works", "Covers", "Duplicates", "Names", "Genres", "File health"]
+            )
+            expect(page.get_by_role("group", name="Library views")).to_be_hidden()
+            for view in (
+                "covers",
+                "duplicates",
+                "names",
+                "genres",
+                "file_health",
+                "works",
+            ):
+                picker.focus()
+                expect(picker).to_be_focused()
+                picker.select_option(view)
+                expect(picker).to_have_value(view)
+                expect(page.locator("main [data-route-focus]")).to_be_focused()
+                assert page.evaluate("document.documentElement.scrollWidth") <= width
+                box = picker.bounding_box()
+                assert box and box["height"] >= 44
+            page.go_back()
+            expect(picker).to_have_value("file_health")
+            # Enlarged type keeps the full label and the same reachable routes.
+            set_root_text(page, "200%")
+            picker.select_option("works")
+            expect(picker).to_have_value("works")
+            assert page.evaluate("document.documentElement.scrollWidth") <= width
+            page.set_viewport_size({"width": 1440, "height": 900})
+            expect(picker).to_be_hidden()
+            segments = page.get_by_role("group", name="Library views")
+            expect(segments).to_be_visible()
+            expect(segments.get_by_role("button")).to_have_count(6)
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize("width", [320, 390])
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_mobile_works_keeps_search_status_and_books_in_reach(
+    width: int, scheme: str
+) -> None:
+    """Writes off and waiting retain their recovery links above visible books."""
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 720})
+            page.emulate_media(
+                color_scheme=cast("Any", scheme), reduced_motion="reduce"
+            )
+            page.add_init_script(_LIVE_UPDATE_STREAM)
+            _serve_cohort(page, writes_off_handoff=True)
+            page.goto("https://react-platform.invalid/library?lens=all")
+            first = page.locator("button.library-work-row").first
+            expect(first).to_be_visible()
+            expect(page.get_by_role("searchbox")).to_be_visible()
+            filters = page.get_by_role("combobox", name="Filter works")
+            expect(filters).to_be_visible()
+            search = page.get_by_role("searchbox")
+            search_box = search.bounding_box()
+            filter_box = filters.bounding_box()
+            assert search_box and filter_box
+            assert abs(search_box["y"] - filter_box["y"]) <= 1
+            # Below 16px a phone zooms into a control it gives focus.
+            for control in (search, filters):
+                expect(control).to_have_css("font-size", "16px")
+            expect(
+                page.get_by_role("button", name=re.compile("^Attention"))
+            ).to_be_visible()
+            expect(
+                page.get_by_role("link", name="Review write permissions")
+            ).to_be_visible()
+            expect(
+                page.get_by_role("link", name="Review write activity")
+            ).to_be_visible()
+            page.evaluate("document.fonts.ready")
+            handoff = page.locator(".cm-library-handoff.is-compact.is-off")
+            explanation = handoff.locator("p")
+            expect(explanation).to_contain_text("Preparation continues meanwhile.")
+            expect(explanation).to_be_visible()
+            expect(page.locator(".library-source-cue")).to_be_visible()
+            permission = handoff.get_by_role("link", name="Review write permissions")
+            activity = handoff.get_by_role("link", name="Review write activity")
+            expect(permission).to_have_text("Write permissions", use_inner_text=True)
+            expect(activity).to_have_text("Write activity", use_inner_text=True)
+            permission_box = permission.bounding_box()
+            activity_box = activity.bounding_box()
+            explanation_box = explanation.bounding_box()
+            assert permission_box and activity_box and explanation_box
+            assert abs(permission_box["y"] - activity_box["y"]) <= 1
+            assert min(permission_box["height"], activity_box["height"]) >= 44
+            assert (
+                0
+                <= permission_box["y"]
+                - (explanation_box["y"] + explanation_box["height"])
+                <= 8
+            )
+            heading_box = page.locator("#library-works-title").bounding_box()
+            works_box = page.locator(".library-works").bounding_box()
+            assert heading_box and works_box
+            assert 4 <= heading_box["x"] - works_box["x"] <= 8
+            title = first.locator(".library-work-title").bounding_box()
+            assert title and title["y"] + title["height"] <= 700
+            assert page.evaluate("document.documentElement.scrollWidth") <= width
+            first.click()
+            expect(page.locator(".selected-work-header")).to_be_visible()
+            expect(page.locator(".field-filmstrip")).to_be_visible()
+            expect(page.locator(".direct-choice-grid")).to_be_visible()
+            expect(page.get_by_role("button", name="Back to works")).to_be_visible()
+            page.get_by_role("button", name="Back to works").click()
+            # The list takes back its own position before the test moves it.
+            expect(first).to_be_focused()
+            expect(page.get_by_role("searchbox")).to_have_value("")
+            # Attention takes the list's place, which still comes back as it was.
+            later = page.locator("button.library-work-row").nth(3)
+            later.evaluate("node => node.scrollIntoView({ block: 'center' })")
+            left = page.evaluate("scrollY")
+            assert left > 0
+            later.click()
+            expect(page.locator(".selected-work-header")).to_be_visible()
+            page.get_by_role("button", name=re.compile("^Attention")).click()
+            page.get_by_role("button", name="All works", exact=True).click()
+            page.get_by_role("button", name="Back to works").click()
+            expect(later).to_be_focused()
+            page.evaluate(_TWO_FRAMES)
+            assert abs(page.evaluate("scrollY") - left) <= 1
+            page.evaluate("window.scrollTo({ top: 0 })")
+            toolbar_top = page.locator(".library-header").evaluate(
+                "node => node.getBoundingClientRect().top + scrollY"
+            )
+            search.fill("Spoken stories")
+            expect(page).to_have_url(re.compile(r"q=Spoken"))
+            filters.select_option("needs_attention")
+            expect(page).to_have_url(re.compile(r"lens=needs_attention"))
+            expect(search).to_have_value("Spoken stories")
+            search.fill("Current")
+            expect(page).to_have_url(re.compile(r"q=Current"))
+            expect(filters).to_have_value("needs_attention")
+            expect(search).to_be_focused()
+            assert (
+                page.locator(".library-header").evaluate(
+                    "node => node.getBoundingClientRect().top + scrollY"
+                )
+                == toolbar_top
+            )
+        finally:
+            browser.close()

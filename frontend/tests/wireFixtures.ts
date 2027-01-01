@@ -4,6 +4,13 @@
 // from its own base rather than a partial literal.
 
 import attentionCapture from './wire/get-attention.200.json'
+import genreSearchCapture from './wire/get-library-genres-search.200.json'
+import genreUnknownCapture from './wire/get-library-genres-unknown.200.json'
+import genreWorksApplyCapture from './wire/get-library-genres-works-apply.200.json'
+import genreWorksCapture from './wire/get-library-genres-works.200.json'
+import genreListCapture from './wire/get-library-genres.200.json'
+import genreApplyCapture from './wire/post-library-genres-apply.200.json'
+import genreChangeCapture from './wire/post-library-genres-changes.200.json'
 import policyStateCapture from './wire/get-metadata-policy-state.200.json'
 import policyPreviewCapture from './wire/post-metadata-policy-preview.200.json'
 
@@ -149,7 +156,7 @@ export const caseDetail = (overrides: Overrides = {}) => ({
   recording_identity_basis: null,
   recording_match_basis: null,
   review_case_id: 'case-1',
-  schema_version: 'review-case-detail-v22',
+  schema_version: 'review-case-detail-v23',
   sidecars_set_aside: [],
   target: targetIdentity(),
   writes_consented: false,
@@ -547,5 +554,49 @@ export const policyProfile = (overrides: Overrides = {}) => ({
 // `POST /api/v1/metadata-policy/preview` 200.
 export const policyPreview = (overrides: Overrides = {}) => ({
   ...structuredClone(policyPreviewCapture.body),
+  ...overrides,
+})
+
+// `GET /api/v1/library/genres` 200: one library's list, with its unknown names
+// (#1347).
+export const genreList = (overrides: Overrides = {}) => ({
+  ...structuredClone(genreListCapture.body),
+  ...overrides,
+})
+
+// `GET /api/v1/library/genres/unknown` 200.
+export const genreUnknown = (overrides: Overrides = {}) => ({
+  ...structuredClone(genreUnknownCapture.body),
+  ...overrides,
+})
+
+// `GET /api/v1/library/genres/search` 200.
+export const genreSearch = (overrides: Overrides = {}) => ({
+  ...structuredClone(genreSearchCapture.body),
+  ...overrides,
+})
+
+// `GET /api/v1/library/genres/works` 200.
+export const genreWorks = (overrides: Overrides = {}) => ({
+  ...structuredClone(genreWorksCapture.body),
+  ...overrides,
+})
+
+// `GET /api/v1/library/genres/works` 200 for an answered name: what a press of
+// Apply reaches (#1347).
+export const genreWorksApply = (overrides: Overrides = {}) => ({
+  ...structuredClone(genreWorksApplyCapture.body),
+  ...overrides,
+})
+
+// `POST /api/v1/library/genres/apply` 200: one press's counts.
+export const genreApply = (overrides: Overrides = {}) => ({
+  ...structuredClone(genreApplyCapture.body),
+  ...overrides,
+})
+
+// `POST /api/v1/library/genres/changes` 200.
+export const genreChange = (overrides: Overrides = {}) => ({
+  ...structuredClone(genreChangeCapture.body),
   ...overrides,
 })

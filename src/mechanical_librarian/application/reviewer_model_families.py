@@ -1,8 +1,9 @@
 """The pinned reviewer model family table (ADR-0109 s2).
 
 Each release ships `reviewer-model-families-v1`: for every family of the two
-labs, its exact current model ID, its standard prices per million tokens and
-its image-token rule, plus the effort and thinking pins its adapter sends. A
+labs, its exact current model ID, its standard prices per million tokens (input
+stored for reuse included), the day they were last checked, and its
+image-token rule, plus the effort and thinking pins its adapter sends. A
 family resolves to its model ID at dispatch; nothing else names a lab model.
 The table is read lazily, bounded and closed: exactly the six families, each
 under its own lab.
@@ -10,6 +11,7 @@ under its own lab.
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from importlib.resources import files
@@ -83,6 +85,21 @@ class LongPromptPrices(FamilyPrices):
     above_prompt_tokens: Annotated[StrictInt, Field(ge=1, le=10_000_000)] | None
 
 
+class TablePrices(FamilyPrices):
+    """The table's prices: Settings shows `FamilyPrices`, and the cost of a
+    question also needs input a lab stores for reuse (ADR-0120)."""
+
+    stored_input: Price
+
+    _stored = field_validator("stored_input")(_price)
+
+
+class LongTablePrices(LongPromptPrices):
+    stored_input: Price
+
+    _stored = field_validator("stored_input")(_price)
+
+
 class TileImageTokens(_Closed):
     """Tokens per image: one per `tile_px` square, after scaling the long
     edge to at most `max_long_edge_px`, at most `max_tokens`."""
@@ -99,17 +116,42 @@ class UnknownImageTokens(_Closed):
     kind: Literal["unknown"]
 
 
+def _checked(value: str) -> str:
+    try:
+        date.fromisoformat(value)
+    except ValueError as error:
+        raise ValueError("invalid price check date") from error
+    return value
+
+
+class EarlierModel(_Closed):
+    """What an earlier release ran a family on: its model ID and the pins its
+    questions carried. Answers it gave are still found (ADR-0112)."""
+
+    model: LabModelId
+    effort: Literal["none", "low"]
+    thinking: Literal["disabled", "between_tools", "omitted"] | None
+
+
 class ModelFamilyEntry(_Closed):
     family: ModelFamily
     engine: LabEngine
     model: LabModelId
-    prices: FamilyPrices
-    long_prompt: LongPromptPrices | None
+    prices: TablePrices
+    # The UTC day its prices were last checked against the lab's page
+    # (ADR-0120 decision 7), as YYYY-MM-DD.
+    prices_checked: Annotated[StrictStr, Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")]
+    long_prompt: LongTablePrices | None
     image_tokens: TileImageTokens | UnknownImageTokens = Field(discriminator="kind")
     # The lowest effort the model accepts (ADR-0109 s4).
     effort: Literal["none", "low"]
     # Anthropic only: how thinking is kept to the least the model allows.
     thinking: Literal["disabled", "between_tools", "omitted"] | None
+    # Newest first. A release that changes `model`, `effort` or `thinking`
+    # adds what it replaces here, so no kept answer is paid for again.
+    earlier: tuple[EarlierModel, ...] = ()
+
+    _prices_checked = field_validator("prices_checked")(_checked)
 
     @model_validator(mode="after")
     def lab_pins(self) -> ModelFamilyEntry:
@@ -175,6 +217,7 @@ def model_entry(engine: LabEngine, model: str) -> ModelFamilyEntry | None:
 __all__ = [
     "FAMILY_ENGINES",
     "REVIEWER_MODEL_FAMILIES_SCHEMA",
+    "EarlierModel",
     "ModelFamilyEntry",
     "ReviewerModelFamilies",
     "family_entry",

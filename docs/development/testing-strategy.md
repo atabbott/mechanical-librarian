@@ -457,9 +457,10 @@ A last phase drives [Find this book](../product/find-this-book.md) through
 the installed routes, with only each source's HTTP boundary synthetic. A
 junk-titled EPUB in its own library is searched on Open Library and linked as
 This book; the next preparation must leave Not matched, read the record
-through the link, ask Hardcover with the linked title, and offer description,
-genres and cover for review with no automatic decision and no cover
-selection. The owner's description is then written and read back. A
+through the link, ask Hardcover with the linked title, decide the genres and
+the description automatically, and offer the cover for review with no cover
+selection. The owner then chooses the description: it is written once, as the
+owner's, beside the automatic genres, and read back. A
 generated audiobook is linked as This recording, its ASIN must reach the
 Audible catalog, Audnexus and AudioSilo, and a product outside the file's
 runtime band is offered as This book only. The EPUB's link is then withdrawn:

@@ -61,6 +61,7 @@ from mechanical_librarian.domain.epub_inspection import (
     DateEvent,
     normalize_date_value,
 )
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_policy import (
     OPTION_CATALOGUE,
     MetadataPolicyProfile,
@@ -694,7 +695,14 @@ def decide(book: Book) -> Decided:
         ShadowReviewPacket.create(case, proposal, report, include_policy_ignored=True)
     )
     outcome = ShadowOutcomeSet.create(
-        case, decisions, policy, 1, report, proposal, media_kind=case.media_kind
+        case,
+        decisions,
+        policy,
+        1,
+        report,
+        proposal,
+        media_kind=case.media_kind,
+        genre_list=starter_genre_list(),
     )
     alternatives = {
         alternative.alternative_id: alternative

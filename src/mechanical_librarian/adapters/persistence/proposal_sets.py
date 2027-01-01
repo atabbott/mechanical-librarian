@@ -2,7 +2,8 @@
 
 Owns the append-only `proposal_sets` table: one exact evaluated proposal per
 report, admitted only after a transaction-local recheck that the report is
-still current and the policy that produced it is still the active one.
+still current and the policy and genre list that produced it are still the
+library's.
 
 The policy read is injected rather than reached for, so this module owns its
 own table and depends on the metadata-policy aggregate through one narrow
@@ -13,9 +14,19 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
+from mechanical_librarian.adapters.persistence.genre_lists import (
+    current_genre_list,
+    record_proposal_genre_list,
+    resolution_reads_held_genres,
+)
 from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
+from mechanical_librarian.adapters.persistence.level_live_set import (
+    live_proposal_now,
+    target_level,
+)
 from mechanical_librarian.adapters.persistence.schema import _validate_report_row
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
@@ -25,10 +36,7 @@ from mechanical_librarian.application.metadata_report import (
     MetadataReportError,
     ProposalNotFoundError,
 )
-from mechanical_librarian.domain.metadata_policy import (
-    ResolvedMetadataPolicy,
-    human_review_destinations,
-)
+from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     ReportValueError,
@@ -39,6 +47,12 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalValueError,
     evaluate_report,
 )
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+
+if TYPE_CHECKING:
+    from mechanical_librarian.adapters.persistence.activity_documents import (
+        ActivityDocuments,
+    )
 
 
 class SQLiteProposalSetRepository(ConnectionScoped):
@@ -52,9 +66,13 @@ class SQLiteProposalSetRepository(ConnectionScoped):
         current_resolved_metadata_policy: Callable[
             [str], ResolvedMetadataPolicy | None
         ],
+        documents: ActivityDocuments | None = None,
     ) -> None:
         super().__init__(connection, binding)
         self.current_resolved_metadata_policy = current_resolved_metadata_policy
+        # The composing repository's store, so a publish reads the folded
+        # genre list once per revision, not once per set (#1347).
+        self._documents = documents
 
     @local_operation
     def publish_proposal(self, proposal_set: ProposalSet) -> str:
@@ -112,6 +130,11 @@ class SQLiteProposalSetRepository(ConnectionScoped):
             # A set of another epoch than the ledger's is refused, so no
             # earlier epoch's id is minted after a regeneration (ADR-0108).
             epoch = derived_epoch(self._connection)
+            # A set is published only as the library's current genre list
+            # reads it, and names the revision it was read under (#1347).
+            revision, genre_list = current_genre_list(
+                self._connection, report.target.library, self._documents
+            )
             if (
                 proposal_set.derived_epoch != epoch
                 or report.report_id != proposal_set.report_id
@@ -123,13 +146,29 @@ class SQLiteProposalSetRepository(ConnectionScoped):
                         current_policy is None
                         or proposal_set.resolved_policy_id != current_policy.resolved_id
                         or proposal_set.to_json()
-                        != evaluate_report(
+                        != live_proposal_now(
+                            self._connection,
                             report,
-                            current_policy.resolved_id,
-                            human_review_destinations(current_policy),
-                            derived_epoch=epoch,
+                            current_policy,
+                            genre_list.reader,
                         ).to_json()
                     )
+                )
+                or (
+                    not policy_is_bound
+                    and revision >= 1
+                    and proposal_set.to_json()
+                    != evaluate_report(
+                        report,
+                        proposal_set.resolved_policy_id,
+                        derived_epoch=epoch,
+                        genre_list=genre_list.reader,
+                        reads_held_genres=resolution_reads_held_genres(
+                            self._connection,
+                            proposal_set.resolved_policy_id,
+                            report.target.library,
+                        ),
+                    ).to_json()
                 )
             ):
                 raise MetadataReportError("proposal report or policy changed")
@@ -138,6 +177,12 @@ class SQLiteProposalSetRepository(ConnectionScoped):
                     "INSERT INTO proposal_sets(proposal_set_id,report_id,policy_version,document) VALUES(?,?,?,?)",
                     values,
                 )
+            record_proposal_genre_list(
+                self._connection,
+                proposal_set.proposal_set_id,
+                report.target.library,
+                revision,
+            )
             if self._binding is not None:
                 self._binding.require_current()
             transaction.commit()
@@ -164,6 +209,14 @@ class SQLiteProposalSetRepository(ConnectionScoped):
             return derived_epoch(self._connection)
         except sqlite3.Error as error:
             raise MetadataReportError("persisted proposal is invalid") from error
+
+    @local_operation
+    def book_matching_level(self) -> WorkIdentityLevel:
+        """The configured level, which a new proposal set's empty fields use."""
+        try:
+            return target_level(self._connection)
+        except sqlite3.Error as error:
+            raise MetadataReportError("work identity level is invalid") from error
 
     @local_operation
     def get_proposal(self, proposal_set_id: str) -> str:

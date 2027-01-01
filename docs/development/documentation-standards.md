@@ -94,7 +94,8 @@ It needs Playwright's Chromium (`uv run playwright install chromium`, as
 with `scripts/build_frontend.py`, which needs the Node and npm versions
 [`frontend/package.json`](../../frontend/package.json) pins. `--assets DIR`
 uses an existing build. It then runs the real service against a synthetic
-library of six public-domain books, kept in `tests/support/readme_demo.py`.
+library of six public-domain books, kept in `tests/support/readme_demo.py`,
+with Current covers at Never so a cover switch waits for the owner.
 Audiobookshelf, Open Library and Google Books are fakes on the same machine
 and the covers are drawn as it runs, so nothing reaches a real library, source
 or service. It completes setup through the real pages, gives write permission

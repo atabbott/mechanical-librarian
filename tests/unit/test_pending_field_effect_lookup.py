@@ -658,7 +658,7 @@ def _lookups(
         ),
         "replacement": (
             lambda: repository.record_human_decision(later),
-            "SELECT 1 FROM field_effects WHERE rowid IN",
+            "SELECT 1 FROM field_effects effect WHERE rowid IN",
         ),
         "authority": (
             # With no write to go back from, the keep binds nothing (#1523);
@@ -1231,7 +1231,7 @@ def test_human_decision_history_breaks_tied_times_by_decision_ordinal(
             actor="owner",
             outcome=("keep_current", "reject")[index % 2],
             selected_value=None,
-            idempotency_key=f"tied-decision-{index:04d}",
+            idempotency_key=f"tied-choice-{index:04d}",
             occurred_at=10**9,
         )
         repository.record_human_decision(decision)

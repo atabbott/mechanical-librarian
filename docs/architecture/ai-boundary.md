@@ -22,7 +22,9 @@ Setup is in [deployment](../operations/deployment.md#optional-reviewers). A
 question the reviewer answered before is answered from its kept answer, which
 passes the same checks as a live reply. Cover observations are kept per
 picture, so a comparison asks only about the pictures the reviewer has not
-described
+described. A release that rewords an instruction or runs a model family on a
+newer model lists what it replaced, and the answers given to that are still
+used, so an upgrade does not pay for them again
 ([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)).
 
 **Cover observation.** A reviewer looks at report-bound cover previews and
@@ -48,9 +50,9 @@ characters, which must come from one
 ([configuration](../reference/configuration.md#description-advice),
 [ADR-0115](decisions/0115-let-automatic-write-the-chosen-advisers-descriptions.md)).
 
-Each cover comparison and description request is counted durably just before
-it is sent, against `cover_observation_daily_requests` or
-`description_rewrite_daily_requests`; one answered from a kept answer is not.
+Each cover comparison and description request is counted against
+`cover_observation_daily_requests` or `description_rewrite_daily_requests`
+([below](#what-a-question-costs)); one answered from a kept answer is not.
 A cover request counts once however many pictures it holds.
 At a limit nothing more is sent for that task until the next UTC midnight
 ([configuration](../reference/configuration.md#cover-advice)).
@@ -87,7 +89,7 @@ back into the product. A failed observation is compared again by itself only
 on the bounded pace in [covers](../operations/review-case.md#covers). A failed
 description attempt or taste profile build is retried only on an explicit
 owner retry, except a description left out while its service was paused or at
-its daily limit, which is asked once more by itself.
+a daily or monthly limit, which is asked once more by itself.
 
 ## Taste profile builder
 
@@ -98,6 +100,17 @@ It reads owner
 cover choices already recorded and writes only its own append-only profile
 versions; only the taste judge reads a profile, so the builder cannot make an
 observation, decision or write.
+
+Before a new profile is kept, the taste judge reads its new rules alone on up
+to 12 of the owner's picks: the chosen cover beside one of another art they
+passed over. The profile need not agree with every pick. It is refused, and
+the build ends `unavailable`, when at least 6 picks are decided and two thirds
+of those go against the owner, or when fewer than 8 answers (or all, of fewer
+picks) can be read. The version in use stays. These questions count against
+the judge's daily limit, are not held for a monthly limit, and run on the
+builder's model while no suggestion model is chosen. While that limit has no
+room for them, or their service is paused, no profile is asked for; the
+owner's Try again goes through a pause.
 
 - **Inputs.** Up to 50 recorded choices, each with up to 4 previews and at
   most 100 images per request. A choice whose preview bytes are missing is
@@ -152,10 +165,12 @@ The taste judge (#1372) compares one work's covers with the active profile
 version on its own engine, chosen separately as the suggestion model. It
 writes only its own append-only verdicts. A `choose` verdict is shown to the
 owner as a suggestion with its rules' texts; choosing it is the owner's
-ordinary decision, and Attention never counts it. Once switching by taste is
-qualified and the owner sets Switching to Automatic, a verdict can also become
-an automatic decision, under its own qualification identity and the gates in
-[ADR-0095](decisions/0095-learned-cover-taste-profile.md#note-automatic-switching-1372-pr-5).
+ordinary decision, and Attention never counts it. Once the owner
+sets Switching to Automatic, a verdict can also become an automatic decision,
+under its own qualification identity, the gates in
+[ADR-0095](decisions/0095-learned-cover-taste-profile.md#note-automatic-switching-1372-pr-5)
+and the two exceptions of
+[ADR-0093](decisions/0093-measured-cover-rules-and-current-cover-protection.md#amendment-automatic-makes-the-checked-replacements-1418).
 The judge itself writes nothing more, and Activity names only the profile
 version behind a switch.
 
@@ -196,6 +211,33 @@ only the schema keywords it accepts, and the full schema still admits the
 reply. A task an earlier build gave to the contained Codex reviewer is off
 until the owner chooses another engine, and what Codex wrote stays readable in
 history. The mechanics are in [security](security.md#reviewer-egress).
+
+## What a question costs
+
+The ledger keeps what reviewer questions cost as one total for each month,
+task, service and model
+([ADR-0120](decisions/0120-limit-what-the-reviewer-spends.md)). Just before a
+question is sent, one transaction counts it toward its task's daily limit and
+opens its charge at the most it could cost. That most comes from the release's
+price table for Anthropic and OpenAI, and from the catalogue prices for
+OpenRouter. The reply's usage is read before its answer. For Anthropic and
+OpenAI, the token counts are priced at the release's table. For OpenRouter,
+the cost the reply reports is used, plus the upstream cost when the owner's
+own provider key was used. A question that never reached the service, could
+not connect, or was refused with a 4xx status other than 408 costs nothing.
+Any other question counts at the most it could cost when its reply names no
+cost that can be read, when a stop cut it off, or when the reported cost is
+more than ten times that most. No question is taken to cost more than
+$1,000: a larger most leaves it unpriced, with no price ceiling, and a larger
+reported cost is no report. A charge left open by a stop is settled that way
+when the server next starts. One whose settlement met a database another
+connection held is settled as reported at the next question or background
+wake, or that way too if Settings was saved before either. OpenAI requests name the standard service
+tier. OpenRouter requests carry a price ceiling of twice the catalogue
+prices, with a monthly limit or without. No amount reaches logs, health
+answers or the support bundle. While the owner's monthly limit is set, that
+same transaction holds a question while a read nobody confirmed runs, and
+refuses one whose most does not fit what is left, before any lookup.
 
 ## Contributor workbench
 

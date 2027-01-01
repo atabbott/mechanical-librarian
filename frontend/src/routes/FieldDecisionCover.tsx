@@ -1,6 +1,5 @@
 import { Link, useNavigate } from '@tanstack/react-router'
-import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
-import { labsKey } from '../reviewerAccess'
+import { useCoverReviewerReady } from '../reviewerAccess'
 import { useId, useLayoutEffect, useRef } from 'react'
 import type { SyntheticEvent } from 'react'
 
@@ -24,7 +23,8 @@ import { StatusPill } from '../components/StatusPill'
 import { tasteSectionHeadings } from '../tasteSections'
 import type { TasteSection } from '../tasteSections'
 import { SettingsPathText } from '../components/SettingsPathText'
-import { creditRefusal } from '../reviewerPauses'
+import { pauseRefusal, unconfirmedBookCopy } from '../reviewerPauses'
+import { noPriceModel, retryRefused, unpriced, useReviewerSpending } from '../reviewerSpending'
 
 import {
   coverNames,
@@ -269,29 +269,6 @@ type CoverRadio = ReturnType<typeof choiceRadios<unknown>>[number]['radio']
 interface EvidenceToggle {
   expandedEvidence: { has: (key: string) => boolean }
   revealEvidence: (key: string) => void
-}
-// Whether the configured reviewer can be asked to review the covers again.
-const useCanRetryReviewer = () => {
-  const { http } = useReviewContext()
-  const access = useQuery({
-    queryKey: ['reviewer-access'] as const,
-    queryFn: (context) => http.getReviewerAccess(context.signal, queryWorkClass(context)),
-    retry: false,
-  })
-  // A lab cover reviewer counts while its key is saved (ADR-0109).
-  const labs = useQuery({
-    queryKey: labsKey,
-    queryFn: (context) => http.getReviewerLabAccess(context.signal, queryWorkClass(context)),
-    retry: false,
-  })
-  const lab = labs.isSuccess ? labs.data.mappings.cover_observation : null
-  if (lab !== null && labs.isSuccess && labs.data.keys_configured[lab.engine]) return true
-  const mapping = access.isSuccess ? access.data.mapping : null
-  const currentReviewer = mapping && access.isSuccess ? access.data.openrouter : null
-  return (
-    currentReviewer !== null &&
-    ['configured', 'usable', 'unreachable', 'malformed_response'].includes(currentReviewer.state)
-  )
 }
 // A contradiction says why the cover cannot be chosen, ahead of the matched
 // book (#1790). Every other card the line reaches says Match not confirmed in
@@ -569,18 +546,13 @@ function CoverCardText({
           ? coverSourceLabels.retained
           : contradicted
             ? 'Contradicts this book'
-            : candidate.matchReason === 'linked_book'
-              ? // The owner's own link names the book (#1477).
-                'From the linked book'
-              : candidate.matchReason === 'linked_title_and_author'
-                ? 'Same title and author as the linked book'
-                : candidate.matchState === 'same_edition'
-                  ? 'Same edition'
-                  : candidate.matchState === 'same_book' || candidate.matchReason === 'matched_book'
-                    ? 'Same book'
-                    : candidate.matchReason === 'title_and_author'
-                      ? 'Same title and author'
-                      : 'Match not confirmed'}
+            : candidate.matchState === 'same_edition'
+              ? 'Same edition'
+              : candidate.matchState === 'same_book' || candidate.matchReason === 'matched_book'
+                ? 'Same book'
+                : candidate.matchReason === 'title_and_author'
+                  ? 'Same title and author'
+                  : 'Match not confirmed'}
         {/* The identity stays unverified: only the wording names its basis (#1642). */}
         {candidate.matchReason === 'matched_book' && !contradicted
           ? ' · recording not confirmed'
@@ -902,28 +874,48 @@ function CoverReviewStatus({
     consideration.reviewerStatus === 'unavailable' &&
     consideration.reviewerEngine === null &&
     consideration.reviewerUnavailableReason === null
+  // A spending or pause line says why on its own (ADR-0120).
+  const spendingLine = ['spending_limit', 'spending_held', 'unconfirmed_charges'].includes(
+    consideration.reviewerFailureCode ?? '',
+  )
   const reviewerLabel =
     consideration.reviewerStatus === 'completed'
       ? 'Cover review complete'
-      : (consideration.reviewerStatus === 'failed' ||
-            consideration.reviewerStatus === 'unavailable') &&
-          !noReviewerAsked
-        ? 'Cover review is unavailable.'
-        : 'Manual cover comparison'
+      : spendingLine
+        ? null
+        : (consideration.reviewerStatus === 'failed' ||
+              consideration.reviewerStatus === 'unavailable') &&
+            !noReviewerAsked
+          ? 'Cover review is unavailable.'
+          : 'Manual cover comparison'
+  // Left out at the monthly limit: the spending view says whether its model
+  // lists no price (ADR-0120).
+  const { http } = useReviewContext()
+  const spending = useReviewerSpending(http, consideration.reviewerFailureCode === 'spending_limit')
   // A review that failed at chat time says what to change (#1330-#1332).
-  const reviewerDetail = consideration.reviewerFailureCode
-    ? reviewerFailureCopy[consideration.reviewerFailureCode]
+  const code = consideration.reviewerFailureCode
+  const engine = consideration.reviewerEngine
+  const reviewerDetail = code
+    ? code === 'unconfirmed_charges'
+      ? engine === null || engine === 'codex'
+        ? null
+        : unconfirmedBookCopy(engine, 'comparison')
+      : code === 'spending_limit' && unpriced(spending.data, 'cover_observation')
+        ? noPriceModel
+        : reviewerFailureCopy[code]
     : reviewerUnavailableDetail(consideration.reviewerUnavailableReason)
   return (
     <>
       {/* A manual comparison is the plain state, not a notice (#2320). */}
-      <p
-        className={
-          reviewerLabel === 'Manual cover comparison' ? undefined : 'reviewer-unavailable-detail'
-        }
-      >
-        {reviewerLabel}
-      </p>
+      {reviewerLabel ? (
+        <p
+          className={
+            reviewerLabel === 'Manual cover comparison' ? undefined : 'reviewer-unavailable-detail'
+          }
+        >
+          {reviewerLabel}
+        </p>
+      ) : null}
       {reviewerDetail ? (
         <p className="reviewer-unavailable-detail">
           <SettingsPathText text={reviewerDetail} />
@@ -1008,7 +1000,8 @@ function LibraryCoverChoicesContent({
   prepareFailure: { failure: CoverPrepareFailure | null; record: RecordCoverPrepareFailure }
 } & EvidenceToggle &
   CoverChoiceWording) {
-  const canRetryReviewer = useCanRetryReviewer()
+  const { http } = useReviewContext()
+  const canRetryReviewer = useCoverReviewerReady(http)
   const cover = useCoverChoiceData(reviewCaseId, prepareFailure.record)
   const failure = prepareFailure.failure
   const consideration = field.coverConsideration
@@ -1019,6 +1012,20 @@ function LibraryCoverChoicesContent({
       ? null
       : `${reviewCaseId} ${field.coverTasteSuggestion.verdict_id}`,
   )
+  // An audiobook's covers are never reviewed visually, so a retry could
+  // never run a review (#2320). A comparison refused while its service is
+  // paused is asked again once the service answers, and one refused at the
+  // daily limit once the limit resets, as their reasons say, so neither
+  // offers a retry of its own (#2279, #2773, ADR-0120).
+  const retryable =
+    consideration?.current === true &&
+    (consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable') &&
+    !(audioFileFormat(mediaKind) || mediaKind === 'audio') &&
+    !pauseRefusal(consideration.reviewerFailureCode) &&
+    consideration.reviewerFailureCode !== 'daily_limit'
+  // Nor while the monthly limit would refuse it: reached, or a model with no
+  // price. An owner's retry of a held question goes out (ADR-0120 S11).
+  const spending = useReviewerSpending(http, retryable)
   if (consideration?.current !== true)
     return (
       <PrepareCoverComparison field={field} disabled={disabled} cover={cover} failure={failure} />
@@ -1079,16 +1086,7 @@ function LibraryCoverChoicesContent({
       choose={choose}
     />
   )
-  // An audiobook's covers are never reviewed visually, so a retry could
-  // never run a review (#2320). A comparison refused for credit is asked
-  // again once the service has it, and one refused at the daily limit once
-  // the limit resets, as their reasons say, so neither offers a retry of its
-  // own (#2279, #2773).
-  const reviewerRetryable =
-    (consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable') &&
-    !(audioFileFormat(mediaKind) || mediaKind === 'audio') &&
-    !creditRefusal(consideration.reviewerFailureCode) &&
-    consideration.reviewerFailureCode !== 'daily_limit'
+  const reviewerRetryable = retryable && !retryRefused(spending.data, 'cover_observation')
   return (
     <section
       ref={trackSection}

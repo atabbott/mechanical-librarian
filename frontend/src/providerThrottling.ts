@@ -35,13 +35,17 @@ export const providerLabels: Readonly<Record<string, string>> = settingsVocabula
 const wakesOnAnswer = ({ reasons }: ProviderThrottleEntry) =>
   (reasons.includes('authentication') || reasons.includes('authorization')) &&
   !reasons.includes('configuration')
-export const throttleWhen = (entry: ProviderThrottleEntry, now: Date) =>
+export const throttleWhen = (entry: ProviderThrottleEntry, now: Date, inline = false) =>
   entry.state === 'checking'
     ? 'Retrying now.'
     : entry.state === 'dormant'
       ? wakesOnAnswer(entry)
-        ? 'Retried once the source answers another lookup. Otherwise fix the source, then retry.'
-        : 'No automatic retry. Fix the source, then retry.'
+        ? inline
+          ? 'Retried once the source answers another lookup.'
+          : 'Retried once the source answers another lookup. Otherwise fix the source, then retry.'
+        : inline
+          ? 'No automatic retry.'
+          : 'No automatic retry. Fix the source, then retry.'
       : entry.state === 'exhausted'
         ? 'No automatic retry remains.'
         : entry.next_retry_at === null || entry.next_retry_at * 1000 <= now.getTime()
@@ -51,13 +55,13 @@ export const throttleWhen = (entry: ProviderThrottleEntry, now: Date) =>
  * The entry's sentences after its heading, as the notice and the popover both
  * say them. A throttled source with nothing waiting yet states no count.
  */
-export const throttleLine = (entry: ProviderThrottleEntry, now: Date) => {
+export const throttleLine = (entry: ProviderThrottleEntry, now: Date, inline = false) => {
   const reason = throttleReasonCopy.find(([code]) => entry.reasons.includes(code))
   const count =
     entry.deferred > 0
       ? `${entry.deferred.toLocaleString()} ${entry.deferred === 1 ? 'lookup' : 'lookups'} waiting. `
       : ''
-  return `${reason ? `${reason[1]} ` : ''}${count}${throttleWhen(entry, now)}`
+  return `${reason ? `${reason[1]} ` : ''}${count}${throttleWhen(entry, now, inline)}`
 }
 export const remedyLabel = (remedy: NonNullable<ProviderThrottleEntry['remedy']>) =>
   remedy === 'add_api_key' ? 'Add a Google Books API key' : 'Check the source’s API key'
@@ -298,20 +302,27 @@ export const runScanIds = (data: PreparationView | undefined) =>
     ? data.presentation.now?.scan_ids
     : undefined
 
-/**
- * How much of the ring is drawn: the works checked over the libraries the
- * popover's lines count, held between one fifth and nine tenths so it shows
- * from the first work and the turning gap stays visible to the last.
- */
-export const ringFill = (data: PreparationView | undefined) => {
+/** The works checked, and all works, over the libraries the popover's lines count. */
+export const runWorks = (data: PreparationView | undefined) => {
   const scans = runScanIds(data)
   const counted = (data?.libraries ?? []).filter((item) =>
     scans
       ? item.scan_id !== null && scans.includes(item.scan_id)
       : item.state === 'queued' || item.state === 'discovering' || item.state === 'processing',
   )
-  const total = counted.reduce((sum, item) => sum + item.total, 0)
-  const checked = counted.reduce((sum, item) => sum + item.checked, 0)
+  return {
+    total: counted.reduce((sum, item) => sum + item.total, 0),
+    checked: counted.reduce((sum, item) => sum + item.checked, 0),
+  }
+}
+
+/**
+ * How much of the ring is drawn: the works that run has checked, held between
+ * one fifth and nine tenths so it shows from the first work and the turning
+ * gap stays visible to the last.
+ */
+export const ringFill = (data: PreparationView | undefined) => {
+  const { total, checked } = runWorks(data)
   return Math.min(0.9, Math.max(0.2, total > 0 ? checked / total : 0))
 }
 
@@ -353,3 +364,17 @@ export const mastheadState = (data: PreparationView | undefined, now: number) =>
     fill: ringFill(data),
   }
 }
+
+// Recovery identifies an adapter and library, never a credential account.
+// Only a single saved assignment can identify the corresponding record.
+export const sourceCandidates = (
+  entry: Pick<ProviderThrottleEntry, 'library' | 'adapter'>,
+  document: SettingsView['document'],
+) => {
+  const library = document.libraries.find((item) => item.name === entry.library)
+  return document.providers.filter(
+    (source) =>
+      source.adapter === entry.adapter && library?.provider_connections.includes(source.name),
+  )
+}
+export const sourceRecordId = (name: string) => `settings-source-${encodeURIComponent(name)}`

@@ -2,7 +2,8 @@
 
 The preparation runner's background lane calls `CoverTasteBackground.wake`
 each second: the builder first, then at most one judgement. A judgement is
-counted before dispatch and the model is called with no transaction open;
+counted with its charge just before it is sent (ADR-0120) and the model is
+called with no transaction open;
 its verdict is stored append-only and shown nowhere yet (#1372 PR 4, J1-J7).
 """
 
@@ -28,7 +29,7 @@ from mechanical_librarian.application.cover_taste_judge_contract import (
     admit_taste_judge_request,
     admit_taste_verdict,
     kept_taste_reply,
-    taste_judge_answer_key,
+    taste_judge_answer_keys,
     taste_reply_from_kept,
     taste_verdict_document,
 )
@@ -47,6 +48,7 @@ from mechanical_librarian.application.reviewer_answers import ReviewerAnswerStor
 from mechanical_librarian.application.reviewer_contracts import (
     CREDIT_REFUSALS,
     OpenRouterReviewerError,
+    earlier_reviewers,
 )
 from mechanical_librarian.domain.cover_taste import (
     TASTE_JUDGE_MAX_ALTERNATIVES,
@@ -230,7 +232,7 @@ class CoverTasteJudgeRepository(Protocol):
         now: int,
         model: str,
         daily_limit: int,
-    ) -> tuple[str, bool] | None: ...
+    ) -> tuple[str, bool, bool] | None: ...
 
     def fail(
         self,
@@ -274,6 +276,9 @@ class CoverTasteJudgeService:
         self._recovered = False
         self._idle_until = 0
         self._paused_until = 0
+        # The pause a monthly-limit hold began, and the owner's presses then:
+        # a press since ends it, so what it lets out goes at the next wake.
+        self._held: tuple[int, int] | None = None
         self._noticed_at: int | None = None
         self._queue: list[str] = []
         self._queue_version: int | None = None
@@ -291,20 +296,28 @@ class CoverTasteJudgeService:
             # process's first wake was left by an earlier process.
             repository.interrupt_recovered(now)
             self._recovered = True
-        if now < self._paused_until or now < self._idle_until:
+        pressed = (
+            self._held is not None
+            and self._held[0] == self._paused_until
+            and self._held[1] != self._access.presses
+        )
+        if (now < self._paused_until and not pressed) or now < self._idle_until:
             return False
         active = repository.active()
         model = self._access.current_taste_judge_model()
+        if active is None or model is None:
+            # Nothing can be asked, so nothing waits for the monthly limit.
+            self._access.no_suggestions_due()
+            return False
         if (
-            active is None
-            or model is None
-            or now - active.created_at < TASTE_JUDGE_SETTLE_SECONDS
+            now - active.created_at < TASTE_JUDGE_SETTLE_SECONDS
             or repository.building()
             or repository.refusal(now, self._daily_limit)
         ):
             return False
         due = self._next_due(repository, active.version)
         if due is None:
+            self._access.no_suggestions_due()
             self._idle_until = now + _IDLE_SECONDS
             if self._noticed_at is not None:
                 self._noticed_at = None
@@ -389,14 +402,18 @@ class CoverTasteJudgeService:
         candidates: tuple[JudgeCandidate, ...],
     ) -> None:
         try:
-            engine, model, profile, client = self._access.open_taste_judge()
+            # The due suggestions are weighed once a wake against the monthly
+            # limit; held, the judgement is deferred and stays due (S11).
+            engine, model, profile, client = self._access.open_taste_judge(
+                cleared=self._access.suggestions_cleared(len(self._queue) + 1)
+            )
         except ReviewerAccessApplicationError:
             # Nothing was sent or recorded: the engine is out for now.
             self._paused_until = self._clock() + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS
             return
         judgement_id: str | None = None
-        # What a lost write ends the attempt as: after `claim` the request was
-        # counted and may be charged (S9).
+        # What a lost write ends the attempt as: after `claim` the request may
+        # be counted and charged (S9).
         failure: TasteJudgeFailure = "unavailable"
         stop_day = False
         try:
@@ -413,14 +430,23 @@ class CoverTasteJudgeService:
                     due.consideration_id, active.version, self._clock(), "unavailable"
                 )
                 return
-            key = kept = None
-            if self._answers is not None:
-                key = taste_judge_answer_key(request, engine, model, profile)
+            for wrote, key in (
+                (reviewer[0], key)
+                for reviewer in (
+                    (model, profile),
+                    *earlier_reviewers("cover_taste_judge", engine, model),
+                )
+                for key in taste_judge_answer_keys(request, engine, *reviewer)
+            ):
+                if self._answers is None:
+                    break
                 kept = self._answers.get("cover_taste_judge", key)
-            if kept is not None and key is not None and self._answers is not None:
+                if kept is None:
+                    continue
                 # A kept answer is admitted as a reply would be and stored
-                # without a request or a count (ADR-0112); the pair's Try
-                # again, or an earlier attempt, leaves it to the live path.
+                # without a request or a count (ADR-0112), under the model
+                # that gave it; the pair's Try again, or an earlier attempt,
+                # leaves it to the live path.
                 try:
                     verdict = admit_taste_verdict(
                         request, taste_reply_from_kept(request, kept)
@@ -433,23 +459,17 @@ class CoverTasteJudgeService:
                         due.consideration_id,
                         active.version,
                         self._clock(),
-                        model,
+                        wrote,
                         taste_verdict_document(
                             request,
                             verdict,
                             consideration_id=due.consideration_id,
                             engine=engine,
-                            model=model,
+                            model=wrote,
                         ),
                     ):
                         return
-            try:
-                client.take_check()
-            except ReviewerAccessApplicationError:
-                # Another question is the paused service's check (#2817), so
-                # nothing is counted, sent or recorded.
-                self._paused_until = self._clock() + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS
-                return
+                    break
             claimed = repository.claim(
                 due.consideration_id,
                 active.version,
@@ -459,21 +479,32 @@ class CoverTasteJudgeService:
             )
             if claimed is None:
                 return
-            judgement_id, first = claimed
+            judgement_id, first, owner = claimed
             failure, stop_day = "unknown_charge", True
             try:
                 # The pair's first question is counted for the upgrade
                 # notice once it is sent; the owner's Try again is not
-                # (#2189).
+                # (#2189), and only it is let past a monthly limit's hold.
                 reply = client.run_taste_judge(
                     profile,
                     request,
                     sent=self._access.counting("cover_taste_judge") if first else None,
+                    owner=owner,
                 )
             except TasteChargeUnknownError:
                 repository.fail(
                     judgement_id, self._clock(), "unknown_charge", stop_day=True
                 )
+                return
+            except ReviewerAccessApplicationError as error:
+                # Refused as its charge opened, so nothing was sent: the field
+                # stays due, asked again once the day or the pause allows it
+                # (#2817).
+                failure, stop_day = "unavailable", False
+                repository.defer(judgement_id, self._clock())
+                self._paused_until = self._clock() + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS
+                if error.code == "spending_held":
+                    self._held = (self._paused_until, self._access.presses)
                 return
             except Exception as error:  # noqa: BLE001 - every other outcome sent no verdict
                 failure, stop_day = "unavailable", False
@@ -503,9 +534,11 @@ class CoverTasteJudgeService:
             if reply.usage_reported:
                 failure = "unavailable"
             # A verdict of unknown charge is used but never kept (ADR-0112, 5).
-            if self._answers is not None and key is not None and reply.usage_reported:
+            if self._answers is not None and reply.usage_reported:
                 self._answers.put(
-                    "cover_taste_judge", key, kept_taste_reply(request, verdict)
+                    "cover_taste_judge",
+                    taste_judge_answer_keys(request, engine, model, profile)[0],
+                    kept_taste_reply(request, verdict),
                 )
             repository.succeed(
                 judgement_id,
@@ -538,7 +571,7 @@ class CoverTasteBackground:
     """The taste profile's background work on lane 1, one step per wake:
     revoking stale unwritten taste switches (K6, #2382); else a due build;
     else admitting a taste switch (#1372 PR 5); else at most one judgement
-    (J6)."""
+    (J6), which waits while books are being prepared."""
 
     def __init__(
         self,
@@ -550,16 +583,25 @@ class CoverTasteBackground:
         self._judge = judge
         self._switching = switching
 
-    def wake(self, now: int, changed: Callable[[], object] = lambda: None) -> bool:
+    def wake(
+        self,
+        now: int,
+        changed: Callable[[], object] = lambda: None,
+        preparing: bool = False,
+    ) -> bool:
         if self._switching.retire(now):
             changed()
             return True
-        if self._build.wake(now, changed):
+        if self._build.wake(now, changed, preparing):
             return True
         if self._switching.admit(now):
             changed()
             return True
-        return self._judge.wake(now, changed)
+        # Until the queue is empty the number of suggestions due is short, and
+        # the monthly limit is weighed over all of them (ADR-0120, decision
+        # 16); a work still to be read again would be compared, and paid for,
+        # twice (#2979).
+        return False if preparing else self._judge.wake(now, changed)
 
 
 __all__ = [

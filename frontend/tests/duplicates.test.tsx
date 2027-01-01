@@ -14,6 +14,7 @@ import {
   harbour,
   lanterns,
   member,
+  strays,
 } from './duplicatesFixtures'
 import duplicatesCapture from './wire/get-library-duplicates.200.json'
 
@@ -364,10 +365,9 @@ describe('Library → Duplicates (#1342)', () => {
     expect(paths).toHaveAttribute('readonly')
     expect(paths).toHaveValue('/audiobooks/_incoming/Harbour of Glass (1)')
 
-    const path = within(await detail('Harbour of Glass')).getAllByRole('button', {
-      name: 'Copy path',
-    })[0]
-    if (!path) throw new Error('a path to copy')
+    const path = within(await detail('Harbour of Glass')).getByRole('button', {
+      name: 'Copy path Copy 1',
+    })
     await user.click(path)
     expect(path).toHaveTextContent('Not copied')
     expect(window.getSelection()?.toString()).toBe('/audiobooks/Ivo North/Harbour of Glass')
@@ -377,10 +377,9 @@ describe('Library → Duplicates (#1342)', () => {
     const user = userEvent.setup()
     const write = clipboard(async () => undefined)
     open(duplicatesHttp(duplicatesRead({ groups: [harbour] })))
-    const path = within(await detail('Harbour of Glass')).getAllByRole('button', {
-      name: 'Copy path',
-    })[1]
-    if (!path) throw new Error('a path to copy')
+    const path = within(await detail('Harbour of Glass')).getByRole('button', {
+      name: 'Copy path Copy 2',
+    })
     await user.click(path)
     expect(write).toHaveBeenCalledWith('/audiobooks/_incoming/Harbour of Glass (1)')
     expect(path).toHaveTextContent('Copied')
@@ -406,9 +405,175 @@ describe('Library → Duplicates (#1342)', () => {
     await act(() => queryClient.invalidateQueries({ queryKey: ['duplicates'] }))
     await waitFor(() => expect(screen.getByRole('radio', { name: 'Copy 1 Keep' })).toBeChecked())
     expect(screen.queryByRole('radio', { name: 'Copy 3 Keep' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Works' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('says pairs, resolved works, left-out works and what is not listed yet', async () => {
+  it.each(['selection', 'Keep choice'])(
+    'retires a resolved group’s %s on refresh without reviving it later',
+    async (kind) => {
+      const user = userEvent.setup()
+      let read = duplicatesRead()
+      const { queryClient, router } = open(duplicatesHttp(async () => read))
+      const selection = await screen.findByRole('checkbox', { name: 'Select Harbour of Glass' })
+      await user.click(
+        kind === 'selection' ? selection : screen.getByRole('radio', { name: 'Copy 2 Keep' }),
+      )
+      read = duplicatesRead({ groups: groups.filter((g) => g !== harbour) })
+      await act(() => queryClient.invalidateQueries({ queryKey: ['duplicates'] }))
+      await waitFor(() => expect(selection).not.toBeInTheDocument())
+      read = duplicatesRead()
+      await act(() => queryClient.invalidateQueries({ queryKey: ['duplicates'] }))
+      expect(
+        await screen.findByRole('checkbox', { name: 'Select Harbour of Glass' }),
+      ).not.toBeChecked()
+      expect(screen.getByRole('radio', { name: 'Copy 1 Keep' })).toBeChecked()
+      await user.click(screen.getByRole('button', { name: 'Works' }))
+      await waitFor(() => expect(router.state.location.search.view).toBeUndefined())
+    },
+  )
+
+  it('guards a choice hidden by another Match level until its own result removes it', async () => {
+    const user = userEvent.setup()
+    const http = duplicatesHttp(duplicatesRead())
+    const { queryClient, router } = open(http)
+    const selection = await screen.findByRole('checkbox', { name: 'Select Harbour of Glass' })
+    await user.click(selection)
+    const remaining = groups.filter((g) => g !== harbour)
+    http.getDuplicates.mockResolvedValueOnce(
+      duplicatesRead({ match: 'title_and_creator_exact', groups: remaining }),
+    )
+    await pickMatch(user, 'Same title and every author')
+    await waitFor(() => expect(selection).not.toBeInTheDocument())
+    const leave = screen.getByRole('button', { name: 'Works' })
+    await user.click(leave)
+    await user.click(await screen.findByRole('button', { name: 'Stay in Duplicates' }))
+    await pickMatch(user, 'Same title and any author')
+    expect(await screen.findByRole('checkbox', { name: 'Select Harbour of Glass' })).toBeChecked()
+    http.getDuplicates.mockResolvedValue(duplicatesRead({ groups: remaining }))
+    await act(() => queryClient.invalidateQueries({ queryKey: ['duplicates'] }))
+    await waitFor(() =>
+      expect(screen.queryByRole('checkbox', { name: 'Select Harbour of Glass' })).toBeNull(),
+    )
+    await user.click(leave)
+    await waitFor(() => expect(router.state.location.search.view).toBeUndefined())
+  })
+
+  it('keeps a selection that could have fallen beyond the 5,000-group limit', async () => {
+    const user = userEvent.setup()
+    let read = duplicatesRead()
+    const { queryClient } = open(duplicatesHttp(async () => read))
+    await user.click(await screen.findByRole('checkbox', { name: 'Select Harbour of Glass' }))
+    read = duplicatesRead({
+      groups: Array.from({ length: 5000 }, (_, i) => ({ ...lanterns, key: String(i) })),
+    })
+    await act(() => queryClient.invalidateQueries({ queryKey: ['duplicates'] }))
+    await waitFor(() =>
+      expect(screen.queryByRole('checkbox', { name: 'Select Harbour of Glass' })).toBeNull(),
+    )
+    await user.click(screen.getByRole('button', { name: 'Works' }))
+    expect(await screen.findByRole('dialog', { name: 'Leave Duplicates?' })).toBeVisible()
+  })
+
+  it.each(['recommendation withdrawn', 'chosen copy recommended'])(
+    'drops an ineffective choice on refresh (%s)',
+    async (change) => {
+      const user = userEvent.setup()
+      let read = duplicatesRead({ groups: [harbour] })
+      const { queryClient, router } = open(duplicatesHttp(async () => read))
+      const selection = await screen.findByRole('checkbox', { name: 'Select Harbour of Glass' })
+      const withdraw = change === 'recommendation withdrawn'
+      await user.click(withdraw ? selection : screen.getByRole('radio', { name: 'Copy 2 Keep' }))
+      read = duplicatesRead({ groups: [{ ...harbour, recommended: withdraw ? null : 'g1b' }] })
+      await act(() => queryClient.invalidateQueries({ queryKey: ['duplicates'] }))
+      await waitFor(() => expect(selection).not.toBeChecked())
+      await user.click(screen.getByRole('button', { name: 'Works' }))
+      await waitFor(() => expect(router.state.location.search.view).toBeUndefined())
+    },
+  )
+
+  it('links incomplete coverage at the count to the full comparison details', async () => {
+    const user = userEvent.setup()
+    open(
+      duplicatesHttp(
+        duplicatesRead({ comparison: 'in_progress', left_out: 1287, unread_files: 1 }),
+      ),
+    )
+    const panel = await side()
+    expect(within(panel).getByText('Comparison incomplete')).toBeVisible()
+    expect(within(panel).getByText(/^1,287 items are in folders/u)).toBeVisible()
+    await user.click(within(panel).getByRole('button', { name: 'View details' }))
+    const notes = screen.getByRole('group', { name: 'Comparison details' })
+    expect(notes).toHaveFocus()
+    expect(vi.mocked(notes.scrollIntoView).mock.contexts).toContain(notes)
+    expect(within(notes).getByText(/^1 file could not be read/u)).toBeVisible()
+  })
+
+  it.each(['selection', 'Keep choice'])(
+    'guards a temporary %s when leaving Duplicates',
+    async (kind) => {
+      const user = userEvent.setup()
+      const { router } = open(duplicatesHttp(duplicatesRead()))
+      const panel = await side()
+      expect(within(panel).getByText(/Your selections and Keep choices/u)).toBeVisible()
+      const choice =
+        kind === 'selection'
+          ? within(panel).getByRole('checkbox', { name: `Select ${harbour.title}` })
+          : within(await detail('Harbour')).getByRole('radio', { name: 'Copy 2 Keep' })
+      await user.click(choice)
+      const leave = screen.getByRole('button', { name: 'Works' })
+      await user.click(leave)
+      const dialog = await screen.findByRole('dialog', { name: 'Leave Duplicates?' })
+      expect(within(dialog).getByRole('button', { name: 'Stay in Duplicates' })).toHaveFocus()
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(choice).toBeChecked()
+      expect(router.state.location.search.view).toBe('duplicates')
+      await user.click(leave)
+      await user.click(await screen.findByRole('button', { name: 'Leave and clear choices' }))
+      await waitFor(() => expect(router.state.location.search.view).toBeUndefined())
+      await user.click(await screen.findByRole('button', { name: 'Duplicates' }))
+      expect(
+        within(await side()).getByRole('checkbox', { name: `Select ${harbour.title}` }),
+      ).not.toBeChecked()
+      expect(
+        within(await detail('Harbour')).getByRole('radio', { name: 'Copy 1 Keep' }),
+      ).toBeChecked()
+    },
+  )
+
+  it.each(['nothing', 'a selection', 'a Keep without a recommendation'])(
+    'restoring the recommended Keep leaves %s to guard',
+    async (remaining) => {
+      const user = userEvent.setup()
+      const { router } = open(duplicatesHttp(duplicatesRead()))
+      const works = await list()
+      if (remaining === 'a selection') {
+        await user.click(within(works).getByRole('checkbox', { name: `Select ${harbour.title}` }))
+      } else if (remaining === 'a Keep without a recommendation') {
+        await user.click(within(works).getByRole('button', { name: /^The Cartographer/u }))
+        const other = await detail('The Cartographer')
+        await user.click(within(other).getByRole('radio', { name: 'Copy 1 Keep' }))
+        await user.click(within(works).getByRole('button', { name: /^Harbour/u }))
+      }
+      const panel = within(await detail('Harbour'))
+      const recommended = panel.getByRole('radio', { name: 'Copy 1 Keep' })
+      expect(recommended).toBeChecked()
+      await user.click(panel.getByRole('radio', { name: 'Copy 2 Keep' }))
+      expect(recommended).not.toBeChecked()
+      await user.click(recommended)
+      expect(recommended).toBeChecked()
+      await user.click(screen.getByRole('button', { name: 'Works' }))
+      if (remaining === 'nothing') {
+        await waitFor(() => expect(router.state.location.search.view).toBeUndefined())
+        expect(screen.queryByRole('dialog')).toBeNull()
+      } else {
+        expect(await screen.findByRole('dialog', { name: 'Leave Duplicates?' })).toBeVisible()
+      }
+    },
+  )
+
+  it('says pairs, resolved works and left-out works', async () => {
     open(
       duplicatesHttp(
         duplicatesRead({
@@ -431,16 +596,15 @@ describe('Library → Duplicates (#1342)', () => {
       'The Quiet Engine by June Asare: EPUB and M4B',
       'Small Hours by Ada Fenwick: EPUB and MP3',
     ])
-    // The pairs region holds the pairs only. The notes after it: what is not
-    // listed yet, then the items not compared, counted with a thousands
-    // separator, then the resolved line. None of them sits above the list.
-    expect(within(pairs).queryByText(/not listed yet|Resolved/u)).toBeNull()
+    // The pairs region holds the pairs only. The notes after it: the items
+    // not compared, counted with a thousands separator, then the resolved
+    // line. The short coverage notice links here from the count.
+    expect(within(pairs).queryByText(/Resolved/u)).toBeNull()
     const others = pairs.closest<HTMLElement>('.dup-others')
     if (!others) throw new Error('the notes')
     const notes = Array.from(others.querySelectorAll('ul, p')).map((node) => node.textContent)
     expect(notes.slice(1)).toEqual([
       'The Quiet Engine by June Asare: EPUB and M4BSmall Hours by Ada Fenwick: EPUB and MP3',
-      'Extra files inside one Audiobookshelf item, and files Audiobookshelf has not added, are not listed yet.',
       '1,287 Audiobookshelf items are not compared because Mechanical Librarian can’t see their folders.',
       'Resolved since the last scan: Paper Moons, Quiet Tides and Lamplight now have one copy each.',
     ])
@@ -473,11 +637,7 @@ describe('Library → Duplicates (#1342)', () => {
     expect(within(column).getByText('No work is held more than once.')).toBeVisible()
     expect(within(column).getByRole('combobox', { name: 'Match' })).toBeVisible()
     expect(within(column).getByRole('searchbox', { name: 'Search title or author' })).toBeVisible()
-    expect(
-      screen.getByText(
-        'Extra files inside one Audiobookshelf item, and files Audiobookshelf has not added, are not listed yet.',
-      ),
-    ).toBeVisible()
+    expect(screen.queryByText(/not listed yet/u)).toBeNull()
     cleanup()
     const http = createHttp()
     renderRoute('/library?lens=all&view=duplicates', http)
@@ -597,7 +757,7 @@ describe('Library → Duplicates (#1342)', () => {
       ...within(selecting).getAllByRole('checkbox'),
       ...within(selecting).getAllByRole('button'),
       ...within(compared).getAllByRole('radio'),
-      ...within(compared).getAllByRole('button', { name: 'Copy path' }),
+      ...within(compared).getAllByRole('button', { name: /^Copy path Copy \d$/u }),
       screen.getByRole('button', { name: 'Copy 1 path' }),
       screen.getByRole('button', { name: 'Clear selection' }),
     ]
@@ -719,6 +879,270 @@ const many = Array.from({ length: 30 }, (_, i) => {
   return group(`m${n}`, `Volume ${n}`, {
     authors: [i % 2 ? 'Odd Writer' : 'Even Writer'],
     members: [member(`m${n}a`), member(`m${n}b`, { path: `/books/extra/${n}` })],
+  })
+})
+
+describe('files that hold a work’s bytes and are no work (#1344)', () => {
+  it('says where each one is, offers no Keep for it and never compares it', async () => {
+    open(duplicatesHttp(duplicatesRead({ groups: [strays] })))
+    const region = await detail('The Glass Orchard')
+    expect(
+      within(region).getByText(
+        'The files are identical. Recommended because it is the only copy that is a work in Audiobookshelf.',
+      ),
+    ).toBeVisible()
+    // Only the work can be kept.
+    expect(within(region).getAllByRole('radio')).toHaveLength(1)
+    expect(within(region).getByRole('radio', { name: 'Copy 1 Keep' })).toBeChecked()
+    const heads = Array.from(region.querySelectorAll('thead th')).map((th) => th.textContent)
+    // The link is reported as a link: the copy to keep names it, and only
+    // the link says removing it frees no space.
+    expect(heads).toEqual([
+      'Copy 1KeepRecommendedLink to the same file as Copy 4.',
+      'Copy 2Not added to Audiobookshelf. Same file as Copy 1.',
+      'Copy 3Extra file in a work. Same file as Copy 1.',
+      'Copy 4, a linkNot added to Audiobookshelf.Link to the same file as Copy 1. Removing it frees no space.',
+    ])
+    // A link is no extra copy; the count names it apart.
+    expect(within(region).getByText('3 copies, 1 link')).toBeVisible()
+    // A copy that is no work states its library, format and size, and
+    // nothing a report says, so no row differs on it and none reads Not read.
+    expect(cellsOf(region, 'Library')).toEqual(['Ebooks', 'Ebooks', 'Ebooks', 'Ebooks'])
+    expect(cellsOf(region, 'Size')).toEqual(['1.8 MB', '1.8 MB', '1.8 MB', '1.8 MB'])
+    expect(cellsOf(region, 'Language')).toEqual(['English', '', '', ''])
+    expect(within(region).queryByText('differs')).toBeNull()
+    expect(within(region).queryByText('Not read')).toBeNull()
+    expect(within(region).getByRole('button', { name: 'Copy path Copy 4, a link' })).toBeVisible()
+    expect(cellsOf(region, 'Path').map((cell) => cell.replace(/Copy path$/u, ''))).toEqual([
+      '/books/Noor Haddad/The Glass Orchard',
+      '/books/Downloads/The Glass Orchard.epub',
+      '/books/Noor Haddad/The Glass Orchard/The Glass Orchard (1).epub',
+      '/books/Backup/The Glass Orchard.epub',
+    ])
+    expect(screen.queryByText(/not listed yet/u)).toBeNull()
+  })
+
+  it('still names the work’s copy when two files that are no work link to each other', async () => {
+    const work = strays.members.map((m) => {
+      if (m.key === 'g7a') return { ...m, link_to: null }
+      if (m.key === 'g7b') return { ...m, link_to: 'g7d' }
+      return m.key === 'g7d' ? { ...m, link_to: 'g7b' } : m
+    })
+    open(duplicatesHttp(duplicatesRead({ groups: [{ ...strays, members: work }] })))
+    const region = await detail('The Glass Orchard')
+    const heads = Array.from(region.querySelectorAll('thead th')).map((th) => th.textContent)
+    // Removing both does free the space, so only the link says it does not.
+    expect([heads[1], heads[3]]).toEqual([
+      'Copy 2Not added to Audiobookshelf. Same file as Copy 1.Link to the same file as Copy 4.',
+      'Copy 4, a linkNot added to Audiobookshelf. Same file as Copy 1.Link to the same file as Copy 2. Removing it frees no space.',
+    ])
+  })
+
+  it('copies the files to move, the one inside the work to keep included', async () => {
+    const user = userEvent.setup()
+    const write = clipboard(async () => undefined)
+    open(duplicatesHttp(duplicatesRead({ groups: [strays] })))
+    await user.click(
+      within(await list()).getByRole('checkbox', { name: 'Select The Glass Orchard' }),
+    )
+    await user.click(screen.getByRole('button', { name: 'Copy 3 paths' }))
+    expect(write).toHaveBeenCalledExactlyOnceWith(
+      [
+        '/books/Downloads/The Glass Orchard.epub',
+        '/books/Noor Haddad/The Glass Orchard/The Glass Orchard (1).epub',
+        '/books/Backup/The Glass Orchard.epub',
+      ].join('\n'),
+    )
+  })
+})
+
+describe('how far the comparison is, and what it leaves out (#1344)', () => {
+  it('says the files are not all compared yet, and an empty list says so far', async () => {
+    open(duplicatesHttp(duplicatesRead({ groups: [], comparison: 'in_progress' })))
+    expect(
+      await screen.findByText('No work is held more than once in the files compared so far.'),
+    ).toBeVisible()
+    expect(
+      screen.getByText(
+        'Mechanical Librarian has not finished comparing the files in the library folders. Copies it has not compared yet are not listed.',
+      ),
+    ).toBeVisible()
+  })
+
+  it('says nothing of the comparison once it is finished or when no folder is walked', async () => {
+    for (const comparison of ['finished', 'none'] as const) {
+      open(duplicatesHttp(duplicatesRead({ groups: [], comparison })))
+      expect(await screen.findByText('No work is held more than once.')).toBeVisible()
+      expect(screen.queryByText(/has not finished comparing/u)).toBeNull()
+      cleanup()
+    }
+  })
+
+  it('counts the files not read and the items with no main file apart', async () => {
+    open(
+      duplicatesHttp(
+        duplicatesRead({
+          comparison: 'not_started',
+          unread_files: 2,
+          no_main_file: 1,
+          left_out: 3,
+        }),
+      ),
+    )
+    expect(within(await side()).getByText('1 item has no main file.')).toBeVisible()
+    expect(
+      await screen.findByText('2 files could not be read, so they are not compared.'),
+    ).toBeVisible()
+    expect(
+      screen.getByText(
+        '1 Audiobookshelf item holds several books and none is its main file, so it is not compared.',
+      ),
+    ).toBeVisible()
+    expect(
+      screen.getByText(
+        '3 Audiobookshelf items are not compared because Mechanical Librarian can’t see their folders.',
+      ),
+    ).toBeVisible()
+    expect(screen.getByText(/has not finished comparing/u)).toBeVisible()
+    cleanup()
+    open(duplicatesHttp(duplicatesRead({ unread_files: 1, no_main_file: 4 })))
+    expect(within(await side()).getByText('4 items have no main file.')).toBeVisible()
+    expect(
+      await screen.findByText('1 file could not be read, so it is not compared.'),
+    ).toBeVisible()
+    expect(
+      screen.getByText(
+        '4 Audiobookshelf items hold several books and none is their main file, so they are not compared.',
+      ),
+    ).toBeVisible()
+  })
+
+  it('counts a link apart from the extra copies, and copies past those shown', async () => {
+    const more = { ...strays, files_not_shown: 12 }
+    open(duplicatesHttp(duplicatesRead({ groups: [more] })))
+    expect(
+      await screen.findByText(/^1 work is held more than once, with 14 extra copies and 1 link\./u),
+    ).toBeVisible()
+    expect(screen.getByText('1 work, 14 extra copies, 1 link')).toBeVisible()
+    const region = await detail('The Glass Orchard')
+    expect(
+      within(region).getByText('12 more copies are not shown, and their paths are not copied.'),
+    ).toBeVisible()
+    expect(within(region).getByText('15 copies, 1 link')).toBeVisible()
+  })
+
+  it.each([
+    [1, 1, '1 more link is not shown, and its path is not copied.', '3 copies, 2 links'],
+    [
+      3,
+      2,
+      '3 more copies and links are not shown, and their paths are not copied.',
+      '4 copies, 3 links',
+    ],
+  ])(
+    'counts %i files not shown, %i of them links, apart from the copies',
+    async (files_not_shown, links_not_shown, note, heading) => {
+      const more = { ...strays, files_not_shown, links_not_shown }
+      open(duplicatesHttp(duplicatesRead({ groups: [more] })))
+      const region = await detail('The Glass Orchard')
+      expect(within(region).getByText(note)).toBeVisible()
+      expect(within(region).getByText(heading)).toBeVisible()
+    },
+  )
+})
+
+describe('works of one file, links alone, and copies not in the answer (#1344)', () => {
+  const twoTitles = group('g8', 'The Tide Clock', {
+    authors: ['Mira Holt'],
+    tier: 'same_file',
+    reason: 'added_first',
+    members: [
+      member('g8a', { title: 'The Tide Clock', authors: ['Mira Holt'] }),
+      member('g8b', { title: 'Tide Clock: A Novel', authors: ['M. Holt'] }),
+    ],
+  })
+
+  it('shows Title and Author rows only when the works differ, marked as differing', async () => {
+    open(duplicatesHttp(duplicatesRead({ groups: [twoTitles] })))
+    const region = await detail('The Tide Clock')
+    expect(within(region).getByRole('row', { name: /^Title differs/u })).toHaveTextContent(
+      'The Tide ClockTide Clock: A Novel',
+    )
+    expect(within(region).getByRole('row', { name: /^Author differs/u })).toHaveTextContent(
+      'Mira HoltM. Holt',
+    )
+    cleanup()
+    open(duplicatesHttp(duplicatesRead({ groups: [harbour] })))
+    const same = await detail('Harbour of Glass')
+    expect(within(same).queryByRole('row', { name: /^Title/u })).toBeNull()
+    expect(within(same).queryByRole('row', { name: /^Author/u })).toBeNull()
+  })
+
+  it('finds a group by the title or author of any of its works', async () => {
+    const user = userEvent.setup()
+    open(duplicatesHttp(duplicatesRead({ groups: [twoTitles, harbour] })))
+    await user.type(
+      await screen.findByRole('searchbox', { name: 'Search title or author' }),
+      'novel',
+    )
+    const titles = within(await list())
+      .getAllByRole('button')
+      .map((b) => b.querySelector('.dup-list-title')?.textContent)
+    expect(titles).toEqual(['The Tide Clock'])
+  })
+
+  it('counts links alone without "0 extra copies"', async () => {
+    const linked = (key: string, title: string) =>
+      group(key, title, {
+        tier: 'same_file',
+        reason: 'added_first',
+        members: [
+          member(`${key}a`, { link_to: `${key}b` }),
+          member(`${key}b`, { link_to: `${key}a` }),
+        ],
+      })
+    open(duplicatesHttp(duplicatesRead({ groups: [linked('l1', 'Alder'), linked('l2', 'Birch')] })))
+    expect(
+      await screen.findByText(/^2 works are held more than once, with 2 links\./u),
+    ).toBeVisible()
+    expect(screen.getByText('2 works, 2 links')).toBeVisible()
+    expect(screen.getByText('2 works · 2 links')).toBeVisible()
+    expect(screen.queryByText(/0 extra/u)).toBeNull()
+  })
+
+  it('shows the size of a copy that is no work when the work states none', async () => {
+    const loose = group('g8', 'Lantern Street', {
+      tier: 'same_file',
+      reason: 'only_item',
+      members: [
+        member('g8a', { size_bytes: null }),
+        member('g8b', {
+          placement: 'not_added',
+          read: false,
+          language: null,
+          size_bytes: 3_000_000,
+          same_as: 'g8a',
+        }),
+      ],
+    })
+    open(duplicatesHttp(duplicatesRead({ groups: [loose] })))
+    const region = await detail('Lantern Street')
+    expect(within(region).getByRole('row', { name: /^Size None 3\.0 MB$/u })).toBeVisible()
+  })
+
+  it('names no copy a file is the same as when that copy is not in the answer', async () => {
+    const away = group('g9', 'Lantern Street', {
+      tier: 'same_file',
+      reason: 'only_item',
+      members: [
+        member('g9a'),
+        member('g9b', { placement: 'not_added', read: false, language: null, same_as: 'gone' }),
+      ],
+    })
+    open(duplicatesHttp(duplicatesRead({ groups: [away] })))
+    const region = await detail('Lantern Street')
+    expect(within(region).getByText('Not added to Audiobookshelf.')).toBeVisible()
+    expect(within(region).queryByText(/Same file as/u)).toBeNull()
   })
 })
 

@@ -53,6 +53,31 @@ def work_lookup(
     return MetadataLookup(ProviderQueryKind.WORK, (), title, authors)
 
 
+def genre_vote(name: object, count: int = 5) -> dict[str, object]:
+    """One genre name a book's readers voted for, as Hardcover states it."""
+    return {
+        "tag": name,
+        "count": count,
+        "tagSlug": "slug",
+        "category": "Genre",
+        "categorySlug": "genre",
+        "spoilerRatio": 0.0,
+    }
+
+
+def _genre_votes(
+    tags: list[dict[str, object]], taggings: list[dict[str, object]]
+) -> list[dict[str, object]]:
+    held = {tagging["tag_id"] for tagging in taggings}
+    return [
+        genre_vote(tag.get("tag"))
+        for tag in tags
+        if tag.get("id") in held
+        and type(category := tag.get("tag_category")) is dict
+        and category.get("category") == "Genre"
+    ]
+
+
 def hardcover_envelope(
     rows: list[dict[str, object]],
     books: list[dict[str, object]],
@@ -112,6 +137,10 @@ def hardcover_envelope(
                 "contributions": book.get("contributions", []),
                 "book_series": book.get("book_series", []),
                 "taggings": taggings,
+                # Unless a book states its votes, five readers gave it each
+                # genre it is tagged with.
+                "users_count": book.get("users_count", 100),
+                "genre_votes": book.get("genre_votes", _genre_votes(tags, taggings)),
             }
         )
     return {

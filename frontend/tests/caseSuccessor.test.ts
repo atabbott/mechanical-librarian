@@ -67,6 +67,7 @@ const openLibrary = (
     ownerField: { current: null },
     noticeMovedOwner: () => undefined,
     followed: false,
+    recordMove: () => undefined,
   }
   const hook = renderHook((props: Page) => useCaseSuccessor(props), {
     initialProps: page,

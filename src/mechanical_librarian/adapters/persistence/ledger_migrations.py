@@ -92,6 +92,10 @@ _NEVER_RESET = frozenset(
         "field_effect_authorities",
         "field_effect_no_changes",
         "field_effects",
+        # The applied genre answers: an audit record, and what binds each
+        # unwritten applied decision's value when it is carried (#1347).
+        "genre_answer_applications",
+        "genre_answer_application_works",
     }
 )
 
@@ -386,6 +390,79 @@ def _settings_admit_a_browser_address(_connection: sqlite3.Connection) -> None:
     """Change nothing; format 12 only admits an optional settings key."""
 
 
+# --- Format 12 -> 13: what each reviewer question costs (ADR-0120, #2278) --
+# The open charges and the month's totals, frozen as format 13 creates them.
+# Both start empty: no earlier question was charged.
+V13_REVIEWER_OPEN_CHARGES_SQL = "CREATE TABLE reviewer_open_charges (charge_id INTEGER PRIMARY KEY, month TEXT NOT NULL CHECK(typeof(month)='text' AND length(month)=7 AND month GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]'), task TEXT NOT NULL CHECK(task IN ('cover_observation','description_rewrite','cover_taste_build','cover_taste_judge')), engine TEXT NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')), model TEXT NOT NULL CHECK(typeof(model)='text' AND length(model) BETWEEN 1 AND 256), worst_case INTEGER CHECK(worst_case IS NULL OR (typeof(worst_case)='integer' AND worst_case>=0)), opened_at INTEGER NOT NULL CHECK(typeof(opened_at)='integer' AND opened_at>=0))"
+V13_REVIEWER_SPENDING_SQL = "CREATE TABLE reviewer_spending (month TEXT NOT NULL CHECK(typeof(month)='text' AND length(month)=7 AND month GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]'), task TEXT NOT NULL CHECK(task IN ('cover_observation','description_rewrite','cover_taste_build','cover_taste_judge')), engine TEXT NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')), model TEXT NOT NULL CHECK(typeof(model)='text' AND length(model) BETWEEN 1 AND 256), questions INTEGER NOT NULL CHECK(typeof(questions)='integer' AND questions>=1), reported INTEGER NOT NULL CHECK(typeof(reported)='integer' AND reported>=0), unconfirmed_questions INTEGER NOT NULL CHECK(typeof(unconfirmed_questions)='integer' AND unconfirmed_questions>=0), unconfirmed INTEGER NOT NULL CHECK(typeof(unconfirmed)='integer' AND unconfirmed>=0), unpriced_questions INTEGER NOT NULL CHECK(typeof(unpriced_questions)='integer' AND unpriced_questions>=0), PRIMARY KEY(month,task,engine,model), CHECK(unconfirmed_questions+unpriced_questions<=questions))"
+
+
+def _create_reviewer_spending(connection: sqlite3.Connection) -> None:
+    """Create the empty open-charge and monthly total tables; no row is
+    written."""
+    connection.execute(V13_REVIEWER_OPEN_CHARGES_SQL)
+    connection.execute(V13_REVIEWER_SPENDING_SQL)
+
+
+# --- Format 13 -> 14: each library's genre list changes (#1347) ---
+# The table and its triggers, frozen as format 14 creates them. It starts
+# empty: every library's list is the shipped one until the owner changes it.
+V14_GENRE_LIST_CHANGES_SQL = "CREATE TABLE genre_list_changes (library_name TEXT NOT NULL CHECK(typeof(library_name)='text' AND length(library_name) BETWEEN 1 AND 128), revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 20000), change TEXT NOT NULL CHECK(change IN ('map_name','leave_out','make_unknown','undo_name','add_genre','rename_genre','remove_genre','undo_genre')), name TEXT CHECK(name IS NULL OR (typeof(name)='text' AND length(name) BETWEEN 1 AND 512)), name_key TEXT CHECK(name_key IS NULL OR (typeof(name_key)='text' AND length(name_key) BETWEEN 1 AND 2048)), genre_id TEXT CHECK(genre_id IS NULL OR (length(genre_id)=64 AND genre_id NOT GLOB '*[^0-9a-f]*')), genres TEXT CHECK(genres IS NULL OR (json_valid(genres) AND json_array_length(genres) BETWEEN 1 AND 2)), idempotency_digest TEXT NOT NULL UNIQUE CHECK(length(idempotency_digest)=64 AND idempotency_digest NOT GLOB '*[^0-9a-f]*'), request_digest TEXT NOT NULL CHECK(length(request_digest)=64 AND request_digest NOT GLOB '*[^0-9a-f]*'), created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at>=0), CHECK((change='map_name' AND name IS NOT NULL AND name_key IS NOT NULL AND genres IS NOT NULL AND genre_id IS NULL) OR (change IN ('leave_out','make_unknown','undo_name') AND name IS NOT NULL AND name_key IS NOT NULL AND genres IS NULL AND genre_id IS NULL) OR (change IN ('add_genre','rename_genre') AND name IS NOT NULL AND name_key IS NOT NULL AND genre_id IS NOT NULL AND genres IS NULL) OR (change IN ('remove_genre','undo_genre') AND genre_id IS NOT NULL AND name IS NULL AND name_key IS NULL AND genres IS NULL)), PRIMARY KEY(library_name,revision)) WITHOUT ROWID"
+V14_GENRE_LIST_CHANGE_TRIGGERS = {
+    f"genre_list_changes_no_{operation}": (
+        f"CREATE TRIGGER genre_list_changes_no_{operation} BEFORE "
+        f"{operation.upper()} ON genre_list_changes BEGIN SELECT "
+        "RAISE(ABORT, 'genre list changes are append-only'); END"
+    )
+    for operation in ("update", "delete")
+}
+
+
+def _create_genre_list_changes(connection: sqlite3.Connection) -> None:
+    """Create the empty table and its triggers; no row is written."""
+    connection.execute(V14_GENRE_LIST_CHANGES_SQL)
+    for statement in V14_GENRE_LIST_CHANGE_TRIGGERS.values():
+        connection.execute(statement)
+
+
+# --- Format 14 -> 15: the reviewer's monthly spending limit (ADR-0120, #2278)
+# The limit and the owner's latest answer, frozen as format 15 creates them.
+# It starts with no row, which is no limit: none is the state after an
+# upgrade (decision 1).
+V15_REVIEWER_SPENDING_LIMIT_SQL = "CREATE TABLE reviewer_spending_limit (singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton=1), limit_dollars INTEGER CHECK(limit_dollars IS NULL OR (typeof(limit_dollars)='integer' AND limit_dollars BETWEEN 1 AND 10000)), revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>=1), changed_at INTEGER NOT NULL CHECK(typeof(changed_at)='integer' AND changed_at>=0), answer TEXT CHECK(answer IS NULL OR answer IN ('ask','without')), answer_month TEXT CHECK(answer_month IS NULL OR (typeof(answer_month)='text' AND length(answer_month)=7 AND answer_month GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]')), answer_revision INTEGER CHECK(answer_revision IS NULL OR (typeof(answer_revision)='integer' AND answer_revision>=1)), answered_at INTEGER CHECK(answered_at IS NULL OR (typeof(answered_at)='integer' AND answered_at>=0)), pressed INTEGER NOT NULL DEFAULT 0 CHECK(pressed IN (0,1)), CHECK((answer IS NULL)=(answer_month IS NULL) AND (answer IS NULL)=(answer_revision IS NULL) AND (answer IS NULL)=(answered_at IS NULL)), CHECK(answer IS NOT NULL OR pressed=0))"
+
+
+def _create_reviewer_spending_limit(connection: sqlite3.Connection) -> None:
+    """Create the empty monthly limit table; no row is written."""
+    connection.execute(V15_REVIEWER_SPENDING_LIMIT_SQL)
+
+
+# --- Format 15 -> 16: an answer for a genre name applied to its works (#1347) -
+# The tables, index and triggers, frozen as format 16 creates them. They start
+# empty: no answer has been applied before this format.
+V16_GENRE_ANSWER_APPLICATIONS_SQL = "CREATE TABLE genre_answer_applications (application_id TEXT PRIMARY KEY NOT NULL CHECK(length(application_id)=64 AND application_id NOT GLOB '*[^0-9a-f]*'), library_name TEXT NOT NULL CHECK(typeof(library_name)='text' AND length(library_name) BETWEEN 1 AND 128), revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 20000), name TEXT NOT NULL CHECK(typeof(name)='text' AND length(name) BETWEEN 1 AND 512), name_key TEXT NOT NULL CHECK(typeof(name_key)='text' AND length(name_key) BETWEEN 1 AND 2048), genres TEXT CHECK(genres IS NULL OR (json_valid(genres) AND json_array_length(genres) BETWEEN 1 AND 2)), group_digest TEXT NOT NULL CHECK(length(group_digest)=64 AND group_digest NOT GLOB '*[^0-9a-f]*'), listed INTEGER NOT NULL CHECK(typeof(listed)='integer' AND listed BETWEEN 1 AND 200), idempotency_digest TEXT NOT NULL UNIQUE CHECK(length(idempotency_digest)=64 AND idempotency_digest NOT GLOB '*[^0-9a-f]*'), request_digest TEXT NOT NULL CHECK(length(request_digest)=64 AND request_digest NOT GLOB '*[^0-9a-f]*'), created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at>=0))"
+V16_GENRE_ANSWER_APPLICATION_WORKS_SQL = "CREATE TABLE genre_answer_application_works (application_id TEXT NOT NULL REFERENCES genre_answer_applications(application_id), connection_name TEXT NOT NULL CHECK(typeof(connection_name)='text' AND length(connection_name) BETWEEN 1 AND 128), item_id TEXT NOT NULL CHECK(typeof(item_id)='text' AND length(item_id) BETWEEN 1 AND 512), position INTEGER NOT NULL CHECK(typeof(position)='integer' AND position BETWEEN 0 AND 199), review_case_id TEXT CHECK(review_case_id IS NULL OR (review_case_id GLOB 'review_case_[0-9a-f]*' AND length(review_case_id)=76)), outcome TEXT NOT NULL CHECK(outcome IN ('chosen','no_case','changed','no_permission','pinned','owner_answer','library_edit','preparing','no_other_genre','full')), decision_id TEXT UNIQUE CHECK(decision_id IS NULL OR (decision_id GLOB 'human_decision_[0-9a-f]*' AND length(decision_id)=79)), recorded_at INTEGER NOT NULL CHECK(typeof(recorded_at)='integer' AND recorded_at>=0), CHECK((outcome='chosen')=(decision_id IS NOT NULL)), CHECK(outcome<>'chosen' OR review_case_id IS NOT NULL), PRIMARY KEY(application_id,connection_name,item_id))"
+V16_GENRE_ANSWER_APPLICATION_WORKS_ITEM_INDEX_SQL = "CREATE INDEX genre_answer_application_works_item ON genre_answer_application_works(connection_name,item_id)"
+V16_GENRE_ANSWER_TRIGGERS = {
+    f"{table}_no_{operation}": (
+        f"CREATE TRIGGER {table}_no_{operation} BEFORE {operation.upper()} ON "
+        f"{table} BEGIN SELECT RAISE(ABORT, 'genre answer applications are "
+        "append-only'); END"
+    )
+    for table in ("genre_answer_applications", "genre_answer_application_works")
+    for operation in ("update", "delete")
+}
+
+
+def _create_genre_answer_applications(connection: sqlite3.Connection) -> None:
+    """Create the empty tables, their index and triggers; no row is written."""
+    connection.execute(V16_GENRE_ANSWER_APPLICATIONS_SQL)
+    connection.execute(V16_GENRE_ANSWER_APPLICATION_WORKS_SQL)
+    connection.execute(V16_GENRE_ANSWER_APPLICATION_WORKS_ITEM_INDEX_SQL)
+    for statement in V16_GENRE_ANSWER_TRIGGERS.values():
+        connection.execute(statement)
+
+
 # Each format's consent envelope inputs, frozen as that format's build had
 # them: (envelope schema, sorted destination set). A run reads the earlier
 # format's entry to know which consents were current before it, and which
@@ -424,6 +501,10 @@ CONSENT_ENVELOPES: dict[int, tuple[str, tuple[str, ...]]] = {
     10: _V1_CONSENT_ENVELOPE,
     11: _V1_CONSENT_ENVELOPE,
     12: _V1_CONSENT_ENVELOPE,
+    13: _V1_CONSENT_ENVELOPE,
+    14: _V1_CONSENT_ENVELOPE,
+    15: _V1_CONSENT_ENVELOPE,
+    16: _V1_CONSENT_ENVELOPE,
 }
 
 
@@ -523,6 +604,40 @@ LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
         created=frozenset({("table", "reviewer_task_requests")}),
     ),
     LedgerMigration(11, _settings_admit_a_browser_address),
+    LedgerMigration(
+        12,
+        _create_reviewer_spending,
+        created=frozenset(
+            {("table", "reviewer_open_charges"), ("table", "reviewer_spending")}
+        ),
+    ),
+    LedgerMigration(
+        13,
+        _create_genre_list_changes,
+        created=frozenset(
+            {
+                ("table", "genre_list_changes"),
+                *(("trigger", name) for name in V14_GENRE_LIST_CHANGE_TRIGGERS),
+            }
+        ),
+    ),
+    LedgerMigration(
+        14,
+        _create_reviewer_spending_limit,
+        created=frozenset({("table", "reviewer_spending_limit")}),
+    ),
+    LedgerMigration(
+        15,
+        _create_genre_answer_applications,
+        created=frozenset(
+            {
+                ("table", "genre_answer_applications"),
+                ("table", "genre_answer_application_works"),
+                ("index", "genre_answer_application_works_item"),
+                *(("trigger", name) for name in V16_GENRE_ANSWER_TRIGGERS),
+            }
+        ),
+    ),
 )
 
 

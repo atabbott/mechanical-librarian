@@ -1,7 +1,7 @@
 // Activity's Library progress card: Library's works settled and needing you,
 // in total, per library and per field (#1335). It owns its read, its states
 // and its hash handoff, so the Activity page only places it.
-import { useRouterState } from '@tanstack/react-router'
+import { Link, useRouterState } from '@tanstack/react-router'
 import { useEffect, useRef } from 'react'
 
 import { BuildMismatchError } from '../api/http'
@@ -18,7 +18,13 @@ const libraryProgressHash = 'activity-library-progress'
 const headingId = 'activity-library-progress-heading'
 const heading = () => document.getElementById(headingId)
 
-export const ActivityLibraryProgress = ({ http }: { http: ReviewHttp }) => {
+export const ActivityLibraryProgress = ({
+  http,
+  withinView = false,
+}: {
+  http: ReviewHttp
+  withinView?: boolean
+}) => {
   // Under Library's key, so a live Library update refreshes it as it does
   // Library's own counts.
   const query = useQuery({
@@ -37,7 +43,7 @@ export const ActivityLibraryProgress = ({ http }: { http: ReviewHttp }) => {
   // refused still shows where the counts will be.
   const shown = query.data === undefined || query.data.totals.all > 0
   useEffect(() => {
-    if (hash !== libraryProgressHash) {
+    if (withinView || hash !== libraryProgressHash) {
       arrived.current = false
       return
     }
@@ -53,11 +59,11 @@ export const ActivityLibraryProgress = ({ http }: { http: ReviewHttp }) => {
     return () => {
       cancelAnimationFrame(frame)
     }
-  }, [hash, query.isPending, shown])
+  }, [hash, query.isPending, shown, withinView])
   if (!shown) return null
   return (
     <section
-      id={libraryProgressHash}
+      id={withinView ? undefined : libraryProgressHash}
       ref={section}
       tabIndex={-1}
       className="activity-library-progress"
@@ -106,7 +112,6 @@ const LibraryProgress = ({ view }: { view: LibraryProgressView }) => (
     <p>
       <LibraryProgressLine counts={view.totals} linked />
     </p>
-    {/* Only the totals link: Library has no exact library or field slice. */}
     <div className="activity-library-progress-groups">
       {view.libraries.length > 1 ? (
         <div>
@@ -114,7 +119,18 @@ const LibraryProgress = ({ view }: { view: LibraryProgressView }) => (
           <ul className="activity-library-progress-libraries">
             {view.libraries.map((library) => (
               <li key={`${library.connection}:${library.library}`}>
-                <strong>{library.libraryDisplayName}</strong>{' '}
+                <strong>
+                  {library.counts.attention > 0 ? (
+                    <Link
+                      to="/library"
+                      search={{ lens: 'all', attention: 'open', attentionLibrary: library.library }}
+                    >
+                      {library.libraryDisplayName}
+                    </Link>
+                  ) : (
+                    library.libraryDisplayName
+                  )}
+                </strong>{' '}
                 <LibraryProgressLine counts={library.counts} linked={false} />
               </li>
             ))}
@@ -127,7 +143,12 @@ const LibraryProgress = ({ view }: { view: LibraryProgressView }) => (
           <ul className="activity-library-progress-fields">
             {view.fields.map((field) => (
               <li key={field.destination}>
-                {destinationLabel(field.destination)}{' '}
+                <Link
+                  to="/library"
+                  search={{ lens: 'all', attention: 'open', attentionField: field.destination }}
+                >
+                  {destinationLabel(field.destination)}
+                </Link>{' '}
                 <span className="count-pair">
                   {field.needYou.toLocaleString('en-US')} {field.needYou === 1 ? 'work' : 'works'}
                 </span>

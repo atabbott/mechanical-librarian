@@ -1,6 +1,7 @@
 import { invalidateBackgroundQueries } from './queryWork'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { DraftContext } from './sessionDraft'
 
 import {
   AmbiguousMutationError,
@@ -13,11 +14,13 @@ import {
 import type { CaseDetailView, DecisionCommand, DecisionOutcome } from './api/http'
 import {
   authoredOwnerRecorded,
+  contextualEditable,
   formattedNoWayBackSentence,
   sameSelectedValue,
 } from './fieldDecision'
 import { STILL_PINNED } from './fieldPin'
 import { destinationPhrase } from './labels'
+import { asksWithoutChoices } from './reviewChoiceCounts'
 import {
   beginDecisionEcho,
   confirmDecisionCase,
@@ -27,13 +30,13 @@ import {
 } from './decisionEcho'
 import { detailQuery, useReviewContext } from './router'
 
-// A changed pin asks even where no source offers a value: the pin itself is
-// what the owner settles (ADR-0085, Amendment 2).
 export const actionable = (field: CaseDetailView['fields'][number]) =>
-  field.needsAttention &&
-  (field.decisionActions.length > 0 ||
-    field.pin?.state === 'changed' ||
-    (field.destination === 'cover' && field.editable && field.coverConsideration?.current !== true))
+  asksWithoutChoices(field) ||
+  (field.needsAttention &&
+    (field.decisionActions.length > 0 ||
+      (field.destination === 'cover' &&
+        field.editable &&
+        field.coverConsideration?.current !== true)))
 export const choiceAvailable = (field: CaseDetailView['fields'][number]) =>
   field.editable &&
   (field.decisionActions.length > 0 ||
@@ -94,7 +97,8 @@ const progressWords = (outcome: DecisionOutcome) =>
       : `Recording ${outcomeWords(outcome)}…`
 // One press of a value's pin sends the value command, then the pin (ADR-0085,
 // Amendment 2). The pin binds the same case, proposal and offer under a key of
-// its own.
+// its own, and the value command's own decision once that is recorded, so it
+// never pins a choice made since in another tab (#3017).
 const pinFollowing = (command: DecisionCommand): DecisionCommand => ({
   destination: command.destination,
   outcome: 'pin',
@@ -121,6 +125,11 @@ const pinStands = (
     ? field.pin !== null && field.pin.state !== 'changed'
     : field.pin === null
 }
+// A pin refused because the owner's choice is not the one it was pressed on.
+export const answerChangedNotice =
+  'The pin was not recorded. Your choice for this field has changed.'
+const answerChanged = (error: unknown) =>
+  error instanceof ApiError && error.code === 'answer_changed'
 const pinFailureCopy = (
   command: DecisionCommand,
   field: CaseDetailView['fields'][number] | undefined,
@@ -145,6 +154,13 @@ export const linkChangedNotice =
 export const unusedLinkNotice = (line: string) => `Not recorded. ${line}`
 export const linkChanged = (error: unknown) =>
   error instanceof ApiError && error.code === 'link_changed'
+// A genres answer refused because the library's genre list reads the work
+// differently since its case was prepared (#1347): nothing is recorded until
+// the work is prepared again under the list as it is now.
+export const genreListChangedNotice =
+  'Not recorded. The genre list changed. Choose again when this work has been prepared again.'
+export const genreListChanged = (error: unknown) =>
+  error instanceof ApiError && error.code === 'genre_list_changed'
 // The store's refusal for an owner command, in the words the owner acts on.
 export const ownerRefusalCopy = (
   error: unknown,
@@ -187,6 +203,7 @@ export const ownerRefusalCopy = (
     decision_written: writtenRefusal,
     pinned: 'This field is pinned. Unpin it to withdraw your choice.',
     link_changed: linkChangedNotice,
+    genre_list_changed: genreListChangedNotice,
     // A keep of a description whose formatting can't be written back (#1424).
     restore_unavailable: formattedNoWayBackSentence,
   }[error.code]
@@ -256,6 +273,7 @@ interface Entry {
 // A command stays with the work it was made on: the owner may open another
 // before its answer arrives (#2527).
 interface Sent {
+  draftToken: string | undefined
   caseId: string
   command: DecisionCommand
   // The work's fields as the owner saw them, for the next one to open.
@@ -271,8 +289,14 @@ interface ControllerPage {
   linkPending?: boolean
   active: (destination: string) => boolean
   onAdvance: (field: string) => Promise<void> | void
+  onConfirmed?: (caseId: string, command: DecisionCommand) => void
+  onAnswered?: (destination: string, fields: CaseDetailView['fields']) => Promise<boolean>
   onComplete?: (fields: CaseDetailView['fields']) => Promise<void> | void
-  onRecorded?: (caseId: string, destination: string) => Promise<void> | void
+  onRecorded?: (
+    caseId: string,
+    destination: string,
+    draftToken: string | undefined,
+  ) => Promise<void> | void
   onStale: (command: DecisionCommand) => Promise<void> | void
   // What a choice refused because the book link changed says, for this work.
   linkNotice?: string
@@ -283,6 +307,7 @@ const sameCommand = (left: DecisionCommand, right: DecisionCommand) =>
 export const useReviewDecisionController = (page: ControllerPage) => {
   const { reviewCaseId, fields, checking = false, linkPending = false } = page
   const { http, queryClient } = useReviewContext()
+  const drafts = useContext(DraftContext)
   // What each case last said here, and whether it says a refusal.
   const [statuses, setStatuses] = useState<
     Readonly<Record<string, DecisionStatus & { alert: boolean }>>
@@ -431,14 +456,17 @@ export const useReviewDecisionController = (page: ControllerPage) => {
     mutationFn: ({ caseId, command }: Sent) =>
       submitDecisionCase(queryClient, caseId, () => http.recordDecision(caseId, command)),
     retry: false,
-    onSuccess: async ({ acknowledgement, confirmed: refreshed }, { caseId, command, order }) => {
+    onSuccess: async (
+      { acknowledgement, confirmed: refreshed },
+      { caseId, command, order, draftToken },
+    ) => {
       // What this decision caused, straight from its own response, before
       // anything waits. The echo is published before this response is written,
       // so it may already have arrived and be waiting on exactly this token
       // (#635, #641).
       endDecisionEcho(queryClient, caseId, acknowledgement.invalidation_sequences)
       converge(caseId)
-      await page.onRecorded?.(caseId, command.destination)
+      await page.onRecorded?.(caseId, command.destination, draftToken)
       const pin = following.current.get(command.idempotencyKey)
       if (!refreshed) {
         halt(caseId)
@@ -465,12 +493,16 @@ export const useReviewDecisionController = (page: ControllerPage) => {
         return
       }
       mark(caseId, command, 'confirmed')
+      page.onConfirmed?.(caseId, command)
       if (pin) {
         following.current.delete(command.idempotencyKey)
         const field = refreshed.fields.find((item) => item.destination === command.destination)
         // The pin is sent only on the case the owner is still on, and only
         // where the refreshed field still offers one.
-        const sent = field?.pinControl?.pin === 'available' && pageOf(caseId)?.submit(pin) === true
+        const sent =
+          field?.pinControl?.pin === 'available' &&
+          pageOf(caseId)?.submit({ ...pin, expectedDecisionId: acknowledgement.decision_id }) ===
+            true
         if (sent) followed.current.add(pin.idempotencyKey)
         else announce(caseId, command.destination, pinNotRecorded(field), true)
         refreshAggregatesInBackground()
@@ -485,6 +517,13 @@ export const useReviewDecisionController = (page: ControllerPage) => {
       }
       const next = nextUnresolved(order, refreshed.fields, command.destination, settledFor(caseId))
       const open = pageOf(caseId)
+      if (
+        open?.active(command.destination) &&
+        (await open.onAnswered?.(command.destination, refreshed.fields))
+      ) {
+        refreshAggregatesInBackground()
+        return
+      }
       if (!next) {
         await open?.onComplete?.(refreshed.fields)
         refreshAggregatesInBackground()
@@ -509,7 +548,12 @@ export const useReviewDecisionController = (page: ControllerPage) => {
       const refreshedField = refreshed?.fields.find(
         (field) => field.destination === command.destination,
       )
-      if (refreshedField && !choiceAvailable(refreshedField)) forget(caseId, command)
+      const contextualEntry =
+        command.outcome === 'owner_entered' &&
+        refreshedField !== undefined &&
+        contextualEditable(refreshedField)
+      if (refreshedField && !choiceAvailable(refreshedField) && !contextualEntry)
+        forget(caseId, command)
       if (classifyDecisionFailure(error) === 'stale') {
         // Stale authority has no local outcome. Drop this attempt before
         // returning to Library so reopening a current replacement cannot
@@ -553,16 +597,35 @@ export const useReviewDecisionController = (page: ControllerPage) => {
       if (command.outcome === 'pin' || command.outcome === 'unpin') {
         // Never retried: the refreshed case says whether the pin stands.
         forget(caseId, command)
-        if (pinStands(command.outcome, refreshedField)) {
+        if (answerChanged(error))
+          // A pin that stands now is on the newer choice, not on this one.
+          announce(caseId, command.destination, answerChangedNotice, true)
+        else if (pinStands(command.outcome, refreshedField)) {
           stood.current.add(command.idempotencyKey)
           announce(caseId, command.destination, ownerOutcomes[command.outcome] ?? '')
         } else
           announce(
             caseId,
             command.destination,
-            pinFailureCopy(command, refreshedField, wasFollowing),
+            // A changed genre list refuses every press until the work is
+            // prepared again, so no sentence asks for the pin again.
+            genreListChanged(error)
+              ? command.outcome === 'unpin'
+                ? 'This field is still pinned.'
+                : wasFollowing
+                  ? pinNotRecorded(undefined)
+                  : 'The pin was not recorded.'
+              : pinFailureCopy(command, refreshedField, wasFollowing),
             true,
           )
+        await returnUnlessActive(caseId, command.destination)
+        return
+      }
+      if (genreListChanged(error)) {
+        // Not retried: the work is prepared again under the list as it is now,
+        // and the owner stays on the field until then.
+        forget(caseId, command)
+        announce(caseId, command.destination, genreListChangedNotice, true)
         await returnUnlessActive(caseId, command.destination)
         return
       }
@@ -575,6 +638,7 @@ export const useReviewDecisionController = (page: ControllerPage) => {
       if (
         refreshedField &&
         !choiceAvailable(refreshedField) &&
+        !contextualEntry &&
         retryableDecisionFailure(error) &&
         !(error instanceof CsrfRenewedError)
       ) {
@@ -665,7 +729,11 @@ export const useReviewDecisionController = (page: ControllerPage) => {
   const outstanding = entries.filter((entry) => entry.phase === 'recording')
   const chosen = (destination: string) =>
     [...entries].reverse().find((entry) => entry.command.destination === destination) ?? null
-  const retry = () => {
+  // The named field's failed command: another field's may have failed since.
+  const retry = (destination: string) => {
+    const failed = entries.find(
+      (entry) => entry.phase === 'failed' && entry.command.destination === destination,
+    )
     if (!failed || held !== null || linkPending) return
     announce(
       reviewCaseId,
@@ -685,6 +753,7 @@ export const useReviewDecisionController = (page: ControllerPage) => {
       .mutateAsync({
         caseId: reviewCaseId,
         command,
+        draftToken: drafts?.fieldDraftToken(reviewCaseId, command.destination),
         order: fields.map((field) => field.destination),
       })
       .catch(() => undefined)

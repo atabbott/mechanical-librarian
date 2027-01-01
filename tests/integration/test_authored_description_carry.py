@@ -59,6 +59,7 @@ from tests.support.description_advice import (
     DESCRIPTION_MODEL,
     select_openrouter_description,
 )
+from tests.support.description_wording import reword
 from tests.support.ledger_partition import rewrite
 from tests.support.owner_field_record import assert_record_recomputes, resume
 from tests.support.prepared_library import (
@@ -207,6 +208,39 @@ def test_a_changed_question_asks_the_description_again(
             )
         ]
         assert history == [(chosen, _CHOSEN)]
+        assert_record_recomputes(library.root._connection)
+
+
+@pytest.mark.parametrize("path", ["regeneration", "reread", "own_case"])
+def test_a_reworded_instruction_keeps_the_owners_choice(
+    tmp_path: Path, path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A release that rewords the adviser's instruction asks nothing about a
+    description the owner chose under the old one: the choice stands on its
+    own case, is carried to the next, and is written once (#2973). A second
+    rewording keeps it too, and the store still opens."""
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        _store(library)
+        case_id, answer = _choose(library, _book())
+        chosen = answer
+        for at in (900, 1000):
+            reword(monkeypatch)
+            if path == "own_case":
+                library.root.reconcile_case_level(case_id, at)
+                assert _store(library).chosen_description_writes(answer)
+                continue
+            # Nothing is sent: the check compares the choice alone.
+            case_id = _again(library, path, at)
+            outcome, carried = _outcome(library, answer, case_id)
+            assert outcome == "carried" and carried is not None
+            answer = carried
+        assert (case_id, "description") not in library.attention()
+        validate_description_history(library.root._connection)
+        library.root.grant_field_effect_consents(
+            "primary", ("ebooks",), ("description",), 1021
+        )
+        assert _written(library, tmp_path, 1022) == [(answer, _CHOSEN)]
+        assert (answer == chosen) is (path == "own_case")
         assert_record_recomputes(library.root._connection)
 
 

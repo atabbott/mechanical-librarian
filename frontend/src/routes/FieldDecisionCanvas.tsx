@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { Ref } from 'react'
 
 import { displayValue } from '../api/http'
@@ -8,6 +8,7 @@ import { choiceRadios, moveChoiceFocus } from '../choiceGroup'
 import { DescriptionAdvicePreparation } from '../components/DescriptionAdvice'
 import type { useCoverPrepareFailure } from '../coverChoices'
 import {
+  authorsElseHow,
   authoredOwnerRecorded,
   automaticallySelected,
   choiceSelected,
@@ -28,8 +29,12 @@ import {
   fieldReason,
   noticeText,
   askedAgainPicture,
+  askedAgainExplanation,
+  askedAgainNextAction,
   questionReason,
   selectedAutomaticLanguageForm,
+  selectedAutomaticYear,
+  automaticGenresOnNoCard,
 } from '../fieldReasons'
 import { destinationLabel } from '../labels'
 import { seriesSetAsideLine, titleDropsSeries } from '../recordingMatch'
@@ -93,6 +98,40 @@ export function ReloadCase({
   )
 }
 
+// Keyed by the returning question, so navigation and a changed offer close it.
+function AskedAgainDisclosure({
+  explanation,
+  next,
+}: {
+  explanation: ReturnType<typeof askedAgainExplanation>
+  next: string
+}) {
+  const [open, setOpen] = useState(false)
+  const id = useId()
+  return (
+    <>
+      <button
+        type="button"
+        className="asked-again-toggle"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen(!open)}
+      >
+        Why again?
+      </button>
+      <div id={id} className="asked-again-explanation" hidden={!open}>
+        {open ? (
+          <>
+            <p>{explanation.earlier}</p>
+            <p>{explanation.now}</p>
+            <p>{next}</p>
+          </>
+        ) : null}
+      </div>
+    </>
+  )
+}
+
 export function FieldDecisionCanvas({
   field,
   mode,
@@ -129,7 +168,8 @@ export function FieldDecisionCanvas({
   coverPrepareFailure: ReturnType<typeof useCoverPrepareFailure>
   ownerCommand: string | null
   setOwnerCommand: (key: string | null) => void
-  ownerNotice: { caseId: string; destination: string; text: string } | null
+  /** `choice` when it answers a press of a card, and is said under the cards. */
+  ownerNotice: { caseId: string; destination: string; text: string; choice?: boolean } | null
   automaticHandling: ReturnType<typeof useAutomaticHandling>
   retryButton: Ref<HTMLButtonElement>
   reloading: boolean
@@ -200,7 +240,12 @@ export function FieldDecisionCanvas({
   const selectedProgress = controller.phase(selected.destination)
   const recovery =
     controller.canRetry && selectedProgress?.phase === 'failed' ? (
-      <button ref={retryButton} className="decision-retry" type="button" onClick={controller.retry}>
+      <button
+        ref={retryButton}
+        className="decision-retry"
+        type="button"
+        onClick={() => controller.retry(selected.destination)}
+      >
         Try the same choice again
       </button>
     ) : null
@@ -240,6 +285,9 @@ export function FieldDecisionCanvas({
   // A cover asked again shows the earlier choice's picture beside its sentence;
   // a picture that fails to load is left out, so no broken image shows.
   const [failedPicture, setFailedPicture] = useState<string | null>(null)
+  const returningExplanation = selected.askedAgain
+    ? askedAgainExplanation(selected.askedAgain)
+    : null
   const askedAgainPictureFound = askedAgainPicture(selected.askedAgain)
   const askedAgainPictureShown =
     askedAgainPictureFound && askedAgainPictureFound.url !== failedPicture
@@ -297,7 +345,7 @@ export function FieldDecisionCanvas({
         formatted: selected.currentFormatted ?? null,
       }
     : null
-  const proposedChoices: (DirectChoice & { id: string })[] =
+  const sourcedChoices: (DirectChoice & { id: string })[] =
     selected.decisionActions.includes('accept') && !selected.preservationOnly
       ? selected.proposedValues.map((value, index) => {
           const context = choiceContext(
@@ -359,6 +407,11 @@ export function FieldDecisionCanvas({
           }
         })
       : []
+  // On the case that wrote its authors, a value Audiobookshelf would store in
+  // another order or spelling is not offered (#2884).
+  const proposedChoices = sourcedChoices.filter(
+    (_, index) => !authorsElseHow(selected, selected.proposedValues[index]?.value),
+  )
   const retainedAdviceChoice: (DirectChoice & { id: string })[] =
     selectedAdvice?.selected_advice &&
     selectedAdvice.selected_advice.candidate.candidate_id !== selectedAdvice.candidate?.candidate_id
@@ -489,6 +542,8 @@ export function FieldDecisionCanvas({
     ownerNotice?.caseId === selectedReviewCaseId && ownerNotice.destination === selected.destination
       ? ownerNotice.text
       : ''
+  const cardNotice = ownerNotice?.choice && choicesShown ? staleNotice : ''
+  const controlNotice = cardNotice ? '' : staleNotice
 
   return (
     <article
@@ -502,12 +557,49 @@ export function FieldDecisionCanvas({
       ) : null}
       <header>
         <div>
-          {/* Takes focus when a retry below it leaves nothing in its place. */}
-          <h3 className="decision-question" tabIndex={-1}>
-            {selectedActionable && selectedChoiceMode
-              ? decisionQuestion(selected.destination)
-              : destinationLabel(selected.destination)}
-          </h3>
+          {selectedActionable && returningExplanation ? (
+            <div className="decision-question-row">
+              {/* Takes focus when a retry below it leaves nothing in its place. */}
+              <h3 className="decision-question" tabIndex={-1}>
+                {selectedChoiceMode
+                  ? decisionQuestion(selected.destination)
+                  : destinationLabel(selected.destination)}
+              </h3>
+              <AskedAgainDisclosure
+                key={JSON.stringify([
+                  selectedReviewCaseId,
+                  selected.destination,
+                  selected.offerDigest,
+                  selected.askedAgain,
+                ])}
+                explanation={returningExplanation}
+                next={
+                  selected.destination === 'cover'
+                    ? 'Check the cover pictures below.'
+                    : askedAgainNextAction(
+                        selected.destination,
+                        Boolean(
+                          choicesShown &&
+                          keepKind === 'keep' &&
+                          currentChoice &&
+                          !currentChoice.disabled &&
+                          selected.decisionActions.includes('keep_current'),
+                        ),
+                        choicesShown &&
+                          newChoices.some((choice) => !choice.disabled && !choice.selected),
+                        selectedOwnerEntry ||
+                          Boolean(selected.ownerControl?.names ?? selected.ownerControl?.series),
+                      )
+                }
+              />
+            </div>
+          ) : (
+            <h3 className="decision-question" tabIndex={-1}>
+              {selectedActionable && selectedChoiceMode
+                ? decisionQuestion(selected.destination)
+                : destinationLabel(selected.destination)}
+            </h3>
+          )}
           {selectedActionable ? (
             // One line under the question: this field's own reason (#1519),
             // and why a field this case wrote has no way back (#1523, #1424).
@@ -523,7 +615,9 @@ export function FieldDecisionCanvas({
                   onError={() => setFailedPicture(askedAgainPictureShown.url)}
                 />
               ) : null}
-              {questionReason(selected, mediaKind)}
+              <span className={returningExplanation ? 'asked-again-short-reason' : undefined}>
+                {questionReason(selected, mediaKind)}
+              </span>
               {wayBackSentence ? ` ${wayBackSentence}` : ''}
             </p>
           ) : selectedRevisitable ? (
@@ -574,7 +668,9 @@ export function FieldDecisionCanvas({
             {selectedRevisitable ? (
               <>
                 {combinedAutomaticTags(selected, mediaKind) ||
-                selectedAutomaticLanguageForm(selected) ? (
+                selectedAutomaticLanguageForm(selected) ||
+                selectedAutomaticYear(selected) ||
+                automaticGenresOnNoCard(selected) ? (
                   <RecordedOutcome
                     field={selected}
                     mediaKind={mediaKind}
@@ -608,11 +704,11 @@ export function FieldDecisionCanvas({
                     ))}
                 </div>
               ) : null}
-              {(selected.decisionActions.includes('accept') && !selected.preservationOnly) ||
+              {proposedChoices.length > 0 ||
               selectedAdvice?.candidate ||
               selectedAdvice?.selected_advice ? (
                 <div
-                  className={`proposed-choice-list${selected.proposedValues.length + (selectedAdvice?.candidate ? 1 : 0) === 1 ? ' has-one-choice' : ''}`}
+                  className={`proposed-choice-list${proposedChoices.length + (selectedAdvice?.candidate ? 1 : 0) === 1 ? ' has-one-choice' : ''}`}
                 >
                   <header>
                     <strong>Choose a new value</strong>
@@ -660,7 +756,16 @@ export function FieldDecisionCanvas({
       )}
       {/* What went wrong with a choice is said right under the choices, where
           the owner pressed, never at the foot below the source values. */}
-      {choiceStatus.offerChanged ? <p role="status">{choiceStatus.text}</p> : null}
+      {choiceStatus.offerChanged ? (
+        <p className="choice-status" role="status">
+          {choiceStatus.text}
+        </p>
+      ) : null}
+      {cardNotice ? (
+        <p className="decision-failure" role="status">
+          {cardNotice}
+        </p>
+      ) : null}
       {choiceFailure ? recovery : null}
       {choiceFailure ? (
         <p ref={failureLine} tabIndex={-1} className="decision-failure" role="alert">
@@ -671,11 +776,12 @@ export function FieldDecisionCanvas({
       {selected.ownerControl && !controller.reloadRequired ? (
         <OwnerControls
           key={ownerKey}
+          ownerKey={ownerKey}
           field={selected}
           disabled={controller.recording || controller.reloadRequired || controller.checking}
           progress={selectedProgress}
           status={
-            staleNotice || (ownerStatusShown ? controller.statusFor(selected.destination) : '')
+            controlNotice || (ownerStatusShown ? controller.statusFor(selected.destination) : '')
           }
           failed={controller.failed}
           submit={(outcome, value) => {
@@ -698,6 +804,7 @@ export function FieldDecisionCanvas({
       {selected.pinControl ? (
         <FieldPinFoot
           field={selected}
+          reviewCaseId={selectedReviewCaseId}
           pinOnScreen={pinOnScreen}
           pressed={pinStatusShown}
           status={
@@ -706,7 +813,7 @@ export function FieldDecisionCanvas({
                 (controller.messageFor(selected.destination) ?? '')
               : selected.ownerControl
                 ? ''
-                : staleNotice
+                : controlNotice
           }
           alert={
             pinStatusShown &&

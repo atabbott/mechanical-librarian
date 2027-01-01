@@ -63,7 +63,8 @@ covers the claim token and container.
   the step while it fits the window, and otherwise scrolls inside itself.
   Reopening a step removes only the answers and secrets that depend on
   it. Resuming setup returns to the first incomplete step. A change in another
-  tab restores the latest recorded step.
+  tab restores the latest recorded step. If that tab finished setup, Start
+  and Change open Library.
 - The password step shows a one-line plain-HTTP notice only without HTTPS.
 - A failed connection names its cause, the address and one remedy. The causes
   include a name that does not resolve, a refused connection, an unverified
@@ -110,8 +111,8 @@ Sign-in has Show password and says whether the password was wrong or the device
 must wait five minutes after too many attempts. The app has no password reset
 ([Forgotten owner password](../operations/deployment.md#forgotten-owner-password)).
 Signing in returns to the page you opened, or to Library, and opening the
-address while signed in goes straight to Library. Attention has no page of its
-own: an old `/attention` address opens Library with Attention open.
+address while signed in opens Library. An old `/attention` address opens
+Library with Attention open.
 
 The masthead holds still while the live-update and preparation status change. It
 stays at the top unless taller than a sixth of the window, so it never covers
@@ -126,12 +127,12 @@ do. Its status and code are under Technical detail.
 
 An older response never replaces a newer selection. While a newer read is
 pending, the last content stays, marked busy with its controls inert. The page
-announces the new route only when the read settles. Your actions take priority
-over background refreshes. While preparation publishes works, an active tab
+announces the new route once the read settles. Your actions come before
+background refreshes. While preparation publishes works, an active tab
 refreshes Library and Attention at most once every 1.5 seconds. After 10
-seconds without input, a tab refreshes only the preparation panel. It reads
-Library again on your next input or when the tab returns to the foreground. An
-unknown review path shows a recovery state, not an error.
+seconds without input, a tab refreshes only the preparation panel until your
+next input or its return to the foreground. An unknown review path shows a
+recovery state, not an error.
 
 ## Preparation and source status
 
@@ -141,20 +142,20 @@ progress", which reads "still to prepare" once preparation has stopped. Ready
 to browse and in progress always show. The others hide at zero; an unknown
 count reads `…`. Counts describe the run's books as they stand. Each stage bar
 counts books that first reached it in this run. A book that could not finish
-stops at its last stage. Bars glide to each new count. The status line's wipe
-plays only when the run's state changes. Recent completions record each book's
-first finish in one row: the title, linked into Library, then "Prepared" or
-"Couldn't finish". A rate in works a minute appears only while running.
+stops at its last stage. Bars glide to each new count. Recent completions
+record each book's first finish in one row: the title, linked into Library,
+then "Prepared" or "Couldn't finish". A rate in works a minute appears only
+while running.
 
 The masthead's background-work icon fills while libraries are prepared and
 marks what needs you. Its popover shows each library's scan state and works
-checked, or why it stopped and its next automatic scan, marks a library
-outside the run, and offers Scan now and Pause. Pause stops new scans. Waiting source lookups keep their schedule. The popover fits the window
-below the masthead and scrolls inside itself. `Escape` closes it
-and returns focus to its trigger. The popover disables a pending command
-instead of removing it, so focus stays put and a second press sends nothing.
-When no answer confirms a command's result, the popover shows the refreshed
-state, says no answer came back and offers no retry.
+checked, or why it stopped and its next automatic scan, marks a library outside
+the run, and offers Scan now and Pause, which stops new scans. Waiting source
+lookups keep their schedule. The popover fits the window, scrolls inside
+itself, and `Escape` closes it and returns focus to its trigger. It disables a
+pending command instead of removing it, so focus stays put and a second press
+sends nothing. When no answer confirms a command's result, it shows the
+refreshed state, says no answer came back and offers no retry.
 
 These controls retry different things:
 
@@ -166,8 +167,9 @@ These controls retry different things:
 The background-work control marks lookups waiting to retry: its popover lists
 each source and library with the reason, any lookups waiting and the next
 automatic retry, offers Retry now while lookups wait, and says what it did.
-Library and Settings show a notice only when lookups wait on you, or a source's
-lookups have waited 24 hours. A refused key is retried once the source answers
+Library shows a short source cue when lookups wait on you, or a source’s
+lookups have waited 24 hours. It opens the source details in the same popover.
+Settings keeps its source notice and Retry now. A refused key is retried once the source answers
 another lookup; otherwise fix it, then use Retry now. An entry needing an API
 key added or checked links to Settings › Metadata sources. A file-managed
 deployment shows the file instruction instead.
@@ -188,7 +190,11 @@ or raw source response. Once the catalogue no longer matches, the row reads
 
 Library, the complete work list and the only place you make decisions, opens
 with its write handoff in place, so the notice never moves the works. Finished
-runs show [Library progress](library-progress.md).
+runs show [Library progress](library-progress.md). On phones a completed run
+and a routine Writes are off notice take less space above the works. Open the
+run for details or use Write permissions to review what can be written.
+Failures and interrupted writes keep their explanations. Below 761px, View
+replaces the buttons.
 
 ### Counts and lenses
 
@@ -201,7 +207,8 @@ totals.
 The lenses are All (default),
 [New](library-progress.md#new-since-your-last-visit) while works are new,
 [Looks wrong](looks-wrong.md), Needs you, Settled, Not
-matched and Could not finish, in one row that scrolls sideways. Lens, search,
+matched and Could not finish. Phones pair filters with search;
+wider screens use scrolling lenses. Both retain each other’s scope. Lens, search,
 page, selected work and field live in the URL. An empty list says so; with
 no library connected it links to Settings.
 
@@ -241,36 +248,46 @@ recorded and shows its evidence
 
 Selecting a work never moves the workspace. Above 760 pixels, Library opens
 the first reviewable work and records nothing. At 760 or narrower the list
-comes first. A search or outcome that moves the selected work off the page
-leaves it open, reading as not loaded only when its own read fails.
+comes first. Compact Back to works and browser Back restore filters, row
+and scroll position. The compact heading and field statuses precede stacked
+choices. A search or outcome that moves the selected
+work off the page leaves it open, reading as not loaded only when its own read
+fails.
 [Find this book](find-this-book.md), in a work's header, links it to the
 record that is its book. With a browser address set, Open in Audiobookshelf is
 under More, or in the header of a work with no case.
 
 ## Attention
 
-Attention is the queue of undecided fields inside Library. Each work appears
-once with its field count and fields. The open work shows its Needs you
-and Automatic counts. The queue follows the search, reading
-`Matching: f of a works needing you`, and keeps its own place. An empty
-queue says so, naming any search beside Clear search, which keeps Attention
-open. Load more attention moves focus to the first new row. A field asked
-again says why, with your earlier answer and its day. So does a cover, beside
-its picture.
+Attention replaces the work list with undecided fields grouped by work, library
+and reason. Search stays visible; Filters combines library, field and reason
+selectors and shows their active count. Clear filters works while closed.
+Scope survives selection, Evidence, History and Back. All works restores the
+full list; progress links open matching queues.
+
+Counts distinguish questions and works, saying “loaded” until exhausted. Load
+more attention reads further pages, which may introduce reasons, and focuses
+the first new row. Empty scopes offer Clear filters without claiming
+completion.
+
+Previous and Next question only navigate. Skip for now sets one question aside,
+unanswered, until you restore it or leave Attention. The review counts this
+view's confirmed answers and skips. Confirmed answers advance within scope;
+failures stay put. Review last answer reopens the recorded choice, and Return
+to review goes back. The recorded field stays named on that work. The final
+answer, full ribbon and editor stay available.
 
 ## Deciding a field
 
-A row of tabs lists the work's fields in order and stays after a decision.
-Each tab names the field's status:
+Field tabs remain after decisions and show status:
 
 - Needs you means the field is in Attention, including one where Automatic
   made no choice.
 - Decided means you decided the field on this case.
 - Pinned means Audiobookshelf shows the value you pinned.
 - Automatic means Automatic decided the field, and it is not in Attention.
-- Optional means you can choose, but the field is not counted and the canvas
-  skips it when it moves on. Its one reason says why it does not ask; no
-  condition asks you to choose.
+- Optional fields explain why they do not ask, remain choosable, and are
+  excluded from counts and automatic advancement.
 - No change means the field is there for reference. Keeping the current value
   is a choice only beside another eligible value or description advice. Each
   such field shows its value, never a selectable `Not set`. In Preview, a
@@ -283,18 +300,20 @@ Each tab names the field's status:
 Empty fields with no proposal sit behind one `Show N more fields` tab, and
 fields with nothing to decide in one closed panel headed `No change:` and their
 names. The heading counts any field waiting, unavailable or pinned; each row
-gives its value and reason, unchanged rows a pin.
+gives its value and reason, unchanged rows a pin. An unchanged Subtitle or
+Publisher, unless pinned or set to Ignore, has Edit. It opens over the selected
+field, keeping its draft in this tab. If the field changes, review it before
+recording.
 
-The canvas shows the question, one line under it with the field's own reason,
-and its choices under Keep current value and Choose a new value: one panel, or
-two boxes on a phone. A proposed card adds its sources when known. Each card's
-foot holds its Evidence control and its pin. `Recommended` (or,
-once Automatic chooses it, `Chosen automatically`) and its reason appear only
-on the value your settings choose. Other source values appear only when the field has some or
-they could not be read. The Writing to your library box appears only when a
-change for the field is recorded. A notice never restates a shown
-reason, and a decision carries no reminder that writes are protected. A
-disclosure never chooses a value.
+The canvas shows the question, its reason and choices under Keep current value
+and Choose a new value. Cards carry known sources, Evidence and a pin.
+`Recommended`, or `Chosen automatically`, appears only on the value selected
+by your settings. Other source values appear when available or unreadable.
+Writing to your library appears only for a recorded change. Notices do not
+repeat reasons or write safeguards; disclosures never choose values.
+
+On a returning field or cover, Why again? shows the earlier answer and day,
+what changed or that it is unknown, and what you can do now.
 
 At a wider [Book matching](../reference/configuration.md#book-matching) value,
 a field needing you may offer "same title and author" values.
@@ -315,22 +334,25 @@ Enter or a tap records the choice once and moves to the next field. A recorded
 choice says "Your choice", or "Chosen automatically". [Review keys](review-keys.md) lists single keys for
 the same steps.
 
-The canvas moves on only once a fresh read of the case confirms the decision.
-Counts catch up afterwards. Recording a choice does not write it. When every
+The canvas advances after a fresh case read confirms the decision; counts follow.
+Recording does not write. When every
 field is recorded, the work lists each field and its outcome and offers Review
-next work.
+next work: the next one in the queue or, at its end, an earlier one that still
+asks.
 
 If a choice could not be confirmed, the page keeps it, and Try the same
 choice again resends it, never recording it twice. Nothing
 resends it unasked. If no answer comes back, the page
 reloads the case once and never says the choice was not recorded. If the work
-changed first, the page moves to the current case and says nothing was
-recorded.
+changed first, the page moves to the same field of the current case and says
+nothing was recorded.
 
 ### Entering a value and choosing again
 
-Where no proposed value fits, Enter a value takes text for a title, subtitle
-or publisher and suggests up to four cleaned forms of the current value. A
+Edit current title opens with the library title. Use current title puts it
+back in the editor. Change opens a value you already recorded. Enter a value
+starts an empty title, subtitle or publisher. The editor can suggest up to
+four cleaned forms of the current value. A
 genre field offers Choose genres over the current and proposed genres.
 Authors, and an audiobook's narrators, take up to 32 names, one per line. Series takes up
 to 16, each a name and an optional number, and offers each series a source
@@ -341,6 +363,18 @@ counts show only past a limit. Recording, or choosing Withdraw on an
 unwritten decision, keeps focus on the field
 ([ADR-0085](../architecture/decisions/0085-owner-entered-values-withdrawal-and-reselection.md),
 [ADR-0105](../architecture/decisions/0105-going-back-after-a-write.md)).
+
+Leave a field, work or page and the unfinished edit stays in this tab. A dot
+marks Library and the field, and the work lists the draft. Reopen the work
+or choose Resume title draft from another field. Discard draft drops the edit.
+A new offer or decision for the field supersedes
+the old draft. When you return to Library, a confirmed replacement removes
+the old work’s drafts. A failed check keeps them. Only recording your choice
+makes a decision.
+
+Settings and Policy also keep drafts while you browse. Reloading the page,
+closing the tab or signing out ends these drafts. Keys and passwords stay
+out of the shared draft.
 
 A recorded field keeps its choices, and a new choice adds a decision, except
 while its write is in progress or once a cover write is verified.
@@ -358,7 +392,9 @@ pin changed. A work returning to earlier content reads as new.
 ### Pinning a value
 
 Pressing a value's pin chooses that value and pins it, and the page stays on the
-field, saying so if only the choice was recorded. Pressing it again unpins. The
+field, saying so if only the choice was recorded. A pin never lands on a choice
+made since in another tab: it is refused, and the page says your choice changed.
+Pressing it again unpins. The
 pinned card says Pinned. A field pinned under `No change:` stays there. A
 Library row counts its work's pinned fields ([pinned
 fields](automation-policy.md#pinned-fields)).
@@ -467,8 +503,8 @@ an outdated comparison shows the current one.
 
 ### Covers view
 
-Works, Covers, [Duplicates](duplicates.md), [Names](names.md) and
-[File health](file-health.md), beside Library's title, switch views. Covers groups each work with a case by what its cover asks, under four
+Works, Covers, [Duplicates](duplicates.md), [Names](names.md),
+[Genres](genres.md) and [File health](file-health.md), beside Library's title, switch views. Covers groups each work with a case by what its cover asks, under four
 counted tabs. To decide lists suggested switches under Switch suggested, then
 open choices under Choose. Kept lists works keeping their cover while you can
 choose another. All is a wall of every cover with title and author. A cover you
@@ -482,7 +518,7 @@ offers covers checks it.
 
 A suggested switch is a cover the measured cover rules would replace
 ([ADR-0093](../architecture/decisions/0093-measured-cover-rules-and-current-cover-protection.md))
-but Current covers or the missing qualification keeps from switching itself,
+but Automatic does not make, for example because Current covers is Never,
 or one your [taste profile](cover-taste-profile.md#suggestions) prefers.
 A rule's switch shows its fault in a pill; its work says why. To decide counts
 the works whose cover field is in Attention plus the suggested switches;
@@ -544,7 +580,11 @@ internal identifiers.
 - History lists your choices and automatic outcomes for the case with their
   times, and a value only where the record links it exactly. An answer kept
   from an earlier read names that read's day and adds no Activity row. A
-  cover choice shows the cover chosen or kept.
+  cover choice shows the cover chosen or kept. When the reviewer was
+  unavailable, the automatic checks describe only what they checked.
+
+If more evidence fails to load, the pages already shown stay in place.
+Try again requests the missing page. History also offers its own retry.
 
 Back to work returns to that work and field in Library. There, History is under
 More; Activity holds it across works.
@@ -564,6 +604,14 @@ Policy rules are in the [automation policy](automation-policy.md). Each field
 leads with its setting: Automatic, Ask me, Ignore or Not supported. Limits
 appear beside each option and in activation review.
 
+The [active policy summary](automation-policy.md#modes-and-suspensions) separates
+automatic changes from your choices and write permission. See changes shows
+current/new values; returning from Preview requires review.
+
+Use the section picker on a phone. Discard changes asks for confirmation.
+Returning to a draft requires a fresh preview before activation. If the active
+policy changed elsewhere, its settings replace edits to the same fields.
+
 A preview runs the draft on recorded evidence and changes nothing. Under each
 library and field are the works the draft changes, grouped as Filled, Changed,
 Left to you or No change. Each sets the current value beside both policies'
@@ -575,30 +623,38 @@ Retry failed works shows only while some remain.
 
 ## Activity
 
-Activity is always in the masthead, with no badge. While a change waits for
-you, the page never says no action is needed. Pausing writes and removing a library's write
-permission are in a section you open. An upgrade's notice here and in
+Activity is always in the masthead, with no badge. It opens Events beside
+Write permissions and Progress. Switching keeps
+the event filters. Each view keeps write status, urgent conditions and Write
+controls, which hold pause and revocation. Progress holds preparation, upgrades,
+library counts and recovery. View stopped changes clears filters and shows
+changes waiting for you from the last 90 days; older ones can still count.
+Clear filter returns to all events. Waiting changes never read as no action
+needed. An upgrade's notice in Progress and in
 Attention says what it kept, asked again and set aside, and names any field
-the new version also writes, until dismissed.
+the new version also writes, until dismissed. Questions the monthly limit
+holds offer Ask until the limit.
 
 ### Write permission
 
-Review write permissions opens one panel, from Activity or from Library's write
-handoff, and opening it grants nothing. Mechanical Librarian then checks that
-its own database is consistent (the backup check) and shows the prepared work,
+Review write permissions opens from Activity or Library and grants nothing.
+Mechanical Librarian checks its database’s consistency (the backup check) and
+shows prepared work,
 the fields each library can write and the [write plan](write-plan.md). You can
-confirm only once that check passes and you include at least one library.
+confirm only once that check passes and you include at least one library. The
+page checks again by itself when a save interrupts the check, and when a library
+gets its first prepared change.
 
-The libraries you include stay included through page updates and repeat checks.
+The libraries you include stay included through Activity view switches, page
+updates and repeat checks.
 A change to the libraries, their fields' write support or permission, or the
-active policy clears your choice and says why. Cancel or leaving clears it too.
+active policy clears your choice and says why. Cancel, a successful confirmation or leaving Activity clears it too.
 Confirming grants only the libraries you included. If the libraries, their
 fields, the policy or the backup check changed since, it grants nothing and
 says so. Permission belongs to the Audiobookshelf library ID it was given for.
 A different ID in Settings lapses it until you give permission again, and a
 new server address for the same ID keeps it. Library and Activity state a
-lapse, and neither says no action is needed while no library has permission
-([ADR-0039](../architecture/decisions/0039-continuous-guarded-application.md)).
+lapse ([ADR-0039](../architecture/decisions/0039-continuous-guarded-application.md)).
 
 Waiting for permission leaves out an automatic field choice decided under
 rules that a newer version of Mechanical Librarian has since changed.
@@ -625,48 +681,10 @@ says so.
 
 ## Settings
 
-Settings has seven sections: Audiobookshelf, Libraries, Metadata sources,
-Reviewer, Background work, Access and diagnostics, and Appearance, each its own
-`?group=` URL value. A message naming Settings → Reviewer, Audiobookshelf,
-Libraries or Background work links there. A section index sits beside the page
-above 760 pixels, a selector below.
-
-The page edits one draft of all settings; each section counts its changes,
-indirect ones too. While anything is unsaved, a bottom tray shared with Policy
-lists before and after values and offers Discard all and Save settings. A tray
-taller than a third of the window scrolls with the page. Save settings checks
-every value and goes to the first that needs fixing. An Audiobookshelf
-endpoint with no `http://` or `https://`, or that names no host, is refused
-and nothing is saved. "Settings saved and
-in use." appears once, above the page's end and the tray, so nothing moves. If
-settings changed elsewhere, saving loads them under your draft. An edit to a
-value changed in both places takes the newer value, and the tray counts these.
-In a file-managed deployment the page names `/data/config.json` and offers no
-edits ([configuration](../reference/configuration.md),
-[ADR-0058](../architecture/decisions/0058-settings-authority-and-first-boot.md)).
-
-Secrets show only as `Configured · ····xxxx` or `Not configured`; a secret
-under eight characters shows none of them. Turning a source off keeps its key,
-turns its covers off and removes it from its libraries. On again, its covers
-turn on, not its libraries.
-
-Each library lists its languages by name, the first marked Preferred, with
-buttons to move or remove each and a picker to add one, up to eight.
-
-Reviewer key checks and tests apply at once, outside Save settings. Services
-holds one key each; Remove first names the tasks it turns off. Tasks
-gives each one model: off, a lab family with its prices, or an OpenRouter
-model with its picker and cost per 1,000 works. Replacing a key keeps every
-choice ([ADR-0062](../architecture/decisions/0062-owner-managed-reviewer-access.md)).
-A service paused for credit offers Check again.
-
-In Access and diagnostics, Sign out other browsers and, in store mode, Owner
-password sign out every other browser at once
-([deployment](../operations/deployment.md#owner-sessions)); Delete restore
-point shows only while one is kept.
-
-In Appearance, Theme (Follow system, Light or Dark) applies at once and stays
-in this browser, in a file-managed deployment too.
+[Editing settings](settings.md) covers the section picker, pending changes,
+save and recovery, provider keys, library assignments and browser preferences.
+If the initial read fails, Settings explains what happened and offers the
+relevant next step.
 
 ## Words and values
 
@@ -685,10 +703,12 @@ of what is typed.
 
 ## Responsive and accessible behaviour
 
-- From 761 to 1199 pixels Attention is a drawer. Everything behind it except
-  the toolbar with the Attention toggle is inert, and Tab stays inside. At 760
-  pixels and below, the list, the work and Attention are separate steps.
-  Choosing a work scrolls Back to works to just below the masthead.
+- Above 1024 pixels Attention stays beside the work in the work-list position.
+  At compact widths, queue and work are separate steps. Back to Attention keeps
+  the filters and undecided questions. Escape in the queue returns to All
+  works, or first clears a typed search. The review keys move between questions
+  while Attention is open and between fields in the full work. Choosing a work
+  brings its return control just below the masthead.
 - No page scrolls sideways at 1440, 884, 390 or 320 pixels in either theme. At
   200% text, Library, Policy, Activity and Settings keep every control
   reachable inside its container at every width, and Activity rows fold into

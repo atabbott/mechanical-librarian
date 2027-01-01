@@ -20,7 +20,9 @@ from pathlib import Path
 import pytest
 
 from mechanical_librarian.adapters.persistence import field_effect_validation, schema
-from mechanical_librarian.adapters.persistence.level_reconciliation import target_level
+from mechanical_librarian.adapters.persistence.level_live_set import (
+    target_level,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.review_preparation import (
     request_matching_check,
@@ -92,11 +94,13 @@ DERIVED_TABLES = frozenset(
         "metadata_report_browse_authors",
         "metadata_report_browse_facts",
         "metadata_report_cover_references",
+        "metadata_report_genre_names",
         "metadata_report_media_health",
         "metadata_report_name_forms",
         "metadata_report_value_flags",
         "metadata_reports",
         "proposal_set_browse_facts",
+        "proposal_set_genre_lists",
         "proposal_sets",
         "provider_recovery_outbox",
         "review_attention_facts",
@@ -116,6 +120,11 @@ DERIVED_TABLES = frozenset(
         "reviewer_requests",
         # A reviewer service paused after a credit refusal (#2279).
         "reviewer_service_holds",
+        # Where the monthly limit stands, each question's largest worst case
+        # and a service's run of unconfirmed charges (#2278).
+        "reviewer_spending_state",
+        "reviewer_question_bounds",
+        "reviewer_unconfirmed_runs",
         "shadow_decision_outcomes",
         "shadow_outcome_field_facts",
     }

@@ -1,12 +1,13 @@
 // A Library field's owner controls. Moved out of the Library route under the
 // route-size rule (#1571).
 import { Isolates } from '../components/Isolates'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, RefObject, SyntheticEvent } from 'react'
 
 import { displayValue, isClear } from '../api/http'
 import type { DecisionCommand } from '../api/http'
 import type { ReviewField } from '../fieldDecision'
+import { focusOpenTab } from '../focus'
 import {
   clearedSentence,
   destinationLabel,
@@ -17,7 +18,7 @@ import {
 import { writtenRefusal } from '../reviewDecisionController'
 import { StatusPill } from '../components/StatusPill'
 import type { PinControl } from '../fieldPin'
-import { nameKey, nameText } from '../ownerText'
+import { nameKey, nameText, storedAuthors } from '../ownerText'
 import {
   longNumber,
   repeatedSeries,
@@ -27,7 +28,7 @@ import {
   storedSeries,
   typedSeries,
 } from '../seriesEntry'
-import type { SeriesRow } from '../seriesEntry'
+import { useOwnerDraft } from './ownerDraft'
 import { PinButton } from './FieldDecisionPin'
 import { SeriesRows } from './FieldDecisionSeries'
 
@@ -44,6 +45,9 @@ const sameList = (left: readonly string[], right: unknown) =>
   Array.isArray(right) &&
   left.length === right.length &&
   left.every((item, index) => item === right[index])
+// Shown when the names differ from the authors the work has only in capitals.
+const CAPITALS_ONLY =
+  'Audiobookshelf keeps the capitals it already has for an author, so there is nothing to write.'
 const EMPTY_VALUE = { kind: 'empty', value: null } as const
 // A clear has no value to quote; its own sentence says it (#1523).
 const quotedValue = (value: { kind: string; value: unknown } | null | undefined) =>
@@ -55,6 +59,7 @@ const withdrawCopy = {
 } as const
 
 export function OwnerControls({
+  ownerKey,
   field,
   disabled,
   progress,
@@ -63,6 +68,7 @@ export function OwnerControls({
   submit,
   pin,
 }: {
+  ownerKey: string
   field: ReviewField
   disabled: boolean
   progress: { command: DecisionCommand; phase: 'recording' | 'confirmed' | 'failed' } | null
@@ -74,11 +80,15 @@ export function OwnerControls({
 }) {
   const control = field.ownerControl ?? null
   const label = destinationLabel(field.destination)
-  const [mode, setMode] = useState<'idle' | 'entry' | 'subset' | 'names' | 'series'>('idle')
-  const [draft, setDraft] = useState('')
-  const [namesDraft, setNamesDraft] = useState('')
-  const [seriesDraft, setSeriesDraft] = useState<readonly SeriesRow[]>([])
-  const [chosen, setChosen] = useState<readonly string[]>([])
+  const { editor, dirty, edit } = useOwnerDraft(ownerKey, field)
+  const mode = editor?.mode ?? 'idle'
+  const draft = editor?.mode === 'entry' ? editor.value : ''
+  const namesDraft = editor?.mode === 'names' ? editor.value : ''
+  const seriesDraft = editor?.mode === 'series' ? editor.value : []
+  const chosen = editor?.mode === 'subset' ? editor.value : []
+  const setDraft = (value: string) => {
+    if (editor?.mode === 'entry' || editor?.mode === 'names') edit({ ...editor, value })
+  }
   const [problem, setProblem] = useState('')
   // The notice or refusal the owner has moved past by opening or closing a
   // form; it stays unsaid until the next command.
@@ -105,6 +115,21 @@ export function OwnerControls({
   useEffect(
     () => () => {
       held.current?.style.removeProperty('min-height')
+    },
+    [],
+  )
+  // A withdrawn field with nothing left to decide leaves the ribbon and takes
+  // these controls with it, so the tab now open takes their focus.
+  useLayoutEffect(
+    () => () => {
+      if (
+        sent.current?.outcome !== 'withdraw' &&
+        !section.current?.contains(document.activeElement)
+      )
+        return
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body) focusOpenTab()
+      })
     },
     [],
   )
@@ -141,14 +166,14 @@ export function OwnerControls({
       })
       return
     }
-    setMode('idle')
+    edit(null)
     requestAnimationFrame(() => {
       ;(command.outcome === 'withdraw'
         ? statusLine.current
         : (recorded.current ?? notice.current)
       )?.focus({ preventScroll: true })
     })
-  }, [progress])
+  }, [progress, edit])
   if (!control) return null
   const { entry, subset, names, series, current } = control
   const writing = control.withdraw === 'in_progress'
@@ -185,7 +210,7 @@ export function OwnerControls({
   }
   const close = (target: RefObject<HTMLButtonElement | null>) => {
     refocus.current = target
-    setMode('idle')
+    edit(null)
     setProblem('')
     setDismissed(status)
   }
@@ -197,15 +222,21 @@ export function OwnerControls({
   // What each form opens holding. A clearable field opens with its value, so
   // emptying it is the owner's act; names entry opens with the field's names.
   const recordedText = recordedValue?.value
+  const currentTitle = field.destination === 'title' && typeof current === 'string' ? current : ''
   const entryOpening =
     changing && typeof recordedText === 'string'
       ? recordedText
       : !recordedClear && control.clear && typeof current === 'string'
         ? current
-        : ''
+        : currentTitle
+  // A recorded value can hold genres the subset does not offer, as an answer
+  // applied from Library → Genres does (#1347); sending one back would be
+  // refused, so the subset opens with the offered ones only.
   const subsetOpening: readonly string[] =
     changing && Array.isArray(recordedText)
-      ? (recordedText as string[])
+      ? (recordedText as string[]).filter((value) =>
+          subset?.options.some((option) => option.value === value),
+        )
       : recordedClear
         ? []
         : (subset?.options.filter((option) => option.current).map((option) => option.value) ?? [])
@@ -221,28 +252,26 @@ export function OwnerControls({
   const triggerLabel = (opening: boolean, otherwise: string) =>
     changing || opening ? 'Change' : otherwise
   const openEntry = () => {
-    setDraft(entryOpening)
+    edit({ mode: 'entry', value: entryOpening, initial: entryOpening })
     setProblem('')
     setDismissed(status)
-    setMode('entry')
   }
   const openSubset = () => {
-    setChosen(subsetOpening)
+    edit({ mode: 'subset', value: subsetOpening, initial: subsetOpening })
     setProblem('')
     setDismissed(status)
-    setMode('subset')
   }
   const openNames = () => {
-    setNamesDraft(namesOpening.join('\n'))
+    const value = namesOpening.join('\n')
+    edit({ mode: 'names', value, initial: value })
     setProblem('')
     setDismissed(status)
-    setMode('names')
   }
   const openSeries = () => {
-    setSeriesDraft(seriesRows(seriesOpening))
+    const value = seriesRows(seriesOpening)
+    edit({ mode: 'series', value, initial: value })
     setProblem('')
     setDismissed(status)
-    setMode('series')
   }
   const recordEntry = (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -264,8 +293,10 @@ export function OwnerControls({
   const recordNames = (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!names || blocked) return
-    const value = namesOf(namesDraft)
-    setNamesDraft(value.join('\n'))
+    const entered = namesOf(namesDraft)
+    const authors = field.destination === 'authors'
+    const value = authors ? storedAuthors(current, entered) : entered
+    setDraft(value.join('\n'))
     if (!value.length) {
       if (clearing(true)) send('owner_entered', EMPTY_VALUE)
       else
@@ -281,6 +312,12 @@ export function OwnerControls({
     else if (new Set(value.map(nameKey)).size !== value.length) setProblem('Enter each name once.')
     else if (value.some((name) => Array.from(name).length > names.maxCharacters))
       setProblem(`Use up to ${String(names.maxCharacters)} characters for each name.`)
+    else if (authors && sameList(value, current) && !sameList(entered, current))
+      setProblem(
+        entered.every((name) => value.includes(name))
+          ? 'Audiobookshelf cannot change the order of authors, so there is nothing to write.'
+          : CAPITALS_ONLY,
+      )
     else if (sameList(value, current)) setProblem('Those are already the current names.')
     else if (sameList(value, standing)) setProblem('You already entered these names.')
     else send('owner_entered', { kind: 'list', value })
@@ -348,11 +385,24 @@ export function OwnerControls({
     clearing(empty) ? (busy ? 'Clearing…' : `Clear ${noun}`) : busy ? 'Recording…' : record
   const actions = (empty: boolean, record: string) => (
     <div className="owner-actions">
+      {currentTitle ? (
+        <button
+          className="owner-current"
+          type="button"
+          onClick={() => {
+            setDraft(currentTitle)
+            setProblem('')
+            input.current?.focus()
+          }}
+        >
+          Use current title
+        </button>
+      ) : null}
       <button type="submit" aria-disabled={blocked}>
         {submitLabel(empty, record)}
       </button>
       <button type="button" onClick={() => close(trigger)}>
-        Cancel
+        {dirty ? 'Discard draft' : 'Cancel'}
       </button>
     </div>
   )
@@ -383,6 +433,13 @@ export function OwnerControls({
         recordedLine
       )}
       {writing ? <p className="owner-note">{withdrawCopy.in_progress}</p> : null}
+      {editor ? (
+        <p className={dirty ? 'owner-draft is-changed' : 'owner-draft'}>
+          {dirty
+            ? 'Draft · Kept in this tab while you browse.'
+            : 'Edits stay in this tab while you browse.'}
+        </p>
+      ) : null}
       {entry && mode !== 'entry' && !writing ? (
         <button
           ref={trigger}
@@ -394,7 +451,9 @@ export function OwnerControls({
             if (!blocked) openEntry()
           }}
         >
-          {triggerLabel(entryOpening !== '', 'Enter a value')}
+          {!changing && currentTitle
+            ? 'Edit current title'
+            : triggerLabel(entryOpening !== '', 'Enter a value')}
         </button>
       ) : null}
       {names && mode !== 'names' && !writing ? (
@@ -452,7 +511,7 @@ export function OwnerControls({
             aria-invalid={refusal ? true : undefined}
             aria-describedby={`${countId} ${problemId}`}
             onChange={(event) => setDraft(event.target.value)}
-            onBlur={() => setDraft((value) => ownerText(value))}
+            onBlur={() => setDraft(ownerText(draft))}
           />
           {/* Said only once the value is too long (#1523). */}
           <small id={countId} className="owner-count" aria-live="polite">
@@ -493,6 +552,9 @@ export function OwnerControls({
           <label htmlFor={inputId}>{`Your value for ${label}`}</label>
           <small id={hintId} className="owner-hint">
             One name per line
+            {field.destination === 'authors'
+              ? '. Authors this work already has keep their order and capitals, and new names go after them, because Audiobookshelf keeps them that way.'
+              : ''}
           </small>
           <textarea
             ref={namesInput}
@@ -503,7 +565,7 @@ export function OwnerControls({
             autoComplete="off"
             aria-invalid={refusal ? true : undefined}
             aria-describedby={`${hintId} ${countId} ${problemId}`}
-            onChange={(event) => setNamesDraft(event.target.value)}
+            onChange={(event) => setDraft(event.target.value)}
           />
           <small id={countId} className="owner-count" aria-live="polite">
             {namesCount > names.maxItems
@@ -516,7 +578,7 @@ export function OwnerControls({
               <button
                 type="button"
                 onClick={() => {
-                  setNamesDraft((names.previous ?? []).join('\n'))
+                  setDraft((names.previous ?? []).join('\n'))
                   namesInput.current?.focus()
                 }}
               >
@@ -530,12 +592,12 @@ export function OwnerControls({
           {actions(namesCount === 0, 'Record these names')}
         </form>
       ) : null}
-      {series && mode === 'series' ? (
+      {series && editor?.mode === 'series' ? (
         <form className="owner-entry" onSubmit={recordSeries} onKeyDown={escape} noValidate>
           <SeriesRows
             series={series}
             rows={seriesDraft}
-            setRows={setSeriesDraft}
+            setRows={(value) => edit({ ...editor, value })}
             label={`Your value for ${label}`}
             problemId={problemId}
             invalid={refusal !== ''}
@@ -544,7 +606,7 @@ export function OwnerControls({
           {actions(false, 'Record these series')}
         </form>
       ) : null}
-      {subset && mode === 'subset' ? (
+      {subset && editor?.mode === 'subset' ? (
         <form className="owner-entry" onSubmit={recordSubset} onKeyDown={escape} noValidate>
           <fieldset ref={subsetGroup} className="owner-subset" aria-describedby={problemId}>
             <legend>Choose genres</legend>
@@ -555,11 +617,12 @@ export function OwnerControls({
                   checked={chosen.includes(option.value)}
                   onChange={(event) => {
                     const checked = event.target.checked
-                    setChosen((values) =>
-                      checked
-                        ? [...values, option.value]
-                        : values.filter((value) => value !== option.value),
-                    )
+                    edit({
+                      ...editor,
+                      value: checked
+                        ? [...chosen, option.value]
+                        : chosen.filter((value) => value !== option.value),
+                    })
                   }}
                 />
                 <span>

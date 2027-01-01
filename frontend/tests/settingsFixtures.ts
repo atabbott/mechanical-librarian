@@ -88,6 +88,12 @@ export const view = (authority: 'file' | 'store' = 'store'): SettingsView => ({
   ],
   managed_path: authority === 'file' ? '/data/config.json' : null,
   provider_capabilities: [],
+  running: {
+    version: null,
+    commit: null,
+    source_url: 'https://github.com/atabbott/mechanical-librarian/tree/main',
+    licence_url: 'https://github.com/atabbott/mechanical-librarian/blob/main/LICENSE',
+  },
   secrets: [
     {
       configured: true,

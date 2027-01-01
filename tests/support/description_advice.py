@@ -46,6 +46,7 @@ from tests.support.automatic_decisions import _automatic_decisions
 from tests.support.automatic_no_change import _automatic_no_change_inputs
 from tests.support.proposal_evidence import _claim, _target_work_candidate
 from tests.support.proposal_evidence import _report as _proposal_report
+from tests.support.question_charges import charged
 
 # The OpenRouter model the synthetic description adviser runs on, and the key
 # its selection is saved with.
@@ -76,11 +77,14 @@ class DescriptionOpenRouter:
         )
 
     def run_description(
-        self, profile, instruction, packet, schema, *, sent=None
+        self, profile, instruction, packet, schema, *, charge, sent=None
     ) -> str:
-        if sent is not None:
-            sent()
-        return self._runner(profile, instruction, packet, schema, ())
+        def answer() -> str:
+            if sent is not None:
+                sent()
+            return self._runner(profile, instruction, packet, schema, ())
+
+        return charged(charge, answer)
 
     def probe(self) -> OpenRouterAccountStatus:
         return OpenRouterAccountStatus(
@@ -92,7 +96,7 @@ class DescriptionOpenRouter:
             observed_at=1,
         )
 
-    def run(self, *_args, sent=None):
+    def run(self, *_args, charge, sent=None):
         pytest.fail("unexpected cover request")
 
     def close(self) -> None:
