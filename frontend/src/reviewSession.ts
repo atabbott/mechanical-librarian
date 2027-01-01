@@ -148,22 +148,28 @@ export const useReviewSession = (
   const go = (place: Place) => select(place.id, place.destination, place.attentionCursor)
   const [opening, setOpening] = useState(false)
   const view = librarySearchIdentity(search)
-  const shown = useRef(view)
+  // Any step to another address, or a command of the owner's, ends a lookup.
+  const lookup = useRef(0)
+  const [openedIn, setOpenedIn] = useState(view)
+  if (openedIn !== view) {
+    setOpenedIn(view)
+    setOpening(false)
+  }
   useLayoutEffect(() => {
-    shown.current = view
+    lookup.current += 1
   }, [view])
-  const interruptions = useRef(0)
   // A case replaced since the owner left it is refused when read, so a question
   // no longer in the queue is opened on the case that has it now. Undefined when
   // the owner went elsewhere, or recorded something, meanwhile.
   const currentCase = async (place: Place) => {
     const id = now(place.id)
     if (loadedItems.some((row) => row.id === id && row.destination === place.destination)) return id
-    const began = interruptions.current
+    const mine = ++lookup.current
     setOpening(true)
     const successor = await http.getCaseSuccessor(id).catch(() => null)
+    if (lookup.current !== mine) return undefined
     setOpening(false)
-    return shown.current === view && interruptions.current === began ? (successor ?? id) : undefined
+    return successor ?? id
   }
   const confirm = (item: Kept) => {
     const { id, destination } = item
@@ -208,7 +214,8 @@ export const useReviewSession = (
     opening,
     /** The owner's own command comes before a question still being looked up. */
     interrupt: () => {
-      interruptions.current += 1
+      lookup.current += 1
+      setOpening(false)
     },
     putBack,
     skip: (item: AttentionQueueItem) =>
