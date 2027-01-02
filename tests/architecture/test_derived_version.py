@@ -328,9 +328,13 @@ PINNED: dict[int, tuple[str, int]] = {
     # the one list, while a series one source names after an author's universe
     # asks (#3074; both deterministic-shadow-decision-policy-v51).
     93: ("f92d1de2513efe2986b82c35c730e693b064f35a48f01ddb44718bdeb4aebb3c", 3076),
+    # A manual revision: a source's description with a line break and a character
+    # outside ASCII is read instead of refused, so the same answers decide
+    # differently (#3091).
+    94: ("f92d1de2513efe2986b82c35c730e693b064f35a48f01ddb44718bdeb4aebb3c", 3091),
     # A manual revision: a record its own ISBN found as an edition of another
     # book no longer proves an ebook (#3084).
-    94: ("f92d1de2513efe2986b82c35c730e693b064f35a48f01ddb44718bdeb4aebb3c", 3084),
+    95: ("f92d1de2513efe2986b82c35c730e693b064f35a48f01ddb44718bdeb4aebb3c", 3084),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
