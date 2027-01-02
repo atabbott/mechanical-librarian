@@ -30,8 +30,8 @@ Do not include real credentials, private media, or personal database snapshots.
 
 ## Supported versions
 
-The latest 1.x release receives security fixes. Until 1.0 is released, fixes
-land on `main` only.
+The newest release of the newest 1.x line receives security fixes. For 30
+days after a new minor release, the previous line still receives them.
 
 ## Security promises
 

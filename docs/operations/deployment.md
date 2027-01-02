@@ -1,14 +1,15 @@
 # Deployment
 
-Mechanical Librarian runs as one non-root container built from this
+Mechanical Librarian runs as one non-root container: the published image
+`ghcr.io/atabbott/mechanical-librarian`, or one you build from this
 repository's `Dockerfile` and `compose.yaml`. It has one named `/data` volume,
 one web port, a read-only root filesystem and no other services. Besides the
 library's own state, the volume holds up to 8 GiB of downloaded covers kept for
 reuse. The file keeps its largest size when covers are removed, so it can
 stay near that bound; a test of repeated downloads measured it about 2% over
-the covers it held. There is no published image: you build it from source.
+the covers it held.
 
-This guide takes you from a clone to a running, claimed install. Settings
+This guide takes you to a running, claimed install. Settings
 fields are defined in the [configuration reference](../reference/configuration.md);
 the threat model is in [security](../architecture/security.md).
 
@@ -18,12 +19,18 @@ the threat model is in [security](../architecture/security.md).
   checks use `start_interval`, which needs Docker Engine 25. Running from
   [the bootstrap file](#the-bootstrap-file) uses `environment: !reset` in
   `compose.override.yaml`, which needs Compose v2.24.4.
-- An Audiobookshelf server and an API key for it.
+- For the published image, a Docker host that is Linux amd64.
+- An Audiobookshelf server, 2.26.0 or later, and an API key for it.
 - Your ebook and audiobook folders, readable on the Docker host.
 
 ## Install
 
-From a clone of the repository:
+From a release, download the bundle and `SHA256SUMS` from the
+[latest release](https://github.com/atabbott/mechanical-librarian/releases/latest),
+check the download and unpack it. The bundle's `INSTALL.md` has these steps
+and the check ([`release/INSTALL.md`](../../release/INSTALL.md) in this
+repository). From source, start from a clone of the repository. Then, in
+that folder:
 
 1. In `compose.yaml`, set `ML_ORIGIN` to the exact address your browser will
    use. The supplied value, `http://localhost:8080`, is right for a browser on
@@ -33,10 +40,10 @@ From a clone of the repository:
 2. Add your media folders: a read-only volume and an `ML_MOUNT_` variable for
    each. See [media mounts](#media-mounts).
 
-3. Build and start:
+3. Start it. From source, add `--build` to build the image first:
 
    ```text
-   docker compose up --build -d
+   docker compose up -d
    ```
 
 4. Read the setup claim token from the log and open the address you set in
@@ -619,10 +626,10 @@ names the package's own copyright file, `/usr/share/doc/<package>/copyright`,
 which is in the image too. Beside it,
 `third-party-inventory.json` lists each component's name, version and
 licence, and where its text came from. Both are written when the image is
-built. To read the notices:
+built. To read the notices from a running container:
 
 ```text
-docker run --rm --entrypoint cat mechanical-librarian:local /opt/mechanical-librarian/licenses/THIRD-PARTY-NOTICES.txt
+docker compose exec mechanical-librarian cat /opt/mechanical-librarian/licenses/THIRD-PARTY-NOTICES.txt
 ```
 
 ## Backups

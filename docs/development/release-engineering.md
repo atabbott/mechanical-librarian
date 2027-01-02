@@ -1,7 +1,9 @@
 # Release Engineering
 
-No release has been published. The gates on this page apply from 1.0.0, the
-first public release. Checkpoint numbering before then is in
+The gates on this page apply to every release from 1.0.0. Decisions 8 and 12
+of
+[ADR-0116](../architecture/decisions/0116-cut-releases-from-main-on-a-temporary-release-branch.md)
+say which gates a patch may skip. Milestones and their numbering are in
 [Work management](work-management.md#milestones-and-checkpoint-versioning),
 and the rules for persisted state are in
 [Compatibility](../reference/compatibility.md).
@@ -131,11 +133,11 @@ Audiobookshelf image.
 
 ## Upgrades
 
-Once a release supports upgrades, an upgrade validates the current schema and
-free space, makes or verifies a backup, takes an upgrade lock, migrates
-transactionally where possible, validates the result, records it, and starts
-background work only after readiness passes. A failed migration leaves writes
-disabled and reports how to recover.
+An upgrade validates the current schema and free space, makes or verifies a
+backup, takes an upgrade lock, migrates transactionally where possible,
+validates the result, records it, and starts background work only after
+readiness passes. A failed migration leaves writes disabled and reports how
+to recover.
 
 ## Release qualification
 

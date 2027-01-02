@@ -1,10 +1,10 @@
 # Scope and non-goals
 
 [PRODUCT.md](../../PRODUCT.md) states the product boundary. Inside that
-boundary, the first release includes the scope below and leaves out the
+boundary, 1.0 includes the scope below and leaves out the
 non-goals.
 
-## First-release scope
+## Scope of 1.0
 
 - One self-contained Linux container.
 - Ebook and audiobook libraries in Audiobookshelf, the first library service
@@ -40,7 +40,7 @@ non-goals.
 - Notifications delivered outside Mechanical Librarian, and sign-in through
   external identity providers.
 
-## Not in the first release
+## Not in 1.0
 
 - Deleting media files automatically.
 - Removing duplicates or formats automatically.
@@ -56,7 +56,7 @@ non-goals.
 
 ## Promises
 
-Beyond the operating context in PRODUCT.md, the first release commits to four
+Beyond the operating context in PRODUCT.md, 1.0 commits to four
 things:
 
 - New items stay available to read or play straight away. Mechanical
@@ -85,7 +85,7 @@ things:
 
 ## Services and stored state
 
-Stored state follows the pre-release clean-state rule in
+Stored state follows the clean-state rule in
 [compatibility](../reference/compatibility.md#the-clean-state-rule).
 
 Each service adapter must detect what the service supports and report it. If

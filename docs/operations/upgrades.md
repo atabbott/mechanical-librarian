@@ -1,23 +1,22 @@
 # Upgrades
 
-Mechanical Librarian is pre-release: building a new image and
-starting it is the whole upgrade. When the database needs a regeneration, a
-ledger migration or an index update, the container does it before the server
-starts. A store that needs a clean rebuild is refused, under the rule in
+Starting the new release's image is the whole upgrade. When the database
+needs a regeneration, a ledger migration or an index update, the container
+does it before the server starts. A store that needs a clean rebuild is
+refused, under the rule in
 [Compatibility](../reference/compatibility.md#the-clean-state-rule).
 
 [CHANGELOG.md](../../CHANGELOG.md) marks a change the container applies as it
 starts with **Derived regeneration required**, **Ledger migration** or
 **Index update**, and a change that needs a rebuild with **Clean rebuild
-required**. Read the entries between your build and the new one before you
-upgrade.
+required**.
 
 ## Before every upgrade
 
 1. Read the changelog entries since your build.
-2. Let waiting writes finish in Activity before you stop the container.
-3. Stop the container gracefully (`docker compose down`, without `-v`).
-4. Take a complete backup of the stopped `/data` volume, as described in
+2. Let waiting writes finish in Activity.
+3. Stop the container (`docker compose down`, without `-v`).
+4. Take a complete backup of the stopped `/data` volume, as in
    [Backups and recovery](backups-and-recovery.md). The application database
    and `/data/artifacts` are a pair; keep them together.
 5. Keep your deploy-side material: in file mode, `/data/config.json` and every
@@ -26,12 +25,22 @@ upgrade.
 
 ## Upgrading
 
-There is no published image. With the new build's source checked out,
-build and start it with `docker compose up --build -d`, as in
-[Deployment](deployment.md); `docker compose up -d` alone starts the image
-you already built. Nothing answers at the address until the database is up
-to date. When it needs work, the container
-first logs a `derived_regeneration` line with `outcome` `checking`, then
+1. Download the new release's bundle and check it, as its `INSTALL.md` says.
+2. In the folder you installed from, replace the `image:` line of
+   `compose.yaml` with the one in the new bundle's. Make any other
+   `compose.yaml` change the release notes name.
+3. Run `docker compose up -d`.
+
+Keep the same folder: it has your edited `compose.yaml`. A build from
+source also names its data volume after the folder, so a start from another
+folder can begin with an empty volume, your data still in the old one. For
+that build, stash your `compose.yaml` edits (`git stash`), check out the new
+release, put them back (`git stash pop`) and run
+`docker compose up --build -d`.
+
+Nothing answers at the address until the database is up to date. When it
+needs work, the container first logs a `derived_regeneration` line with
+`outcome` `checking`, then
 checks the whole database, which can take minutes on a large library and is
 where a start uses the most memory. After that a regeneration logs a
 `derived_regeneration` line when it starts and when it is done, and an index
@@ -81,7 +90,8 @@ build writes for the first time. The notice in Activity names those fields.
 
 1. Stop the container and back up `/data`, as in
    [Before every upgrade](#before-every-upgrade).
-2. Build the new image with `docker compose build`.
+2. Change the `image:` line as in [Upgrading](#upgrading), or for an install
+   built from source build the new image with `docker compose build`.
 3. Run the command:
 
    ```text
@@ -91,7 +101,7 @@ build writes for the first time. The notice in Activity names those fields.
 4. If it stops at its report, read it, then run it again with
    `--retire-pending` ([The report](#the-report)).
 5. When it prints `Regenerated.` or `Updated in place.`, start the server
-   with `docker compose up -d`, which runs the image step 2 built.
+   with `docker compose up -d`, which runs the image from step 2.
 
 The command exits 0 when it regenerated, updated in place or found nothing to
 do, 1 when it
@@ -117,7 +127,7 @@ or its temporary space fills while it builds the indexes, it undoes the
 change and goes on as a regeneration with the same restore point.
 `regenerate-derived` does the same update when you run it, printing
 `Updated in place.`, with no report and no `--retire-pending`. Any
-other index difference is a regeneration or a refusal, as before. The update
+other index difference is a regeneration or a refusal. The update
 keeps the restore point from the last regeneration and deletes its own copy
 once it is saved. If it goes on as a regeneration, that run's copy replaces
 the earlier one once it is saved. A plain index on a derived table added or
@@ -160,10 +170,11 @@ Settings on the previous build first.
 
 To let the work finish on the previous build:
 
-1. Check out the version you ran before, and start it with
-   `docker compose up --build -d`.
+1. Put back the previous release's `image:` line and run
+   `docker compose up -d`. Built from source, check out that version as in
+   [Upgrading](#upgrading) and add `--build`.
 2. With the connection reachable, wait until Activity shows the work done.
-3. Stop the container, then check out and start the new version the same way.
+3. Stop the container, then start the new release the same way.
 
 ### The report
 
@@ -505,8 +516,6 @@ it, unless that folder is there.
   has different Unicode data, the container regenerates when it starts
   ([Compatibility](../reference/compatibility.md#the-clean-state-rule)), as
   in [Upgrading](#upgrading).
-- **Open pages must be reloaded.** A page from an older bundle is refused on
-  every unsafe request.
 - **An install that mounts `review-bootstrap.json` moves its values or keeps
   the file.** The supplied `compose.yaml` sets `ML_ORIGIN` and does not mount
   the file. Either write the file's values as
@@ -544,15 +553,15 @@ one device, and 100 in all, in any five minutes.
 | --- | --- |
 | "The /data volume is too full to upgrade the database. Free some space, then restart the container." | Free space for four times the database ([The restore point](#the-restore-point)), then restart. |
 | "The database failed SQLite's integrity check, so nothing was changed. Restore your backup of /data, then restart the container." | Restore your backup, as in [Backups and recovery](backups-and-recovery.md). |
-| "/data/regeneration-backup is not a private folder Mechanical Librarian made. Move it out of /data, then restart the container." | Move the folder out of the volume, then restart. |
+| "/data/regeneration-backup is not a private folder Mechanical Librarian made. Move it out of /data, then restart the container." | Do as the page says. |
 | "Another container is using /data. When it stops, restart this one." | Let the other container or `regenerate-derived` run finish, or stop it, then restart. |
 | "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | As in [What is refused](#what-is-refused). |
 | "Mechanical Librarian could not check or upgrade the database, so nothing was changed. Restart the container to try again. If this page comes back, restore your backup of /data." | Restart once; if the page returns, restore your own backup of `/data`. After a rebuild at start, do not use the rebuild's restore point: see [Working data the server refuses](#working-data-the-server-refuses). |
 | "User 65532 cannot use the database in /data, so Mechanical Librarian did not start. Do not restore a backup. Make that user the owner of everything in /data and set application.sqlite3 to mode 600, then restart the container. Upgrades has the steps." | Stop the container. In the volume's directory on the host, run `sudo chown -R 65532:65532 .` and `sudo chmod 600 application.sqlite3`, then start it. If you [run it as another user](deployment.md#a-data-folder-on-the-host), use that one. |
 | "A database was partly moved to /data/set-aside/. Do not restore a backup. Free space on /data or fix its ownership, then restart the container to finish the move." | Free space, or give the runtime user ownership of `/data`, then restart. |
 | "Nothing has been changed yet. This upgrade resets what it cannot keep:" and a list | Read the list, enter the owner password and choose Finish upgrade. Mechanical Librarian starts a few minutes later, and the link on the next page opens it then. To keep everything as it is, start the previous build again. |
-| "This database has no owner password yet, so the upgrade cannot finish. Start the previous build, finish setup, then start this build again." | Start the previous build, finish setup there so the database has an owner password, then start this build again. |
-| "The owner password in this database is stored in a form this build cannot check, so the upgrade cannot finish. Start the previous build, set the owner password again in Settings, then start this build again." | Start the previous build and sign in. Open Settings → Access and diagnostics and use Owner password to set the password again ([changing the owner password](deployment.md#changing-the-owner-password)). The previous build then stores it in a form this build can check. Start this build again. |
+| "This database has no owner password yet, so the upgrade cannot finish. Start the previous build, finish setup, then start this build again." | Do as the page says. |
+| "The owner password in this database is stored in a form this build cannot check, so the upgrade cannot finish. Start the previous build, set the owner password again in Settings, then start this build again." | Start the previous build and sign in. Open Settings → Access and diagnostics and use Owner password to set the password again ([changing the owner password](deployment.md#changing-the-owner-password)). Then start this build again. |
 | "The owner password hash file could not be read, or holds no usable Argon2id hash, so the upgrade cannot finish. Correct the file, then restart the container." | Check that `review.owner_password_hash_file` names the file, that it is a regular file only its owner can read, and that it holds one Argon2id hash. [Forgotten owner password](deployment.md#forgotten-owner-password) shows how to write one. Then restart the container. |
 
 ## What is refused
@@ -570,7 +579,7 @@ starts ([Upgrading](#upgrading)):
 | --- | --- | --- |
 | "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | A newer build converted your answers and settings to its format | Start that build again, or put back the [restore point](#the-restore-point) its upgrade took; if a later run replaced it, your backup from before the upgrade |
 | "This database is from a build this one cannot read, so it needs a clean rebuild. Upgrades has the steps." | Your answers and settings are stored in an earlier format this build cannot convert, or in one from before this format existed | [Clean rebuild](#clean-rebuild) |
-| "The database's records do not match this build, so nothing was changed. Start the build that made it, or restore your backup of /data." | A table or trigger that keeps your answers and settings was altered or removed, by hand or by another tool, or the text describing the database's tables is damaged | Start the build that made the database, or restore your backup of /data, as in [Backups and recovery](backups-and-recovery.md) |
+| "The database's records do not match this build, so nothing was changed. Start the build that made it, or restore your backup of /data." | A table or trigger that keeps your answers and settings was altered or removed, by hand or by another tool, or the text describing the database's tables is damaged | As the message says; see [Backups and recovery](backups-and-recovery.md) |
 
 Everything listed under
 [Not supported](../reference/compatibility.md#not-supported) is refused. Two
@@ -583,5 +592,4 @@ upgrade-specific cases:
   startup says: a regeneration or a clean rebuild.
 
 `scripts/qualification_state_bridge.py` is a maintainer tool for private test
-state, not an upgrade path. It accepts only one exact retained test schema and
-targets a frozen, older contract.
+state, not an upgrade path.

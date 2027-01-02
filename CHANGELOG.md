@@ -1,9 +1,8 @@
 # Changelog
 
-Mechanical Librarian has not been released. The numbered sections below are
-internal checkpoints, each matching a GitHub milestone. None is tagged or
-published, and the package version stays `0.0.0`. Versioned release sections
-start at the first release, 1.0.0 (#1349, #94).
+Each release has a section here, from 1.0.0 on. The numbered 0.x sections
+below it are the checkpoints that built 1.0.0, each matching a GitHub
+milestone. None of them was tagged or published.
 
 An entry marked **Clean rebuild required** changes persisted state, so an
 existing `/data` volume must be rebuilt; [upgrades](docs/operations/upgrades.md)
@@ -18,6 +17,148 @@ check before a regeneration closes it, run `regenerate-derived` first, as
 for those.
 Sections marked "in progress" are still open. The numbers in
 brackets are GitHub issues.
+
+## 1.0.0 — First public release
+
+Mechanical Librarian is one container that runs beside Audiobookshelf and
+keeps the metadata and covers of your ebook and audiobook libraries correct.
+It reads your files and public catalogues, decides each field separately and
+asks you only where your judgement helps. It changes Audiobookshelf only
+through Audiobookshelf's API, and reads each value back after writing it.
+
+### Start without write permission
+
+A new install writes nothing to Audiobookshelf until you give write
+permission for a library in Activity. Until then it prepares your libraries
+and records what it proposes and what it decides automatically.
+
+Leave permission off until your libraries are prepared, then read what it
+chose. Activity → Events lists the choices. Activity → Write permissions
+shows the write plan: each change with the current value, the new value, the
+reason and the sources. You can download the plan as CSV or JSON.
+Opening it grants nothing.
+
+Permission belongs to each library, so you can start with one. It covers
+later changes to that library as well as the changes in the plan. In Policy,
+set a field to Ask me to decide it yourself, or to Ignore to leave it
+unchanged, before you give permission. You can remove permission and pause
+writes in Activity.
+
+Back up Audiobookshelf with its own backup function before you first allow
+writes.
+
+### A version number is not proof of write support
+
+Mechanical Librarian works with Audiobookshelf 2.26.0 or later. Writes are
+tested against Audiobookshelf 2.26.0, 2.36.0, 2.37.1, 2.37.2 and 2.39.0. It
+makes no promise for a version later than the newest one tested.
+
+Running one of those versions, or a later one, does not prove that a field
+can be written on your server. Mechanical Librarian checks each field on the
+server you run, and Write permissions shows the fields each library can
+write.
+
+### What it does
+
+- It reads ebooks as EPUB, AZW3 or MOBI and audiobooks as M4B, M4A or MP3.
+- Ebook sources are Hardcover, Open Library, Inventaire, Google Books and
+  iTunes Search. Audiobook sources are Audible, Audnexus, AudioSilo,
+  Hardcover and Open Library, with iTunes Search for covers when its switch
+  is on. Hardcover and Google Books need an API key. Any source can be off,
+  for every library or for one.
+- Automatic decides a field only with options that passed qualification for
+  that kind of media. Everything else with a real choice waits for you in
+  Attention.
+- Library's views are Works, Covers, Duplicates, Names, Genres and File
+  health. Duplicates, Names and File health are read-only. Genres holds each
+  library's genre list, and writes to works only when you choose Apply.
+- Find this book, or a file of ISBNs or ASINs, links a work to the record
+  that is its book.
+- With an Anthropic, OpenAI or OpenRouter key, an optional AI reviews covers,
+  advises on descriptions and writes a taste profile from covers you pick.
+  It never receives the Audiobookshelf key and cannot write. You can set a
+  monthly spending limit for it.
+- Activity lists every write with the value before and after.
+- The workspace is built to WCAG 2.2 AA, and works from the keyboard, on
+  phones and at 200% text.
+
+### Install
+
+You need a Linux amd64 host with Docker Engine 25 or newer and Docker
+Compose v2.24.4 or newer, Audiobookshelf 2.26.0 or later with an API key, and
+your media folders readable on the Docker host. The container needs at least
+1 GiB of memory and half a processor core. 2 GiB and one core are recommended.
+
+Download `mechanical-librarian-1.0.0-bundle.tar.gz` and `SHA256SUMS`.
+`INSTALL.md` in the bundle has the steps, including how to check the
+download.
+
+The image is `ghcr.io/atabbott/mechanical-librarian`. It is signed and has an
+SBOM and build provenance.
+[Release workflow](https://github.com/atabbott/mechanical-librarian/blob/v1.0.0/docs/development/release-engineering.md#release-workflow)
+has the commands that check them.
+
+### Coming from a build made from source
+
+Take the
+[steps before every upgrade](https://github.com/atabbott/mechanical-librarian/blob/v1.0.0/docs/operations/upgrades.md#before-every-upgrade)
+first. The volume needs free space of four times the application database.
+
+A database from a build made after 26 November 2026 is converted when 1.0.0
+starts, after a restore point is taken. It keeps your settings, write
+permissions, write history and answers. An answer is asked again when its
+question has changed, and a few choices not yet written are always asked
+again.
+[The report](https://github.com/atabbott/mechanical-librarian/blob/v1.0.0/docs/operations/upgrades.md#the-report)
+lists them. An older database is refused without being changed and needs a
+[clean rebuild](https://github.com/atabbott/mechanical-librarian/blob/v1.0.0/docs/operations/upgrades.md#clean-rebuild).
+
+To move to the published image, keep the folder you installed from and keep
+a copy of its `compose.yaml`. In that file, replace the `build:` block and
+the `image:` line with the `image:` line from the bundle's `compose.yaml`.
+Under `healthcheck`, set `start_period` to `600s`: older builds had `60s`,
+and Docker can then report a long conversion as unhealthy. Your data stays in
+the volume that belongs to that folder.
+
+The numbered sections below 1.0.0 list every earlier change, by checkpoint,
+in
+[CHANGELOG.md](https://github.com/atabbott/mechanical-librarian/blob/v1.0.0/CHANGELOG.md).
+
+### Later releases
+
+Releases follow semantic versioning. An upgrade from any 1.x release to a
+later one never needs a clean rebuild. An upgrade that converts or rebuilds
+the database takes a restore point first. It is kept for 30 days, or until
+the next such upgrade replaces it.
+[Compatibility](https://github.com/atabbott/mechanical-librarian/blob/v1.0.0/docs/reference/compatibility.md#versions-and-upgrades)
+has the whole promise.
+
+### Known limits
+
+- All your configured libraries together can hold at most 10,000 entries. A
+  scan that would pass that number fails.
+- Every start checks the whole database, which takes minutes with libraries
+  near that size. Until it is done, the address shows a page that says so
+  and then opens Mechanical Librarian. With libraries that large, Library,
+  Library search and Attention open more slowly right after a saved change.
+- PDFs are not prepared.
+- Matching is tuned for English.
+- With Cover on Automatic, a current cover is replaced only when it has a
+  fault, unless you change Current covers in Policy. The old cover is kept
+  to put back. An audiobook's cover that is confirmed for its book is never
+  replaced automatically, so its replacement is a suggestion. Your taste
+  profile switches covers only after you set its Switching to Automatic.
+- Duplicates are not removed automatically, and nothing is written into
+  media files.
+- linux/arm64 has no image.
+
+### Licence and reports
+
+Mechanical Librarian is licensed under AGPL-3.0-or-later. Report a defect in
+[issues](https://github.com/atabbott/mechanical-librarian/issues). Report a
+vulnerability privately, as
+[SECURITY.md](https://github.com/atabbott/mechanical-librarian/blob/v1.0.0/SECURITY.md)
+says.
 
 ## 0.40.0 — Upgrades without a command
 

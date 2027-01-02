@@ -102,15 +102,15 @@ and metadata sources to the reviewer, background work, access and appearance.
   or UI automation.
 - Media mounts remain read-only. The product does not replace playback,
   reading, acquisition, user management, or general library management.
-- The product is pre-release. It accepts only absent or exact-current persisted
-  state, except that the container runs regenerate-derived when it starts,
+- The product accepts only absent or exact-current persisted state, except
+  that the container runs regenerate-derived when it starts,
   and the owner can run it offline, to rebuild what preparation makes,
   convert their answers, settings and write history from an earlier format
   while keeping them, and update plain indexes on derived tables in place,
   each after taking the restore point, and moves a healthy database of
   another schema, other than the application database, aside to start it
   fresh. Any other state is refused.
-- There is no published production image or supported release yet. Planned
+- Releases are published as an image and a bundle for linux/amd64. Planned
   adapters, formats, reviewer backends, and embedded-file writes are direction,
   not current capability.
 
@@ -122,7 +122,7 @@ The product name is Mechanical Librarian.
 
 - `README.md` states the current status and the
   present runtime boundary.
-- `docs/product/scope.md` records first-release scope, planned extensions,
+- `docs/product/scope.md` records the scope of 1.0, planned extensions,
   explicit non-goals, the user promise, and the measures of success.
 - `docs/product/review-experience.md` is the product contract for the owner
   review experience.

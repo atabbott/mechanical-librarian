@@ -1,8 +1,7 @@
 # Compatibility
 
-Mechanical Librarian is pre-release. This page lists what the current build
-supports and the exact versions it accepts. Support terms are in
-[SUPPORT.md](../../SUPPORT.md).
+This page lists what this release supports and the exact versions it
+accepts. Support terms are in [SUPPORT.md](../../SUPPORT.md).
 
 ## The clean-state rule
 
@@ -92,12 +91,12 @@ rule for everything else.
 
 | Component | Supported |
 | --- | --- |
-| Runtime | The single non-root container built from this repository's `Dockerfile` and `compose.yaml`, as described in [Deployment](../operations/deployment.md). There is no published image. |
+| Runtime | The single non-root container, as described in [Deployment](../operations/deployment.md): the published image `ghcr.io/atabbott/mechanical-librarian`, for linux/amd64 only, run with the release bundle's `compose.yaml`, or the container built from this repository's `Dockerfile` and `compose.yaml`. |
 | Container engine | Docker Engine 25 or newer with Compose v2.24.4 or newer. |
 | Python | 3.13, 3.14 or 3.15. The image ships Python 3.15, and a checkout's `.python-version` pins `uv run` to it. |
 | Audiobookshelf | 2.26.0 or later, with no upper-version promise. Writes are qualified against pinned 2.26.0, 2.36.0, 2.37.1, 2.37.2 and 2.39.0 images. Each write destination is checked for capability on the running server; a version number alone is not proof. |
 | Libraries | Explicitly configured Audiobookshelf book libraries holding ebooks (EPUB, AZW3 or MOBI) or audiobooks. Media is read through read-only mounts and never written. |
-| Metadata providers | The built-in adapters listed in [Configuration](configuration.md): Hardcover, Inventaire, Open Library and Google Books for ebooks; Audible, Audnexus and AudioSilo for audiobooks; iTunes Search for ebook corroboration and audiobook covers. |
+| Metadata providers | The built-in adapters listed in [Configuration](configuration.md): Hardcover, Inventaire, Open Library, Google Books and iTunes Search for ebooks; Audible, Audnexus, AudioSilo, Hardcover and Open Library for audiobooks, with iTunes Search for audiobook covers. |
 | Browser | The bundled React workspace served by the container. |
 
 Cover reviewers and description advice are optional. Their requirements are
@@ -244,11 +243,37 @@ against disposable or explicitly approved private test state. Generated
 OpenAPI DTOs and frontend source are build inputs. Private qualification
 records are evidence formats and cannot be loaded as application state.
 
-## After the first release
+## Versions and upgrades
 
-A public release will publish its own compatibility, migration and restore
-promises before anyone depends on them. Until then, an upgrade carries the
-owner's state through ledger migrations and regeneration, with a restore point
-([ADR-0108](../architecture/decisions/0108-ledger-and-derived-state.md)),
-except after a change marked **Clean rebuild required**.
-[Upgrades](../operations/upgrades.md) says what an owner does.
+Semantic versioning covers what you depend on: the container's behaviour,
+its stored state, its configuration and the supported platforms.
+
+| Release | What it can change |
+| --- | --- |
+| Patch (1.0.1) | Fixes defects. It can rebuild derived state when it starts. It changes no ledger format and adds no setting. The one exception is a security fix that cannot be made without converting the ledger. |
+| Minor (1.1.0) | Can add behaviour and settings, and convert the ledger when it starts. |
+| Major (2.0.0) | Anything an upgrade cannot do unattended: a clean rebuild, a reset you must confirm, dropping a supported platform or Audiobookshelf version, or removing a setting or command. |
+
+An upgrade from any earlier 1.x release to a later one never needs a clean
+rebuild. Each release is tested as an upgrade from the previous release and
+from the newest release of each earlier 1.x minor.
+
+An upgrade that converts or rebuilds the database takes a
+[restore point](../operations/upgrades.md#the-restore-point) first. It is
+kept for 30 days, or until the next such upgrade replaces it. An index update
+deletes its own copy once it is saved.
+
+To go back, start the previous release's image. If the upgrade converted or
+rebuilt the database, first put back the restore point that upgrade took,
+following [its steps](../operations/upgrades.md#the-restore-point). Once that
+restore point is gone, use your own backup. A backup restores into the release
+that made it or a later 1.x release. Going back to an older release without a
+restore point or a backup is not supported.
+
+The HTTP API under `/api/v1` and the internal document versions on this page
+are not part of this promise. They serve the bundled workspace and can change
+in any release.
+[ADR-0116](../architecture/decisions/0116-cut-releases-from-main-on-a-temporary-release-branch.md)
+and
+[ADR-0108](../architecture/decisions/0108-ledger-and-derived-state.md) record
+the decisions, and [Upgrades](../operations/upgrades.md) says what you do.

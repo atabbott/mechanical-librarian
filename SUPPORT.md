@@ -1,10 +1,13 @@
 # Support
 
-Mechanical Librarian is pre-release. You build it from source as one
-self-hosted container ([Deployment](docs/operations/deployment.md)). There is no
-published image, no supported release and no support period yet. Builds may
-change incompatibly and can require a clean rebuild between versions; see
-[CHANGELOG.md](CHANGELOG.md).
+Mechanical Librarian runs as one self-hosted container, from the published
+image or one you build from source
+([Deployment](docs/operations/deployment.md)).
+
+The newest release of the newest 1.x line gets fixes. For 30 days after a new
+minor release, the previous line still gets security fixes and fixes for
+defects the maintainer judges serious. [CHANGELOG.md](CHANGELOG.md) lists
+what each release changes.
 
 Support covers only the platforms and versions in
 [Compatibility](docs/reference/compatibility.md).
@@ -23,7 +26,7 @@ book contents or unredacted logs.
 
 ## What a useful report contains
 
-- the source revision you built;
+- the release version or image digest, or the commit for a build from source;
 - host operating system, architecture and container runtime;
 - Audiobookshelf version and any other relevant service versions;
 - the smallest configuration that reproduces the problem, with secrets removed;

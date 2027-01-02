@@ -1,99 +1,72 @@
 # Roadmap
 
 [GitHub milestones](https://github.com/atabbott/mechanical-librarian/milestones)
-hold the plan. Where this page and a milestone differ, the milestone is right.
-Each milestone's description states its outcome, its units in order and what it
-leaves out. This page summarises them. It changes when a milestone opens or is
+hold the scheduled work. Where this page and a milestone differ, the milestone
+is right. Each milestone's description states its outcome, its units in order
+and what it leaves out. Work with no milestone is in the backlog of open
+issues. This page summarises both. It changes when a milestone opens or is
 reordered, and in each milestone's last pull request.
-
-Before 1.0.0, each numbered milestone is an internal checkpoint that publishes
-nothing. See
-[work management](../development/work-management.md#milestones-and-checkpoint-versioning).
 
 ## Delivered
 
-Checkpoints 0.1.0 to 0.29.2 built the product up to its current state:
+1.0.0 is released. The [changelog](../../CHANGELOG.md) lists each change you
+can see, and [scope](scope.md) says what 1.0 leaves out. It has:
 
-- A read-only Audiobookshelf inventory, EPUB and audio evidence, and catalogue
-  evidence from eight sources.
-- Proposals for each field with the reasons behind them, review cases, and your
-  decisions.
+- A read-only Audiobookshelf inventory of ebooks (EPUB, AZW3 or MOBI) and
+  audiobooks, evidence read from your files, and catalogue evidence from
+  eight sources.
+- Kept source answers and covers, used again instead of being requested
+  again. Every finished book is searched again every 90 days.
+- Proposals for each field with the reasons behind them, review cases, and
+  your decisions. You can pin a field of a work, so it is not asked or
+  changed.
 - Automatic decisions for the options that a qualification record names.
 - Writes to Audiobookshelf that need your write permission and pass every
-  check. Mechanical Librarian reads each one back.
+  check. Mechanical Librarian reads each one back. Activity's Write
+  permissions view shows what permission covers before you give it.
+- A search of one source from a work in Library, to link the record that is
+  its book. Settings links many works at once from a file of ISBNs or ASINs.
 - The workspace you sign in to: Library (with Attention and work detail),
   Policy, Activity and Settings, and a guided first run.
-- Audiobook matching and decisions.
-- An optional AI cover reviewer and description advice.
+- Three read-only Library views. Duplicates lists the works held more than
+  once and the copy to keep. Names lists the authors and the narrators held
+  under more than one form of a name. File health lists the works whose
+  files have a finding, and the book files Audiobookshelf has not added.
+  Mechanical Librarian changes none of those files.
+- A Genres view for each library's genre list. Apply writes your answer for
+  a name to the works that hold it.
+- An optional AI cover reviewer and description advice, with a monthly
+  spending limit you can set.
+- Upgrades without a command. After the
+  [steps before every upgrade](../operations/upgrades.md#before-every-upgrade),
+  starting the new release is the whole upgrade. Choices you made carry
+  across it when the question is the same, except those the
+  [upgrade report](../operations/upgrades.md#the-report) says are asked
+  again.
+- A signed image and a release bundle for linux/amd64, and a
+  [promise for 1.x releases](../reference/compatibility.md#versions-and-upgrades).
 - Plain words in the workspace, which is built to WCAG 2.2 AA and holds
   still on phones and at 200% text.
 
-0.40.0 Upgrades without a command is delivered too. After the
-[steps before every upgrade](../operations/upgrades.md#before-every-upgrade),
-building the new release and starting it is the whole upgrade. Choices you
-made carry across it when the question is the same, except those the
-[upgrade report](../operations/upgrades.md#the-report) says are asked again.
-Answers and covers already fetched and still kept are used again instead of
-being requested again, unless the file that keeps them is damaged or from an
-incompatible build.
-
-0.37.0 Provider economy and 0.38.0 Owner-directed matching are delivered too.
-Mechanical Librarian keeps each source's answers and reuses them, so preparing
-a book again sends far fewer requests. It searches every finished book again
-every 90 days. From a work in Library you can search one source and link the
-record that is its book. Settings can link many works at once from a file of
-ISBNs or ASINs.
-
-The [changelog](../../CHANGELOG.md) lists each change you can see.
-
-## In progress
-
-- 0.29.3 Review fixes and hygiene. Fixes left over from the 0.29.x reviews,
-  across Library, Activity, Settings, tests and the Codex reviewer.
-- 0.30.0 Audiobook matching and editions. Each audiobook matches the edition
-  your library holds and keeps that match. It also gets better data.
-- 0.31.0 Coverage. Mechanical Librarian uses more of the evidence it already
-  fetches, and each loosened rule has a measured error rate. Measured rules
-  choose covers before any AI model helps.
-- 0.33.0 First library. On a first install with thousands of works, Mechanical
-  Librarian shows the real problems first. You can follow progress through the
-  backlog and check what write permission covers at that scale. Ebooks held
-  only as AZW3 or MOBI files become works. A read-only view lists the works
-  held more than once and the copy to keep.
-- 0.35.0 Library health findings. Mechanical Librarian reports unreadable
-  files and files the library never indexed. It changes none of them. A File
-  health view lists every work whose files have a finding. The audiobook
-  part-number check now detects a missing or repeated part, and a work's Media
-  health leaves its findings out until a check on a real library passes.
-- 0.36.0 Standing owner instructions. You can stop new proposals for one field
-  of one work. You can also keep a genre list for each library, and Mechanical
-  Librarian maps each source's genres onto it.
-- 0.36.1 Persistence health. The database stays fast at library scale, and
-  its size stops growing with every source lookup. A restored or upgraded
-  install starts safely, or says why it stopped.
-- 0.39.0 Owner trust. You can correct what Mechanical Librarian wrote without
-  waiting. You can also change policy or access and know what the change will
-  do.
-
 ## Next
 
-- 0.32.0 Series and structure. Each series gets one identity, and a read-only
-  view shows what each series is missing.
-- 0.34.0 Living library. When works arrive after the first install, Mechanical
-  Librarian tells you what happened to them.
+These themes come from the issues left open after 1.0, most of them in the
+backlog with no milestone. They have no dates, and their order here promises
+nothing.
 
-## 1.0.0 first public release
-
-1.0.0 needs a measurement of a full library once every queued source lookup has
-finished. The measurement comes from a report-only deployment that runs
-continuously. Before the release candidate, the loosened admission rules and
-owner-directed matching are also qualified on a real library. A measurement
-shows how often a scheduled search drops a book it had matched.
-
-1.0.0 also needs the work in the Release readiness milestone: the release
-model, signed release artifacts, a release bundle with a fresh-install check,
-the private benchmark run, the release audit and the closing documentation.
-Release engineering also requires a backup and restore drill.
+- Series. Each series gets one identity, and a read-only view shows what a
+  series is missing (#987, #988, #989).
+- Pages that sum up. One says what changed and what waits, one says what
+  Mechanical Librarian has done, and a library gets a correctness score
+  (#1339, #1340, #746).
+- File health. Works no source knows, evidence files kept beside a book,
+  and PDFs prepared from their document information (#1345, #1480, #1484).
+- More sources and matching. LibriVox, Project Gutenberg and LibraryThing as
+  sources, and the title and author printed on a cover as evidence (#211,
+  #212, #213, #1354).
+- Fewer repeat questions. One answer settles the same question on every copy
+  of a book (#2254).
+- Speed on libraries near and past 10,000 works (#2852, #2699, #2468).
 
 ## Later
 

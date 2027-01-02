@@ -171,8 +171,8 @@ Every change must include the smallest appropriate combination of:
 
 - tests proving behavior and failure handling;
 - documentation updates, as described under Documentation below;
-- for persisted-schema changes before the first production release, enforce
-  ADR-0013: declare `clean rebuild required` or deliver one code-defined
+- for persisted-schema changes, enforce ADR-0013 within the version rules of
+  ADR-0116: declare `clean rebuild required` or deliver one code-defined
   exact-predecessor adoption plan in the same issue and pull request. Ordinary
   startup accepts only absent or exact-current state; an adoption may be an
   explicit offline operation over reconstructible derived objects only, never
@@ -253,6 +253,6 @@ details.
 
 ## Delivery stages
 
-Until a production release exists, default all integrations to report-only.
+Every integration defaults to report-only.
 Write-capable development requires explicit test fixtures or isolated fake
 services. Never point development or CI at a contributor's live library.

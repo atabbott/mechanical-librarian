@@ -133,7 +133,7 @@ in their own commit, for Python and TypeScript alike.
   and edit it in place rather than appending history. Add a changelog entry for
   user-visible behaviour and an ADR for a durable architectural decision. See
   [documentation standards](docs/development/documentation-standards.md).
-- Before 1.0.0, a persisted-schema change declares **Derived regeneration
+- A persisted-schema change declares **Derived regeneration
   required** when it changes only derived state, with a new `DERIVED_VERSION`;
   **Index update** when it changes only plain indexes on derived tables, with
   a new index pin;
@@ -145,12 +145,19 @@ in their own commit, for Python and TypeScript alike.
   **Clean rebuild required** is left for a change that cannot keep a table no
   reset may empty, with its own decision record
   ([ADR-0108](docs/architecture/decisions/0108-ledger-and-derived-state.md#amendment-the-reset-step-is-built-before-its-first-use-2156)).
+  Decision 2 of
+  [ADR-0116](docs/architecture/decisions/0116-cut-releases-from-main-on-a-temporary-release-branch.md)
+  says which release may carry each: a derived regeneration in any release,
+  a ledger migration in a minor, and a reset step or a clean rebuild only in
+  a major. A security patch that cannot avoid a ledger migration may carry
+  one. An index update may go in any release.
 - Keep unrelated refactoring out, and never weaken a test, type, linter or
   safety gate to make a change pass.
 - Pass every check below.
 
-Use the defect form for a pre-release failure to meet an accepted contract and
-the bug form for something that worked in a supported build and broke. Report
+Use the defect form for a failure to meet an accepted contract in a build
+that was not released, and the bug form for something that worked in, or
+shipped in, a supported release. Report
 suspected vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## What merging proves

@@ -7,10 +7,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting a problem. Mechanical Librarian is pre-release, so
-        please say which version or commit you ran. Do not include credentials,
-        private URLs, book contents, personal library exports, or unredacted
-        logs.
+        Thanks for reporting a problem. Say which release version or commit you
+        ran. Do not include credentials, private URLs, book contents, personal
+        library exports, or unredacted logs.
 
   - type: textarea
     id: summary
