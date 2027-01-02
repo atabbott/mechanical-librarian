@@ -219,8 +219,8 @@ unnoticed. Each job that checks out the tree checks out
 pull-request runs.
 
 - **Fast tier.** `fast-source` runs the source checks then shard 1; the shard
-  jobs run 2 to 4, each with `--workers 2 --shard K/4`. `fast-source` has 25
-  minutes including setup.
+  jobs run 2 to 4, each with `--workers 2 --shard K/4`. Each of the four has
+  30 minutes including setup.
 - **Browser tier.** Three shard jobs each run a third of the tier with
   `--shard K/3`, serially, giving each test a 180-second deadline;
   timing-bound browser tests assume one Chromium per runner. The required
