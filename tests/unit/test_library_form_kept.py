@@ -279,6 +279,26 @@ def test_a_source_description_keeps_its_line_breaks(authority: str, end: str) ->
     assert written.value == f"{FIRST}{breaks}{SECOND}"
 
 
+@pytest.mark.parametrize(
+    "authority",
+    ["google_books", "hardcover", "open_library", "audible_catalog", "audnexus"],
+)
+@pytest.mark.parametrize(
+    "word",
+    ["The mapmaker\u2019s", "Far \u2014 and", "Caf\u00e9"],
+    ids=["curly_quote", "long_dash", "accent"],
+)
+def test_a_source_description_on_two_lines_may_hold_any_letter(
+    authority: str, word: str
+) -> None:
+    """A line break beside a character outside ASCII is still text (#3091)."""
+    text = f"{FIRST}\n\n{word} {SECOND}"
+    written = decide(_described(authority, text)).fields["description"]
+
+    assert written.writes
+    assert written.value == text
+
+
 def test_a_library_description_is_kept_beside_the_same_words_on_other_lines() -> None:
     book = _described("google_books", f"{FIRST}\n\n{SECOND}")
     held = (*book.current, ("description", f"{FIRST} {SECOND}"))
@@ -295,9 +315,20 @@ def test_a_library_description_is_kept_beside_the_same_words_on_other_lines() ->
         "One\x0btwo",
         "One\x85two",
         "One\n\u202etwo",
+        "One\n\u200etwo",
+        "Caf\u00e9\n\x0btwo",
         " \n ",
     ],
-    ids=["path", "credential", "vertical_tab", "next_line", "direction", "blank"],
+    ids=[
+        "path",
+        "credential",
+        "vertical_tab",
+        "next_line",
+        "direction",
+        "direction_mark",
+        "accent_and_control",
+        "blank",
+    ],
 )
 def test_a_line_break_admits_nothing_a_space_would_not(text: str) -> None:
     with pytest.raises(EvidenceValueError):
