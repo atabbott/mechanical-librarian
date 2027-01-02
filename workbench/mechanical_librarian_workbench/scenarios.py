@@ -24,6 +24,7 @@ from mechanical_librarian.application.cover_policy import (
     CoverPolicy,
     adjudicate_cover_policy,
 )
+from mechanical_librarian.domain.cover_evidence import PREVIEW_VARIANT
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from .results import WorkbenchResult
 
@@ -75,7 +76,7 @@ class ReportRequest:
     report_id: str | None = None
     file_identity: str | None = None
     artifact_id: str | None = None
-    preview_variant: str = "preview-320x480-rgba-png-v1"
+    preview_variant: str = PREVIEW_VARIANT
 
     def __post_init__(self) -> None:
         _member(self.action, {"observe", "inspect", "inspect-current", "cover"}, "report action")
@@ -562,9 +563,11 @@ def _cover_preview_reader(
     artifacts: Path,
     report_id: str,
 ) -> Callable[[str, str], bytes]:
-    def read_preview(artifact_id: str, variant: str) -> bytes:
+    # The operation reads within this one report, so it finds the preview the
+    # report binds; the packet checks the bytes against the report's digest.
+    def read_preview(artifact_id: str, _digest: str) -> bytes:
         preview = operations.reopen_cover_preview(
-            database, artifacts, report_id, artifact_id, variant
+            database, artifacts, report_id, artifact_id, PREVIEW_VARIANT
         )
         if type(preview) is not bytes:
             raise ValueError("cover preview is invalid")
