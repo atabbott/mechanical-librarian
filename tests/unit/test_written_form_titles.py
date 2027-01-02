@@ -806,12 +806,16 @@ def test_rule_3_asks_when_the_books_heading_keeps_text_it_would_drop() -> None:
 
 
 @pytest.mark.parametrize(
-    "content_title",
-    ("Example Title: A Story of Examples", "Saga 05 - Example Title"),
+    ("content_title", "reason"),
+    (
+        ("Example Title: A Story of Examples", "file_title_replaced"),
+        ("Saga 05 - Example Title", "current_title_most_stated"),
+    ),
     ids=("subtitle", "series_prefix"),
 )
-def test_the_books_own_longer_form_does_not_outvote_two_sources(content_title):
-    """#2901: two sources state the current title and none states another."""
+def test_the_books_own_longer_form_does_not_outvote_two_sources(content_title, reason):
+    """#2901: two sources state the current title and none states another. Text
+    that names no series the book lacks settles it without the file (#3099)."""
     result = _title(
         current="Example Title",
         titles=("Example Title", "Example Title"),
@@ -820,7 +824,7 @@ def test_the_books_own_longer_form_does_not_outvote_two_sources(content_title):
 
     assert (result.outcome, result.reasons) == (
         ProposalOutcome.KEEP,
-        ("current_title_most_stated",),
+        (reason,),
     )
 
 

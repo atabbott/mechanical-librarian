@@ -92,6 +92,13 @@ from mechanical_librarian.domain.proposal_set import (
     owner_link_holds,
     provider_candidate_represents_target_series_work,
 )
+from mechanical_librarian.domain.title_scope import (
+    BOOK_RANGE,
+    COLLECTION,
+    COUNT,
+    ONE_VOLUME_WORDS,
+    SEVERAL_BOOKS_TITLE,
+)
 from mechanical_librarian.domain.work_identity import (
     WorkTitleTransformationFamily,
     band_stripped_series,
@@ -171,7 +178,7 @@ _PART_NUMBER: Final = re.compile(
 # The closed words a removed decoration names something other than the one
 # book by, read only by the decorated-title proof (#2900): a preview, an
 # extract, a bundle, or a count of novels, novellas or stories ("Two Novels", "Three Tide
-# Cycle Novellas"), which `_COLLECTION` does not list.
+# Cycle Novellas"), which `COLLECTION` does not list.
 _NOT_ONE_BOOK: Final = re.compile(
     r"\b(?:previews?|sneak[\t\n\r\f\v ]+peeks?|free[\t\n\r\f\v ]+chapters?|leseprobe"
     r"|extracts?|teasers?"
@@ -189,44 +196,16 @@ _TRANSLATION: Final = re.compile(r"\btranslat(?:ion|ions|ed|or|ors)\b", re.IGNOR
 _ADAPTATION: Final = re.compile(r"\badapt(?:ation|ations|ed)\b", re.IGNORECASE)
 _TRANSLATION_ROLES: Final = frozenset({"translator"})
 _ADAPTATION_ROLES: Final = frozenset({"adapter"})
-# The closed words and book range a title names several books by: an
-# omnibus, a bundle or box set, a collection or anthology, a trilogy, "Books
-# 1-3". ADR-0096's collection words without "complete", which also reads
-# "Complete and Unabridged" and "The Complete Guide".
-_COLLECTION: Final = re.compile(
-    r"\b(?:omnibus|bundle|anthology|books|collection|collected|duology|trilogy"
-    r"|quartet|tetralogy|volumes|box(?:ed)?[\t\n\r\f\v -]?sets?)\b"
-    r"|[0-9]{1,3}[\t\n\r\f\v ]*[-\u2013\u2014][\t\n\r\f\v ]*[0-9]{1,3}",
-    re.IGNORECASE,
-)
-# The closed words a source says "one volume of several books" by (ADR-0119,
-# #3074). A trilogy's or a collection's name is no such word here: "Book Two
-# of the Tide Trilogy" is one book.
-_COUNT: Final = "two|three|four|five|six|seven|eight|nine|ten|[1-9][0-9]?"
-_BOOK_RANGE: Final = (
-    rf"\b(?:books|volumes)\s+(?:one|{_COUNT}|[ivx]{{1,4}})"
-    rf"\s*(?:[-\u2013\u2014&,]|(?:and|to|through)\b)\s*(?:{_COUNT}|[ivx]{{1,4}})\b"
-)
-_ONE_VOLUME_WORDS: Final = (
-    r"\bomnibus\b|\b(?:in|into)\s+(?:(?:this\s+)?one|a\s+single)\s+volume\b"
-)
-_SEVERAL_BOOKS_TITLE: Final = re.compile(
-    rf"{_ONE_VOLUME_WORDS}|{_BOOK_RANGE}|\bbox(?:ed)?[ -]?sets?\b"
-    r"|\b(?:first|second|last|final)\s+half\s+of\b"
-    rf"|\b(?:{_COUNT})(?:\s+(?:complete\s+)?(?:books|novels|novellas)\s+in\s+"
-    r"|-in-)(?:one|1)\b(?!\s+(?!volume|book|edition|collection|bundle)\w)",
-    re.IGNORECASE,
-)
 # In a description the words count only beside the books they join, in one
 # sentence: "the first two books of the quartet in one volume".
 _ONE_VOLUME: Final = re.compile(
-    rf"{_ONE_VOLUME_WORDS}|\bsingle\s+volume\b(?!\s+(?:novel|novella|story)\b)"
+    rf"{ONE_VOLUME_WORDS}|\bsingle\s+volume\b(?!\s+(?:novel|novella|story)\b)"
     r"|\b(?:one|single)-volume\s+(?:edition|collection)\b",
     re.IGNORECASE,
 )
 _ITS_BOOKS: Final = re.compile(
-    rf"\b(?:both|all|{_COUNT})\s+(?:[\w'\u2019-]+\s+){{0,3}}"
-    rf"(?:books|novels|novellas|volumes|parts)\b|{_BOOK_RANGE}"
+    rf"\b(?:both|all|{COUNT})\s+(?:[\w'\u2019-]+\s+){{0,3}}"
+    rf"(?:books|novels|novellas|volumes|parts)\b|{BOOK_RANGE}"
     r"|\b(?:duology|trilogy|quartet|tetralogy)\b",
     re.IGNORECASE,
 )
@@ -863,17 +842,6 @@ def _states_another_position(label: str, candidate: ProviderCandidate) -> bool:
     return bool(agrees) and not any(agrees)
 
 
-def names_collection(text: str) -> bool:
-    """Whether a title or subtitle names several books."""
-    return _COLLECTION.search(text) is not None
-
-
-def says_several_books(title: str) -> bool:
-    """Whether a title says the book is several in one volume, by the closed
-    words that leave a series to the owner."""
-    return names_collection(title) or _SEVERAL_BOOKS_TITLE.search(title) is not None
-
-
 def holds_several_books(
     report: MetadataReport,
     records: tuple[Record, ...],
@@ -905,7 +873,7 @@ def holds_several_books(
         descriptions.extend(
             _record_texts(candidate, frozenset({ClaimKind.DESCRIPTION}))
         )
-    return any(_SEVERAL_BOOKS_TITLE.search(title) for title in titles) or any(
+    return any(SEVERAL_BOOKS_TITLE.search(title) for title in titles) or any(
         _ONE_VOLUME.search(sentence) and _ITS_BOOKS.search(sentence)
         for text in descriptions
         for sentence in _SENTENCE_END.split(text or "")
@@ -1335,7 +1303,7 @@ def proven_record_refusal(
         )
         if (
             title is not None
-            and _COLLECTION.search(title) is not None
+            and COLLECTION.search(title) is not None
             and any(
                 member.sequence is not None
                 and _ONE_POSITION.fullmatch(member.sequence.strip()) is not None
@@ -1638,8 +1606,6 @@ __all__ = [
     "holds_several_books",
     "item_languages",
     "main_title_isbn_proof",
-    "names_collection",
-    "says_several_books",
     "own_identifier_lookup",
     "proof_records",
     "proven_record_refusal",

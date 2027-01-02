@@ -19,11 +19,11 @@ from typing import Final, Literal, TypeGuard, cast
 from mechanical_librarian.domain.agreed_series import (
     agreed_series,
     lists_numbered_apart,
-    names_other_edition,
     numbers_book_within_itself,
     source_title_gives_another_number,
     title_gives_another_number,
 )
+from mechanical_librarian.domain.title_scope import names_other_edition
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     identity_for_effect,
     qualified_policy_bases,

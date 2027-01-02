@@ -67,10 +67,18 @@ def test_a_title_waits_for_the_series_the_same_read_fills(medium: str) -> None:
         (("Tide Cycle", None), True),
         (("Tide Cycle", "3"), True),
         (("Coast Tales", "2"), True),
+        (("Cycle", "2"), True),
         (("The Tide Cycle", "2"), False),
         (("Tide Cycle", "2.0"), False),
     ),
-    ids=("no_number", "another_number", "another_series", "article", "same_number"),
+    ids=(
+        "no_number",
+        "another_number",
+        "another_series",
+        "part_of_the_name",
+        "article",
+        "same_number",
+    ),
 )
 def test_the_held_series_must_say_what_the_label_says(
     medium: str, held: Series, waits: bool
@@ -225,6 +233,32 @@ def test_filling_the_series_never_unsettles_a_kept_title(
     assert _title(held).disposition == _KEPT
 
 
+def test_a_series_no_source_gives_still_leaves_the_title_asking() -> None:
+    """The held series did not come from these sources, which number the book
+    differently, so the question is the only sign of it."""
+    titles = ("Tide Cycle", "Tide Cycle", "Tide Cycle: Low Water")
+    report = ebook(
+        "Tide Cycle",
+        *titles,
+        series=((("Tide Cycle", "3"),),) * 3,
+        held=(("Tide Cycle", "2"),),
+    )
+    assert _title(report).disposition != _KEPT
+
+
+def test_a_title_written_beside_longer_source_titles_does_not_ask_again() -> None:
+    """#3099, where a source adds only a series the library holds."""
+    report = ebook(
+        "Low Water (Tide Cycle Book 2)",
+        "Low Water",
+        "Low Water",
+        "Low Water (Tide Cycle #2)",
+        held=(_TIDE,),
+    )
+    assert _title(report).value == "Low Water"
+    assert _title(read_again(report, title="Low Water")).disposition == _KEPT
+
+
 @pytest.mark.parametrize(
     "titles",
     (
@@ -252,7 +286,15 @@ def test_a_title_just_written_does_not_ask_again(titles: tuple[str, ...]) -> Non
         ("Low Water Two", ("Low Water",)),
         ("Low Water: Deluxe Edition", ("Low Water",)),
         ("Low Water (Omnibus)", ("Low Water",)),
+        ("Low Water (Box Set)", ("Low Water",)),
+        ("Low Water (Box Set)", ("Low Water", "Low Water")),
+        ("The Low Water Trilogy", ("Low Water",)),
+        ("Low Water (Full Cast)", ("Low Water",)),
+        ("Low Water (Dramatized)", ("Low Water", "Low Water")),
         ("Low Water (Tide Cycle Book 2)", ("Low Water",)),
+        ("Low Water (Tide Cycle Book 3)", ("Low Water", "Low Water")),
+        ("High Water", ("Low Water", "Low Water", "High Water")),
+        ("Low Water: A Novel", ("Low Water", "Low Water", "High Water")),
     ),
     ids=(
         "another_source_title",
@@ -261,8 +303,16 @@ def test_a_title_just_written_does_not_ask_again(titles: tuple[str, ...]) -> Non
         "volume_number",
         "volume_in_words",
         "edition",
-        "several_books",
+        "omnibus",
+        "box_set",
+        "box_set_two_sources",
+        "trilogy",
+        "full_cast",
+        "dramatized_two_sources",
         "series_not_held",
+        "series_not_held_two_sources",
+        "the_file_and_a_source_agree",
+        "one_source_of_three",
     ),
 )
 def test_a_title_still_asks_when_a_source_or_the_file_gives_another(

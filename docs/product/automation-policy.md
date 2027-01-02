@@ -814,11 +814,11 @@ How a recording is matched is in the
 On either medium, a title replacement that deletes a series label or volume
 number asks you. It does not when the library already holds that series and
 number, or when a subtitle split keeps the text. A series filled automatically
-is there at the next read, when the title is written. While the series is
-empty, a title that loses words such as "Omnibus" or "Full Cast" asks. The
-removed text is split at the same separators, including an underscore and a
-space ("Title_ A Saga Novel"). A series named only by a subtitle label such as
-"Saga, Book 4" counts as one this book states.
+is there at the next read, when the title is written. While a source offers a
+series you lack, a title that loses "Omnibus" or the like asks. The removed
+text is split at the same separators, including an underscore and a space
+("Title_ A Saga Novel"). A series named only by a subtitle label such as "Saga,
+Book 4" counts as one this book states.
 A label in a language other than English counts, whether a volume word with a
 number ("Band 3", "Книга 3", "3. kötet") or a counted volume ("第3巻").
 

@@ -45,7 +45,6 @@ from mechanical_librarian.domain.dropped_volume import (
     label_numbers,
     labels_number_two_volumes,
     leaves_only_the_series,
-    named_within,
     only_numbers_a_volume,
     series_name_in_own_title,
     tail_numbers_a_volume,
@@ -168,6 +167,7 @@ from mechanical_librarian.domain.provider_value_language import (
     open_library_value_exclusion,
 )
 from mechanical_librarian.domain.script_spelling import PLAIN_LETTERS, standard_width
+from mechanical_librarian.domain.title_scope import same_scope
 from mechanical_librarian.domain.work_identity import (
     WorkTitleElectionMatch,
     WorkTitleTransformationFamily,
@@ -2391,7 +2391,10 @@ def evaluate_report(
     if (
         title_kept
         and TargetDestination.TITLE in unresolved
-        and targets[TargetDestination.SERIES].state is TargetFieldState.VALUE
+        and any(
+            value.assessment is ProposalAssessment.PRESERVES_TARGET
+            for value in results[TargetDestination.SERIES].alternatives
+        )
         and all(
             value.assessment is ProposalAssessment.PRESERVES_TARGET
             for value in results[TargetDestination.SUBTITLE].alternatives
@@ -5235,11 +5238,10 @@ def _replaced_file_title_election(
 
     Automatic writes a title and the file keeps the one it replaced, so the next
     read would ask about a title nothing new disputes (#3099). The title stays
-    when a record with the book's authors, found by its own ISBN, states it and
-    no source states another, and the file's title is this one with text more or
-    less. A file that gives another name, another edition, or a series or number
-    the library does not hold still asks. Two sources keep the title by the rule
-    they already meet.
+    when a record with the book's authors, found by its own ISBN, states it, or
+    the rules before kept it on two sources. Every other title must be this one
+    with text more or less. A file or source that gives another name, another
+    edition, or a series or number the library does not hold still asks.
     """
     target = targets[TargetDestination.TITLE]
     preserving = tuple(
@@ -5257,14 +5259,10 @@ def _replaced_file_title_election(
     current = target.value
     key = written_title_key(current)
     titles = _written_titles(report, targets)
-    if (
-        not titles.isbn_backed.get(key)
-        or set(titles.stated) != {key}
-        or (
-            elected.outcome is ProposalOutcome.KEEP
-            and len(titles.supported.get(key, ())) > 1
-        )
-    ):
+    if not (
+        elected.outcome is ProposalOutcome.KEEP
+        and len(titles.supported.get(key, ())) > 1
+    ) and (not titles.isbn_backed.get(key) or set(titles.stated) != {key}):
         return None
     names_series = _book_series_names(report, targets)
     series = targets[TargetDestination.SERIES]
@@ -5290,12 +5288,15 @@ def _replaced_file_title_election(
         or any(
             not _one_title_longer(old, current)
             or edition_named(old) != edition_named(current)
+            or not same_scope(old, current)
             or (label_numbers(old) ^ label_numbers(current)) - numbers
             or title_strip_series_label(
                 old, current, _stated_series_names(report), held
             )
             is not None
-            for old in replaced
+            for old in replaced.union(
+                *(titles.spellings[other] for other in titles.stated if other != key)
+            )
         )
         or _written_form_material_variance(report, names_series)
         or _linked_title_dissents(report, current, names_series)
@@ -10085,6 +10086,10 @@ _LABEL_BOUNDARY = re.compile(r"[()\[\]]|:|_ | [-–—] ")
 _SERIES_KIND_WORDS = frozenset(
     "chronicles cycle mysteries novels saga sequence series trilogy".split()
 )
+# Words a label may add to the series name it gives.
+_LABEL_WORDS = _SERIES_KIND_WORDS | frozenset(
+    "a adventure an in mystery novel novella of story tale the thriller".split()
+)
 _TITLE_ENCLOSURE = re.compile(r"\(([^()]*)\)|\[([^\[\]]*)\]")
 
 
@@ -10148,7 +10153,8 @@ def _series_label_text(segment: str, keys: set[str], seen: dict[str, bool]) -> b
                 or (
                     bool(keys)
                     and _part_key(
-                        _TRAILING_SERIES_POSITION.sub("", part),
+                        # One space at a time: the pattern is slow on a run.
+                        _TRAILING_SERIES_POSITION.sub("", " ".join(part.split())),
                         series_name_equivalence_key,
                     )
                     in keys
@@ -10260,9 +10266,10 @@ def _held_elsewhere(
 ) -> bool:
     """Whether the library's series, or the new title, say what one label says.
 
-    A series does when its name and the label's share every word of the shorter
-    one, and it holds each volume number the label gives. A label that gives
-    only a number names no series, so any series with that number will do.
+    A series does when its name holds every word of the label's, or all but the
+    words a label adds ("Novel", "Saga"), and it holds each volume number the
+    label gives. A label that gives only a number names no series, so any series
+    with that number will do.
     """
     volumes, name = volume_numbers_and_name(label)
     if desired is not None:
@@ -10274,8 +10281,7 @@ def _held_elsewhere(
         if (
             not name
             or name <= held_name
-            or (held_name and held_name <= name)
-            or named_within(series.name, label)
+            or (held_name and held_name <= name <= held_name | _LABEL_WORDS)
         ) and volumes <= label_numbers(series.sequence or ""):
             return True
     return False

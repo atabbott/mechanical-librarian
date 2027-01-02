@@ -2626,6 +2626,26 @@ def test_a_crafted_title_is_keyed_near_linearly_in_its_breaks(
     assert 0 < keyed["count"] <= 8 * breaks
 
 
+@pytest.mark.parametrize("current", ("(a) " * 128, "(a)" * 170))
+def test_a_crafted_title_of_repeated_words_is_read_without_long_gaps(
+    current, monkeypatch
+):
+    """Each word of this title is a place the new title may stand. What is left
+    beside it is mostly gaps, which the position pattern takes long to read."""
+    read: list[str] = []
+    pattern = proposal_set._TRAILING_SERIES_POSITION
+
+    class Recorded:
+        def sub(self, replacement: str, text: str) -> str:
+            read.append(text)
+            return pattern.sub(replacement, text)
+
+    monkeypatch.setattr(proposal_set, "_TRAILING_SERIES_POSITION", Recorded())
+    assert title_strip_series_label(current.strip(), "a", ("Tide Cycle",)) is None
+    assert read
+    assert not any("  " in text for text in read)
+
+
 def test_a_two_sided_series_losing_strip_is_asked(monkeypatch):
     report = synthetic_audiobook_bibliographic_report(
         title="Saltmarsh Chronicles, Book 1 - Saltmarsh (Unabridged)",

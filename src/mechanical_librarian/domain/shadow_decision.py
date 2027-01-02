@@ -25,7 +25,6 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import (
     _TITLE_PART_BOUNDARY,
-    CURRENT_TITLE_MOST_STATED_REASON,
     DECORATION_TIDY_TITLE_REASONS,
     EVIDENCE_LED_TITLE_REASON,
     FILE_TITLE_REPLACED_REASON,
@@ -368,10 +367,7 @@ _RULE_TABLE = {
     "candidate": {
         "compiler_admission_required": True,
         "local_evidence_required_except": ["authors"],
-        "kept_title_without_local_evidence": [
-            "proposal_keeps_it_as_the_most_stated_and_two_independent_providers",
-            "only_the_replaced_file_title_differs",
-        ],
+        "kept_title_without_local_evidence": "every_other_title_is_it_with_text_more_or_less",
         "language_fill_without_local_evidence": "sole_candidate_and_two_independent_providers",
         # An audiobook's witnesses are the sources confirmed for its
         # recording, Audible and Audnexus counting once (#2992).
@@ -1081,13 +1077,7 @@ def _candidate_is_eligible(
     )
     # The sources settle a kept title without the file, which still holds the
     # one that Automatic has just replaced (#3099).
-    kept_title = destination == "title" and (
-        reasons == [FILE_TITLE_REPLACED_REASON]
-        or (
-            reasons == [CURRENT_TITLE_MOST_STATED_REASON]
-            and support["independent_provider_correlations"] >= 2
-        )
-    )
+    kept_title = destination == "title" and reasons == [FILE_TITLE_REPLACED_REASON]
     if _degraded_candidate_reason(proposal, candidate) is not None:
         return False
     recording_support = summary["recording_support"]

@@ -749,15 +749,16 @@ they say otherwise.
    number ("03 Ember"), a number in words ("Book Three"), a series name without
    its closing "Saga", "Cycle" or the like, and a whole title that is only the
    series' name.
-3. *Words that guard the series.* While the series is empty and a source gives
-   one, a title that loses words such as "Omnibus", "Box Set" or "Books 1 and
-   2" asks, and on an ebook "Full Cast" too. Without them the next read could
-   fill a series that belongs to another book.
-4. *Stay.* A title that is kept stays kept when only the series beside it is
-   filled. An ebook's title also stays when only the file's older title speaks
-   against it. That needs a record with the book's authors, found by its own
-   ISBN, and no source with another title. It still asks when a source or the
-   file gives another name, number or edition.
+3. *Words that guard the series.* While Automatic fills series, the series is
+   empty and a source gives one, a title that loses words such as "Omnibus",
+   "Box Set" or "Books 1 and 2" asks, and on an ebook "Full Cast" too. Without
+   them the next read could fill a series that belongs to another book.
+4. *Stay.* A title that is kept stays kept when the library comes to hold a
+   series the sources give. An ebook's title also stays when only the file's
+   older title speaks against it. That needs a record with the book's authors,
+   found by its own ISBN, and no source with another title, or two sources that
+   already keep it. Any other title may only have text more or less. It still
+   asks when a source or the file gives another name, number, set or edition.
 
 **Evidence.** Two reads in a row over invented titles on both media, and a
 replay of two reads over a full library copy before the merge.

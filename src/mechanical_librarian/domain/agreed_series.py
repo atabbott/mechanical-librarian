@@ -22,7 +22,6 @@ from math import isfinite
 from typing import Final, Literal
 
 from mechanical_librarian.domain.dropped_volume import stated_number
-from mechanical_librarian.domain.edition_words import DRAMATIZED, edition_kind
 from mechanical_librarian.domain.field_value_comparison import (
     without_format_characters,
 )
@@ -49,9 +48,12 @@ from mechanical_librarian.domain.proposal_set import (
 from mechanical_librarian.domain.proven_record import (
     Record,
     book_titles,
-    names_collection,
     proven_record_refusal,
     record_contradicts_book,
+)
+from mechanical_librarian.domain.title_scope import (
+    names_collection,
+    names_other_edition,
     says_several_books,
 )
 
@@ -76,18 +78,6 @@ _NOT_WHOLE: Final = re.compile(
 # A year a title gives, as an award does; no series number reaches it.
 _YEAR: Final = re.compile(r"(?:1[5-9]|20)[0-9]{2}")
 _ORDINAL: Final = re.compile(r"([0-9]{1,4})(?:st|nd|rd|th)")
-# What a series name sets apart as a label: "Tide (Alternate Split)".
-_LABEL_PARTS: Final = re.compile(r"[:,;()\[\]]|\s[-\u2013\u2014]\s")
-# The closed words that name a dramatised edition anywhere in a series name,
-# and those that name an adapted, dramatised or split one as its label.
-_DRAMATISED: Final = re.compile(
-    r"\bdramati[sz](?:ed|ations?)\b|\bgraphic\s?audio\b", re.IGNORECASE
-)
-_EDITION_LABEL: Final = re.compile(
-    r"\badapt(?:ed|ations?)\b|\bfull[ -]cast\b|\b(?:audio|radio)\s+(?:dramas?|plays?)\b"
-    r"|\bsplit(?:[ -](?:editions?|volumes?|versions?)){0,2}\s*$",
-    re.IGNORECASE,
-)
 _AUTHOR_UNIVERSE: Final = re.compile(r"(?:verse|universe)$", re.IGNORECASE)
 
 
@@ -255,15 +245,6 @@ def title_hides_another_book(report: MetadataReport, current: str, new: str) -> 
                 *(() if report.audio is not None else (names_other_edition,)),
             )
         )
-    )
-
-
-def names_other_edition(name: str) -> bool:
-    """Whether a series name says it lists a dramatised, adapted or split
-    edition of the books, by closed words alone (ADR-0119, #3074)."""
-    return _DRAMATISED.search(name) is not None or any(
-        _EDITION_LABEL.search(label) is not None or edition_kind(label) == DRAMATIZED
-        for label in _LABEL_PARTS.split(name)[1:]
     )
 
 
