@@ -21,6 +21,7 @@ from mechanical_librarian.application.cover_policy import (
     SCHEMA_VERSION as COVER_POLICY_REPORT_SCHEMA,
 )
 from mechanical_librarian.domain.cover_evidence import (
+    PREVIEW_VARIANT,
     CoverArtifact,
     CoverContext,
     CoverContextField,
@@ -76,6 +77,7 @@ sys.path.insert(0, str(ROOT / "workbench"))
 
 from mechanical_librarian_workbench import (  # type: ignore[import-not-found]  # noqa: E402  # reason: the workbench package is added to sys.path at import time above; the gate's mypy_path covers src/ only.
     CoverIdentityRequest,
+    CoverPolicyRequest,
     WorkbenchContext,
     WorkbenchFailure,
     WorkbenchOperations,
@@ -2738,15 +2740,20 @@ def test_typed_scenario_executes_and_redacts_invalid_report() -> None:
     def operation(*_args: object) -> str:
         return '{"ok":true}'
 
+    def reopen_cover_preview(*arguments: object) -> bytes:
+        # The product's operation knows one preview size and refuses any other.
+        *_, artifact, variant = arguments
+        if variant != PREVIEW_VARIANT:
+            raise ValueError("persisted cover is unavailable")
+        return by_artifact[str(artifact)]
+
     operations = WorkbenchOperations(
         *(operation for _ in WorkbenchOperations.__dataclass_fields__)
     )
     operations = replace(
         operations,
         reopen_metadata_report=lambda *_: report.to_json(),
-        reopen_cover_preview=(
-            lambda _db, _artifacts, _report, artifact, _variant: by_artifact[artifact]
-        ),
+        reopen_cover_preview=reopen_cover_preview,
     )
     with WorkbenchContext.temporary() as context:
         result = execute(context, CoverIdentityRequest(report.report_id), operations)
@@ -2755,6 +2762,8 @@ def test_typed_scenario_executes_and_redacts_invalid_report() -> None:
         )
         assert result.name == "cover-identity-report"
         assert len(document["candidates"]) == 2
+        policy = execute(context, CoverPolicyRequest(report.report_id), operations)
+        assert policy.name == "cover-policy-report"
 
         invalid = replace(
             operations,

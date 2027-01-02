@@ -3269,8 +3269,8 @@ def _compose_cover_considerations(
     )
     service = CoverConsiderationService(
         repository,
-        read_preview=lambda artifact_id, variant: artifact_store().read_preview_digest(
-            repository.preview_digest_for_artifact(artifact_id, variant)
+        read_preview=lambda _original, digest: artifact_store().read_preview_digest(
+            digest
         ),
         read_preview_digest=lambda digest: artifact_store().read_preview_digest(digest),
         require_artifact=lambda artifact: artifact_store().require_artifact(artifact),

@@ -11,15 +11,24 @@ before this change) the same read asks every question again.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import sqlite3
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
-from mechanical_librarian.adapters.persistence import description_advice
+from mechanical_librarian.adapters.persistence import (
+    description_advice,
+    review_preparation,
+)
+from mechanical_librarian.adapters.persistence.cover_artifacts import (
+    CoverArtifactStore,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     open_repository,
 )
@@ -41,6 +50,7 @@ from mechanical_librarian.application.reviewer_contracts import (
     openrouter_taste_judge_profile,
 )
 from mechanical_librarian.domain import description_advice as domain
+from mechanical_librarian.domain.metadata_report import MetadataReport
 from tests.support.description_wording import reword
 from tests.support.reviewer_answer_volume import (
     ITEMS,
@@ -200,6 +210,70 @@ def test_a_work_gaining_a_picture_asks_about_that_picture_alone(
         pass
     assert volume.taken()["cover_observation"] == 0
     assert volume.pictures == [1]
+
+
+def _compressed_otherwise(volume: _Volume, item: str) -> MetadataReport:
+    """``item`` read again by a build whose image library writes the same
+    preview pixels as other PNG bytes; its previews are in the store."""
+    report = volume.reports[item]
+    artifacts = CoverArtifactStore(volume.root / "artifacts")
+    sources = []
+    for source in report.cover_sources:
+        assert source.artifact is not None
+        before = artifacts.preview(source.artifact)
+        output = io.BytesIO()
+        with Image.open(io.BytesIO(before)) as image:
+            image.save(output, "PNG", compress_level=0)
+        preview = output.getvalue()
+        assert preview != before
+        artifact = replace(
+            source.artifact, preview_digest=hashlib.sha256(preview).hexdigest()
+        )
+        artifacts.stage_preview(artifact, preview)
+        sources.append(replace(source, artifact=artifact))
+    return MetadataReport.create(
+        target=report.target,
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=report.providers,
+        cover_sources=tuple(sources),
+    )
+
+
+def test_a_cover_read_again_with_its_preview_compressed_otherwise_is_compared(
+    volume: _Volume,
+) -> None:
+    """A Pillow update may write one cover's preview as other PNG bytes, so
+    the stored reports name two previews for it (#2906). The work still
+    prepares, its covers are compared from the newest report's own previews,
+    and the same pixels ask the reviewer nothing again.
+
+    Negative control: with a preview looked up by its cover alone, the two
+    digests are refused and the work's preparation fails."""
+    with volume.composed(kept=True):
+        volume.taken()
+    report = _compressed_otherwise(volume, "item-1")
+    volume.reports["item-1"] = report
+    with sqlite3.connect(volume.database) as connection:
+        review_preparation.mark_preparation_work_fresh(
+            connection, "primary", "ebooks", "item-1"
+        )
+    with volume.composed(kept=True):
+        assert volume.taken() == dict.fromkeys(TASKS, 0)
+    with sqlite3.connect(volume.database) as connection:
+        assert connection.execute(
+            "SELECT state,failure_code FROM review_preparation_work "
+            "WHERE item_id='item-1'"
+        ).fetchall() == [("complete", None)]
+        assert connection.execute(
+            "SELECT count(*) FROM current_review_case_lineages lineage "
+            "JOIN current_cover_considerations pointer "
+            "ON pointer.review_case_id=lineage.review_case_id "
+            "JOIN cover_considerations c "
+            "ON c.consideration_id=pointer.consideration_id WHERE c.report_id=?",
+            (report.report_id,),
+        ).fetchone() == (1,)
 
 
 def test_a_reworded_instruction_asks_only_new_questions(
