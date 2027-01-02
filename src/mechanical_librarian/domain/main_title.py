@@ -23,10 +23,12 @@ from typing import Final
 from mechanical_librarian.domain.dropped_volume import (
     labels_number_two_volumes,
     only_numbers_a_volume,
+    stated_number,
     volume_numbers_and_name,
 )
 from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
 from mechanical_librarian.domain.field_value_comparison import marketing_copy
+from mechanical_librarian.domain.letter_case import roman_numeral
 from mechanical_librarian.domain.work_identity import (
     WorkTitleTransformationFamily,
     direct_work_title_election_matches,
@@ -46,7 +48,6 @@ _NUMBER_WORD: Final = (
     r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve"
     r"|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)"
 )
-_NUMBER_WORDS: Final = tuple(_NUMBER_WORD.strip("(?:)").split("|"))
 # The closed words by which text beside a title names a piece of the book, a set
 # of books, or a book about it or made from it.
 _ANOTHER_BOOK: Final = re.compile(
@@ -157,10 +158,11 @@ _COUNTED_SET: Final = re.compile(
 _WHOLE_SERIES: Final = re.compile(
     r"(?:the )?(?:complete|collected) (?P<name>.+)", re.IGNORECASE
 )
-# One volume's number, however it is marked: "Vol. 02", "Book Two", "#2".
+# One volume's number, however it is marked: "Vol. 02", "Book Two",
+# "Volume II", "#2".
 _MARKED_NUMBER: Final = re.compile(
     r"(?:\b(?:volume|vol|book|bk|no)\b\.?\s*#?|#)\s*"
-    rf"(?P<number>[0-9]{{1,3}}|{_NUMBER_WORD})\b",
+    rf"(?P<number>[0-9]{{1,3}}|[ivx]+|{_NUMBER_WORD})\b",
     re.IGNORECASE,
 )
 # "Glass Harbour, The", as catalogues file a title.
@@ -461,28 +463,28 @@ def edition_title_agrees(
 def _every_word(title: str) -> tuple[str, ...]:
     """Every word of a title in order but its article, in front or filed last,
     with a volume's number alone: "tide cycle 2" for "Tide Cycle, Vol. 02"."""
-
-    def number(found: re.Match[str]) -> str:
-        said = found["number"].lower()
-        return f" {_NUMBER_WORDS.index(said) + 1 if said in _NUMBER_WORDS else said} "
-
-    words = [
-        str(int(word)) if re.fullmatch(r"[0-9]{1,3}", word) else word
-        for word in _key(_MARKED_NUMBER.sub(number, _article_first(title))).split()
-    ]
+    words = _numbers_by_value(
+        _MARKED_NUMBER.sub(r" \g<number> ", _article_first(title))
+    )
     return tuple(words[1:] if words[1:] and words[0] in _ARTICLES else words)
+
+
+def _numbers_by_value(text: str) -> list[str]:
+    """The words of a text, each number as digits: "2" for "02", "two" and "II"."""
+    words = _key(text).split()
+    return [
+        word
+        if (number := stated_number(word)) is None
+        or (set(word) <= set("ivxlcdm") and not roman_numeral(word.upper()))
+        else str(int(number))
+        for word in words
+    ]
 
 
 def _numbers_change_places(one: str, other: str) -> bool:
     """Whether two labels give the same words and numbers, the numbers in
     another order: "Year 2, Vol. 3" is not "Year 3, Vol. 2"."""
-    words, others = (
-        [
-            str(_NUMBER_WORDS.index(word) + 1) if word in _NUMBER_WORDS else word
-            for word in _key(label).split()
-        ]
-        for label in (one, other)
-    )
+    words, others = _numbers_by_value(one), _numbers_by_value(other)
     return (
         words != others
         and [word for word in words if not word.isdecimal()]

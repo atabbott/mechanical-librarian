@@ -185,17 +185,19 @@ def _library_book(*authors: str) -> TargetSnapshot:
     )
 
 
+@pytest.mark.parametrize("beside", ((), ("Ada Example",)), ids=("alone", "second"))
 @pytest.mark.parametrize("odd", _ODD, ids=_ODD_IDS)
-def test_a_library_author_no_search_can_ask_for_plans_no_title_search(odd: str) -> None:
+def test_a_library_author_no_search_can_ask_for_plans_no_title_search(
+    odd: str, beside: tuple[str, ...]
+) -> None:
     """As for an author the library names twice, which no search asks for
     either; the file's own ISBN is still looked up."""
-    for authors in ((odd,), ("Ada Example", odd)):
-        book = _library_book(*authors)
+    book = _library_book(*beside, odd)
 
-        assert metadata_discovery_plan(book, _TITLE_CLAIM).lanes == ()
-        assert metadata_lookup(book, _TITLE_CLAIM) == metadata_lookup(
-            _library_book("Ada Example", "Ada Example"), _TITLE_CLAIM
-        )
+    assert metadata_discovery_plan(book, _TITLE_CLAIM).lanes == ()
+    assert metadata_lookup(book, _TITLE_CLAIM) == metadata_lookup(
+        _library_book("Ada Example", "Ada Example"), _TITLE_CLAIM
+    )
 
 
 @pytest.mark.parametrize(
@@ -235,14 +237,16 @@ def test_no_book_matching_level_stops_on_such_an_author(
     assert record is None or record.admission is None
 
 
+@pytest.mark.parametrize("credit", ("", " - Example Audio"), ids=("name", "credit"))
 @pytest.mark.parametrize("odd", _ODD, ids=_ODD_IDS)
-def test_an_audiobook_with_such_an_author_is_still_found_by_its_asin(odd: str) -> None:
+def test_an_audiobook_with_such_an_author_is_still_found_by_its_asin(
+    odd: str, credit: str
+) -> None:
     """The ASIN alone proves it, and the producer's credit is read past."""
     hidden = odd.removeprefix("Dark")
-    for name in ("Corin Halloway" + hidden, f"Corin Halloway{hidden} - Example Audio"):
-        report = _own_asin_audiobook(authors=(name,))
+    report = _own_asin_audiobook(authors=(f"Corin Halloway{hidden}{credit}",))
 
-        assert _filled(_preview(report)) == _ALL_FILLED
+    assert _filled(_preview(report)) == _ALL_FILLED
 
 
 @pytest.mark.parametrize("odd", _ODD, ids=_ODD_IDS)

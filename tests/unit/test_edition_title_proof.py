@@ -43,6 +43,9 @@ _BOOK = "The Glass Harbour"
 _OTHER = "The Iron Gate"
 _SERIES = ("Tide Cycle", "2")
 _UNPROVED = "target_work_applicability_unproved"
+_EITHER_EDITION = pytest.mark.parametrize(
+    ("edition", "admitted"), ((_BOOK, True), (_OTHER, False))
+)
 
 
 def _report(
@@ -137,7 +140,10 @@ def test_other_ways_to_write_this_title_are_no_other_title(edition: str) -> None
         ("Tide Cycle 2", True),
         ("Tide Cycle, Vol. 02", True),
         ("Tide Cycle, Book Two", True),
+        ("Tide Cycle, Volume II", True),
+        ("Tide Cycle II", True),
         ("Tide Cycle, Vol. 3", False),
+        ("Tide Cycle, Volume III", False),
         ("Tide Cycle Omnibus, Vol. 2", False),
         ("Tide Cycle, Vol. 2 (Omnibus)", False),
         ("Tide Cycle Box Set 2", False),
@@ -269,90 +275,102 @@ def test_another_sources_record_still_proves_the_book() -> None:
     assert _filled(_preview(report)) == _ALL_FILLED
 
 
+@_EITHER_EDITION
 @pytest.mark.parametrize("level", tuple(WorkIdentityLevel))
 def test_no_wider_book_matching_level_reads_past_the_edition(
-    level: WorkIdentityLevel,
+    level: WorkIdentityLevel, edition: str, admitted: bool
 ) -> None:
-    for edition, admitted in ((_BOOK, True), (_OTHER, False)):
-        report = _report(edition=edition)
-        provider = report.providers[0]
-        record = provider_candidate_level_admission(
-            report, provider, provider.candidates[0], level
+    report = _report(edition=edition)
+    provider = report.providers[0]
+    record = provider_candidate_level_admission(
+        report, provider, provider.candidates[0], level
+    )
+
+    if level is WorkIdentityLevel.IDENTIFIER:
+        assert record is None
+    else:
+        assert record is not None
+        assert (record.admission is not None) is admitted
+    assert (
+        provider_candidate_represents_target_work(
+            report, provider, provider.candidates[0]
         )
-
-        if level is WorkIdentityLevel.IDENTIFIER:
-            assert record is None
-        else:
-            assert record is not None
-            assert (record.admission is not None) is admitted
-        assert (
-            provider_candidate_represents_target_work(
-                report, provider, provider.candidates[0]
-            )
-            is admitted
-        )
+        is admitted
+    )
 
 
+@_EITHER_EDITION
 @pytest.mark.parametrize("author", ("Mick Herron", "MICK HERRON"))
 @pytest.mark.parametrize(
     "level",
     (WorkIdentityLevel.TITLE_AND_CREATOR_EXACT, WorkIdentityLevel.TITLE_AND_CREATOR),
 )
 def test_an_author_named_twice_does_not_hide_the_edition(
-    level: WorkIdentityLevel, author: str
+    level: WorkIdentityLevel, author: str, edition: str, admitted: bool
 ) -> None:
-    for edition, admitted in ((_BOOK, True), (_OTHER, False)):
-        report = _ebook(
-            _candidate("catalogue", title=_BOOK, edition_title=edition),
-            title=_BOOK,
-            authors=("Mick Herron", author),
-            isbn_basis="package_metadata",
-        )
-        provider = report.providers[0]
-        record = provider_candidate_level_admission(
-            report, provider, provider.candidates[0], level
-        )
+    report = _ebook(
+        _candidate("catalogue", title=_BOOK, edition_title=edition),
+        title=_BOOK,
+        authors=("Mick Herron", author),
+        isbn_basis="package_metadata",
+    )
+    provider = report.providers[0]
+    record = provider_candidate_level_admission(
+        report, provider, provider.candidates[0], level
+    )
 
-        assert record is not None
-        assert (record.admission is not None) is admitted
+    assert record is not None
+    assert (record.admission is not None) is admitted
 
 
 @pytest.mark.parametrize(
-    "edition", ("The Glass Harbour Omnibus", "Tide Cycle: Books 1-2")
+    ("edition", "outcome"),
+    (
+        (_BOOK, "projected"),
+        ("The Glass Harbour Omnibus", "abstain"),
+        ("Tide Cycle: Books 1-2", "abstain"),
+    ),
 )
-def test_an_edition_of_several_books_still_stops_a_series_list(edition: str) -> None:
+def test_an_edition_of_several_books_still_stops_a_series_list(
+    edition: str, outcome: str
+) -> None:
     """It proves nothing, and still says the book may be several (ADR-0119)."""
     several = _with_series(
         _candidate("second", "ol-1", title=_BOOK),
         ("Tide Cycle", "2"),
         ("Salt World", "5"),
     )
-    for title, outcome in ((_BOOK, "projected"), (edition, "abstain")):
-        report = _also_proven(_report(edition=title, series=None), several)
+    report = _also_proven(_report(edition=edition, series=None), several)
 
-        assert _preview(report)["series"][0] == outcome
+    assert _preview(report)["series"][0] == outcome
 
 
-def test_the_adviser_reads_no_description_of_another_book() -> None:
+@pytest.mark.parametrize(
+    ("edition", "read"),
+    ((_BOOK, {"First.", "Second."}), (_OTHER, {"Second."})),
+    ids=("this_book", "another_book"),
+)
+def test_the_adviser_reads_no_description_of_another_book(
+    edition: str, read: set[str]
+) -> None:
     """Also where the book has a description and the adviser compares it."""
-    for edition, read in ((_BOOK, {"First.", "Second."}), (_OTHER, {"Second."})):
-        report = _also_proven(
-            _ebook(
-                _candidate(
-                    "catalogue",
-                    title=_BOOK,
-                    edition_title=edition,
-                    description="First.",
-                ),
+    report = _also_proven(
+        _ebook(
+            _candidate(
+                "catalogue",
                 title=_BOOK,
-                description="The library's own text.",
-                isbn_basis="package_metadata",
+                edition_title=edition,
+                description="First.",
             ),
-            _candidate("second", "ol-1", title=_BOOK, description="Second."),
-        )
-        advice = DescriptionAdviceInput.from_report(report, DescriptionPreferences())
+            title=_BOOK,
+            description="The library's own text.",
+            isbn_basis="package_metadata",
+        ),
+        _candidate("second", "ol-1", title=_BOOK, description="Second."),
+    )
+    advice = DescriptionAdviceInput.from_report(report, DescriptionPreferences())
 
-        assert set(advice.descriptions) == read
+    assert set(advice.descriptions) == read
 
 
 def test_the_edition_the_owner_linked_is_the_book_whatever_its_title() -> None:
