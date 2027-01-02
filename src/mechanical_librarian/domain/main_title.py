@@ -153,6 +153,10 @@ _COUNTED_SET: Final = re.compile(
     r"|compendium)\b",
     re.IGNORECASE,
 )
+# "The Complete Tide Cycle": every volume of the series it names.
+_WHOLE_SERIES: Final = re.compile(
+    r"(?:the )?(?:complete|collected) (?P<name>.+)", re.IGNORECASE
+)
 # One volume's number, however it is marked: "Vol. 02", "Book Two", "#2".
 _MARKED_NUMBER: Final = re.compile(
     r"(?:\b(?:volume|vol|book|bk|no)\b\.?\s*#?|#)\s*"
@@ -364,7 +368,6 @@ def main_titles_agree(
         or max(len(book.labels), len(record.labels)) > _MAX_LABELS
         or work_title_has_variant_marker(book.whole)
         or work_title_has_variant_marker(record.whole)
-        or _numbers_change_places(book.whole, record.whole)
     ):
         return False
     own, theirs = _only_on(book, record), _only_on(record, book)
@@ -373,6 +376,10 @@ def main_titles_agree(
     known = listed | _label_series(book) | _label_series(record)
     main = name_key(" ".join(book.main))
     if any(
+        _numbers_change_places(left.text, right.text)
+        for left in own
+        for right in theirs
+    ) or any(
         _another_book(label.text, main)
         for label in (*own, *theirs)
         if not (label.bracket and _a_volumes_series(label.text, memberships))
@@ -467,13 +474,21 @@ def _every_word(title: str) -> tuple[str, ...]:
 
 
 def _numbers_change_places(one: str, other: str) -> bool:
-    """Whether two titles give the same numbers in another order: "Year 2, Vol.
-    3" is not "Year 3, Vol. 2"."""
-    found, others = (
-        [word for word in _every_word(title) if word.isdecimal()]
-        for title in (one, other)
+    """Whether two labels give the same words and numbers, the numbers in
+    another order: "Year 2, Vol. 3" is not "Year 3, Vol. 2"."""
+    words, others = (
+        [
+            str(_NUMBER_WORDS.index(word) + 1) if word in _NUMBER_WORDS else word
+            for word in _key(label).split()
+        ]
+        for label in (one, other)
     )
-    return found != others and sorted(found) == sorted(others)
+    return (
+        words != others
+        and [word for word in words if not word.isdecimal()]
+        == [word for word in others if not word.isdecimal()]
+        and sorted(words) == sorted(others)
+    )
 
 
 def _article_first(title: str) -> str:
@@ -481,22 +496,21 @@ def _article_first(title: str) -> str:
 
 
 def _ways_written(title: str, known: frozenset[str]) -> tuple[str, ...]:
-    """The title as it is, with a colon for a dash or for the comma before an
+    """The title as it is, with a colon for a dash or for the mark before an
     edition or "A Novel", and with a known series or a volume's number in front
     put in brackets."""
-    text = re.sub(
-        r"\s+[-\u2013\u2014/]\s+|\s*[;\u2014]\s*", ": ", _article_first(title)
-    )
-    name, comma, rest = text.rpartition(",")
-    if comma and _says_no_name(rest.strip()):
-        text = f"{name}: {rest.strip()}"
+    text = re.sub(r"\s+[-\u2013]\s+|\s*\u2014\s*", ": ", _article_first(title))
+    # "The Salt Road / The Iron Gate" is two books in one volume.
+    parts = re.split(r"\s*[,;/]\s*(?=[^,;/]*$)", text, maxsplit=1)
+    if parts[1:] and _says_no_name(parts[1]):
+        text = ": ".join(parts)
     ways = [title, text]
     front, colon, rest = text.partition(":")
     series = _names_a_series(Label(_numbered(front.strip()), True), known)
     if (
         colon
         and rest.strip()
-        and (only_numbers_a_volume(front) or (series and series <= known))
+        and (_MARKED_NUMBER.fullmatch(front.strip()) or (series and series <= known))
     ):
         ways.append(f"{rest.strip()} ({front.strip()})")
     return tuple(dict.fromkeys(ways))
@@ -522,6 +536,9 @@ def _without_plain_subtitles(
             and volume_numbers_and_name(label.text)[0] in positions
         ):
             return True
+        whole = _WHOLE_SERIES.fullmatch(label.text.strip())
+        if whole and name_key(whole["name"]) in known:
+            return False
         return main not in known and (
             name_key(label.text) in known
             or (

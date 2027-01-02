@@ -121,6 +121,7 @@ def test_an_edition_titled_as_this_book_still_fills(
         "The Glass Harbour: Stories from the Coast",
         "The Glass Harbour: The Saltwater Collection",
         "The Glass Harbour; A Novel",
+        "The Glass Harbour / A Novel",
         "The Glass Harbour (Book 2)",
         "Book 2: The Glass Harbour",
     ),
@@ -152,6 +153,12 @@ def test_a_volume_number_is_read_however_it_is_written(
     assert _proves(_report(title, edition, title=title)) is proves
 
 
+def test_numbers_given_in_words_are_compared_in_their_places_too() -> None:
+    title = "Tide Cycle: Year Two, Vol. 3"
+
+    assert not _proves(_report(title, "Tide Cycle: Year Three, Vol. 2", title=title))
+
+
 @pytest.mark.parametrize("mark", ("", ":"))
 def test_two_numbers_are_compared_in_their_places(mark: str) -> None:
     title = f"Tide Cycle{mark} Year 1, Vol. 2"
@@ -165,6 +172,7 @@ def test_two_numbers_are_compared_in_their_places(mark: str) -> None:
     (
         "The Glass Harbour Omnibus",
         "The Glass Harbour: The Complete Collection",
+        "The Glass Harbour: The Complete Tide Cycle",
         "The Glass Harbour (Tide Cycle, Book 3)",
         "The Glass Harbour: A Study Guide",
         "The Glass Harbour: The Collected Works",
@@ -173,6 +181,8 @@ def test_two_numbers_are_compared_in_their_places(mark: str) -> None:
         "The Glass Harbour: 3 Book Collection",
         "The Glass Harbour: The Novel Collection",
         "The Glass Harbour: The Official Guide",
+        "The Glass Harbour / The Iron Gate",
+        "The Glass Harbour; The Iron Gate",
         "The Glass Harbour: The Making of the Film",
         "The Glass Harbour (Book 3)",
         "Book 3: The Glass Harbour",
@@ -204,6 +214,23 @@ def test_any_edition_title_of_this_book_is_enough() -> None:
     both = replace(record, claims=(*record.claims, also))
 
     assert _proves(_ebook(both, title=_BOOK, isbn_basis="package_metadata"))
+
+
+def test_a_year_in_front_is_the_title_and_no_volume_number() -> None:
+    assert not _proves(_report("1984: A Novel", "2010: A Novel", title="1984: A Novel"))
+
+
+@pytest.mark.parametrize(
+    ("title", "record"),
+    (
+        ("Tide Cycle 2 - 24 Hours", "24 Hours (Tide Cycle, Book 2)"),
+        ("24 Hours (Tide Cycle 2) (2020)", "24 Hours (2020) (Tide Cycle 2)"),
+    ),
+)
+def test_a_label_moved_beside_a_title_with_a_number_is_no_swap(
+    title: str, record: str
+) -> None:
+    assert _proves(_report(record, None, title=title))
 
 
 def test_punctuation_lost_from_the_works_title_names_no_other_book() -> None:
