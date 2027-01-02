@@ -176,6 +176,8 @@ def test_real_decoder_child_decodes_an_image_of_the_stated_size(
 def test_real_decoder_child_calls_pixels_past_its_memory_oversized() -> None:
     # The child keeps an address-space limit that is already lower than its
     # own, so the real decoder runs out here at a size it otherwise reads.
+    # Measured with Pillow 13.1.0: `oversized` from 184 to 248 MiB; below that
+    # libwebp itself runs out, which the child reports as a decode failure.
     probe = (
         "import resource\n"
         "resource.setrlimit(resource.RLIMIT_AS, (216 * 1024 * 1024,) * 2)\n"

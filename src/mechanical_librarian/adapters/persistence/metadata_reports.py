@@ -4067,11 +4067,6 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     ) -> str:
         return self._reports.preview_digest(report_id, artifact_id, preview_variant)
 
-    def preview_digest_for_artifact(
-        self, artifact_id: str, preview_variant: str
-    ) -> str:
-        return self._reports.preview_digest_for_artifact(artifact_id, preview_variant)
-
     def artifact_is_referenced(self, digest: str) -> bool:
         return self._reports.artifact_is_referenced(digest)
 
