@@ -154,6 +154,7 @@ from mechanical_librarian.domain.metadata_report import (
     recording_variant_conflict,
     report_work_identity_context,
     searched_name,
+    target_search_authors,
     title_key,
     work_discovery_lane_payloads,
 )
@@ -161,6 +162,7 @@ from mechanical_librarian.domain.provider_value_language import (
     established_work_languages,
     open_library_value_exclusion,
 )
+from mechanical_librarian.domain.record_titles import edition_names_another_book
 from mechanical_librarian.domain.script_spelling import PLAIN_LETTERS, standard_width
 from mechanical_librarian.domain.work_identity import (
     WorkTitleElectionMatch,
@@ -6533,32 +6535,12 @@ def _target_backed_lookup_contains(
     local_claims = {claim.reference: claim for claim in report.local_claims}
     targets = {field.destination: field for field in report.target.fields}
     title = targets[TargetDestination.TITLE]
-    authors = targets[TargetDestination.AUTHORS]
     expected_title = (
         normalize_title(title.value)
         if title.state is TargetFieldState.VALUE and type(title.value) is str
         else None
     )
-    # The `all(type(value) is str ...)` guard below establishes that this AUTHORS
-    # field holds a tuple of strings rather than a tuple of TargetSeries.
-    expected_authors = (
-        tuple(
-            normalize_title(comparison_author(value))
-            for value in cast("tuple[str, ...]", authors.value)
-        )
-        if authors.state is TargetFieldState.VALUE
-        and type(authors.value) is tuple
-        and authors.value
-        and all(type(value) is str for value in authors.value)
-        and len(
-            {
-                title_key(comparison_author(value))
-                for value in cast("tuple[str, ...]", authors.value)
-            }
-        )
-        == len(authors.value)
-        else ()
-    )
+    expected_authors = target_search_authors(targets[TargetDestination.AUTHORS])
     target_title_references = tuple(
         sorted(
             claim.reference
@@ -6913,6 +6895,36 @@ def _asserted_lane_narrators(
     )
 
 
+def own_isbn_edition_is_another_book(
+    report: MetadataReport, provider: ProviderObservation, candidate: ProviderCandidate
+) -> bool:
+    """Whether the lookup by an ebook's own ISBN that returned this record found
+    an edition titled as another book (#3084).
+
+    The ISBN names the edition, so its title speaks against the book even where
+    the work's title agrees, and against every record that lookup returned. The
+    owner's own link outranks it.
+    """
+    if report.audio is not None or owner_link_holds(
+        report, provider.provider, candidate
+    ):
+        return False
+    held = {value.identity: value for value in provider.candidates}
+    return any(
+        lane.kind is ProviderQueryKind.ISBN
+        and lane.status is ProviderStatus.CANDIDATES
+        and any(
+            member.edition_identity == candidate.identity for member in lane.candidates
+        )
+        and any(
+            (other := held.get(member.edition_identity)) is not None
+            and edition_names_another_book(report, other)
+            for member in lane.candidates
+        )
+        for lane in provider.lanes
+    )
+
+
 def provider_candidate_represents_target_work(
     report: MetadataReport,
     provider: ProviderObservation,
@@ -6920,11 +6932,16 @@ def provider_candidate_represents_target_work(
 ) -> bool:
     """Prove one retained candidate describes the target work through its lane.
 
+    On an ebook, no lane proves a record its own ISBN found as an edition of
+    another book (`own_isbn_edition_is_another_book`).
+
     The title and creators compared with are the report's own
     (`report_work_identity_context`), the linked record's where the owner's
     link gives an anchor (#1477).
     """
-    if not provider_supplies_field_evidence(report, provider):
+    if not provider_supplies_field_evidence(
+        report, provider
+    ) or own_isbn_edition_is_another_book(report, provider, candidate):
         return False
     if provider_candidate_represents_target_recording(report, provider, candidate):
         return True
@@ -7276,13 +7293,15 @@ def provider_candidate_bound_identifiers(
 
 def _target_stored_authors(report: MetadataReport) -> tuple[str, ...]:
     """The target's AUTHORS value as stored, in order, each compared without a
-    producer suffix (#1880); empty when not a value."""
+    producer suffix (#1880); empty when not a value, or when it holds a name
+    with a character no title can, which nothing can be compared with (#3040)."""
     for field in report.target.fields:
         if field.destination is TargetDestination.AUTHORS:
             if field.state is TargetFieldState.VALUE and type(field.value) is tuple:
-                return tuple(
+                names = tuple(
                     searched_name(value) for value in field.value if type(value) is str
                 )
+                return () if any(map(names_no_value, names)) else names
             return ()
     return ()
 
@@ -7573,6 +7592,8 @@ def provider_candidate_level_admission(
         and candidate in provider.identity_refused_candidates
     ):
         return LevelAdmissionRecord(None, "truncated")
+    if own_isbn_edition_is_another_book(report, provider, candidate):
+        return LevelAdmissionRecord(None, "refused")
     key = _level_work_key(candidate)
     # A translator listed among an audiobook's authors is one more creator
     # here (`level_identity_inputs`), so it vetoes nothing (#1878).
@@ -8024,6 +8045,8 @@ def provider_candidate_represents_target_series_work(
     """
     if provider_candidate_represents_target_work(report, provider, candidate):
         return True
+    if own_isbn_edition_is_another_book(report, provider, candidate):
+        return False
     targets = {field.destination: field for field in report.target.fields}
     title = targets[TargetDestination.TITLE]
     authors = targets[TargetDestination.AUTHORS]
@@ -9396,7 +9419,7 @@ def _respelled_people(
         spellings = _value(
             destination,
             _incumbent_spellings(
-                cast("tuple[str, ...]", target.value),
+                _stored_people(target),
                 cast("tuple[str, ...]", proposal_value.value),
             ),
         )
@@ -9429,17 +9452,9 @@ def _respelled_people(
         respelled = True
     if (
         destination is TargetDestination.AUTHORS
-        and target.state is TargetFieldState.VALUE
-        and type(target.value) is tuple
-        and all(type(value) is str for value in target.value)
+        and (stored := _stored_people(target))
         and type(proposal_value.value) is tuple
-        and (
-            folded := tuple(
-                comparison_author(value)
-                for value in cast("tuple[str, ...]", target.value)
-            )
-        )
-        != target.value
+        and (folded := tuple(comparison_author(value) for value in stored)) != stored
         and (
             folded_spellings := _value(
                 destination,
@@ -9461,9 +9476,7 @@ def _respelled_people(
         # before the suffix, but the record keeps the stored credit: a
         # candidate naming only that name states the stored value and
         # preserves it, so no write strips the suffix (#1880).
-        proposal_value = _value(
-            destination, tuple(cast("tuple[str, ...]", target.value))
-        )
+        proposal_value = _value(destination, stored)
         respelled = True
     return proposal_value, respelled
 
@@ -9688,6 +9701,23 @@ def _name_words(value: str) -> frozenset[str]:
     return frozenset(re.findall(r"\w+", creator_comparison_key(value)))
 
 
+def _stored_people(target: TargetField) -> tuple[str, ...]:
+    """The people a target list names, as an alternative can state them.
+
+    A stored name may hold a character no value can, such as a zero-width
+    space (#3040). It is read here without it, so its accents and its credit
+    are kept as any other stored name's are.
+    """
+    if target.state is not TargetFieldState.VALUE or type(target.value) is not tuple:
+        return ()
+    names = (
+        without_format_characters(value).strip() if names_no_value(value) else value
+        for value in target.value
+        if type(value) is str
+    )
+    return tuple(name for name in names if not names_no_value(name))
+
+
 def _stored_translators_kept(
     destination: TargetDestination,
     target: TargetField,
@@ -9731,7 +9761,7 @@ def _stored_translators_kept(
     }
     missing = tuple(
         value
-        for value in cast("tuple[str, ...]", target.value)
+        for value in _stored_people(target)
         if any(words and words <= _name_words(value) for words in translators)
         and creator_comparison_key(value) not in named
     )

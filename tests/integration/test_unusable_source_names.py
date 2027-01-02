@@ -6,20 +6,43 @@ from pathlib import Path
 
 import pytest
 
-from mechanical_librarian.domain.metadata_report import MetadataReport
-from mechanical_librarian.domain.proposal_set import ProposalOutcome, evaluate_report
+from mechanical_librarian.application.metadata_report import (
+    TargetSnapshot,
+    metadata_discovery_plan,
+    metadata_lookup,
+)
+from mechanical_librarian.domain.metadata_report import (
+    MetadataReport,
+    ProviderQueryKind,
+    TargetDestination,
+    TargetField,
+    TargetFieldState,
+)
+from mechanical_librarian.domain.proposal_set import (
+    ProposalOutcome,
+    evaluate_report,
+    provider_candidate_level_admission,
+)
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+from tests.support.audiobook_providers import target_title_claim
 from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.genre_reports import (
     audiobook_genre_report,
     sourced_genre_report,
 )
 from tests.support.linked_books import automatic_outcome
+from tests.support.owner_values import OwnerStore
 from tests.support.proven_record_reports import (
+    _ALL_FILLED,
     _also_proven,
     _audio_product,
     _audiobook,
     _candidate,
     _ebook,
+    _filled,
+    _own_asin_audiobook,
+    _preview,
+    _refusals,
 )
 
 # A name a report keeps and a title or a list entry refuses.
@@ -136,3 +159,118 @@ def test_a_record_of_another_book_still_counts_against_its_isbn(odd: str) -> Non
 
     assert isbn(odd) == isbn("Zed Quill")
     assert isbn(odd)[0] is ProposalOutcome.UNRESOLVED_CHOICE
+
+
+# ---------------------------------------- the library's own author (#3040)
+
+
+_TITLE_CLAIM = (target_title_claim("Example Title"),)
+
+
+def _library_book(*authors: str) -> TargetSnapshot:
+    return TargetSnapshot(
+        "ebook",
+        "Example Title",
+        (),
+        fields=tuple(
+            TargetField(destination, TargetFieldState.VALUE, "Example Title")
+            if destination is TargetDestination.TITLE
+            else TargetField(destination, TargetFieldState.VALUE, authors)
+            if destination is TargetDestination.AUTHORS
+            else TargetField(destination, TargetFieldState.MISSING)
+            for destination in TargetDestination
+        ),
+    )
+
+
+@pytest.mark.parametrize("odd", _ODD, ids=_ODD_IDS)
+def test_a_library_author_no_search_can_ask_for_plans_no_title_search(odd: str) -> None:
+    """As for an author the library names twice, which no search asks for
+    either; the file's own ISBN is still looked up."""
+    for authors in ((odd,), ("Ada Example", odd)):
+        book = _library_book(*authors)
+
+        assert metadata_discovery_plan(book, _TITLE_CLAIM).lanes == ()
+        assert metadata_lookup(book, _TITLE_CLAIM) == metadata_lookup(
+            _library_book("Ada Example", "Ada Example"), _TITLE_CLAIM
+        )
+
+
+@pytest.mark.parametrize(
+    "name", ["Ad\u00e9 Example", "Example, Ada", "Ada\u00ad Example", "\u5e7b\u60f3"]
+)
+def test_a_readable_library_author_is_still_searched(name: str) -> None:
+    lanes = metadata_discovery_plan(_library_book(name), _TITLE_CLAIM).lanes
+
+    assert {lane.kind for lane in lanes} == {ProviderQueryKind.WORK}
+
+
+@pytest.mark.parametrize("odd", _ODD, ids=_ODD_IDS)
+def test_a_book_with_such_an_author_is_read_and_fills_nothing_by_it(odd: str) -> None:
+    """No record can be shown to have this author, so none proves the book."""
+    author = "Mick Herron"
+    plain, unusable = (
+        _ebook(_candidate("catalogue", author=author), authors=(name,))
+        for name in (author, author + odd.removeprefix("Dark"))
+    )
+
+    assert _filled(_preview(plain)) == _ALL_FILLED
+    assert _refusals(_preview(unusable), "target_work_applicability_unproved")
+    assert _offered(unusable, "title") == _offered(plain, "title")
+
+
+@pytest.mark.parametrize("odd", _ODD, ids=_ODD_IDS)
+@pytest.mark.parametrize("level", tuple(WorkIdentityLevel))
+def test_no_book_matching_level_stops_on_such_an_author(
+    level: WorkIdentityLevel, odd: str
+) -> None:
+    report = _ebook(_candidate("catalogue"), authors=(odd,))
+    provider = report.providers[0]
+    record = provider_candidate_level_admission(
+        report, provider, provider.candidates[0], level
+    )
+
+    assert record is None or record.admission is None
+
+
+@pytest.mark.parametrize("odd", _ODD, ids=_ODD_IDS)
+def test_an_audiobook_with_such_an_author_is_still_found_by_its_asin(odd: str) -> None:
+    """The ASIN alone proves it, and the producer's credit is read past."""
+    hidden = odd.removeprefix("Dark")
+    for name in ("Corin Halloway" + hidden, f"Corin Halloway{hidden} - Example Audio"):
+        report = _own_asin_audiobook(authors=(name,))
+
+        assert _filled(_preview(report)) == _ALL_FILLED
+
+
+@pytest.mark.parametrize("odd", _ODD, ids=_ODD_IDS)
+def test_a_library_subtitle_with_a_hidden_character_stops_nothing(odd: str) -> None:
+    report = _ebook(_candidate("catalogue"), subtitle=f"A {odd} Novel")
+
+    assert _filled(_preview(report)) == _ALL_FILLED
+
+
+@pytest.mark.parametrize("odd", _ODD, ids=_ODD_IDS)
+def test_the_owner_can_correct_such_an_author(tmp_path: Path, odd: str) -> None:
+    stored = "Ada Example" + odd.removeprefix("Dark")
+    store = OwnerStore(
+        tmp_path,
+        isbn_title_report(
+            current="Example Title",
+            titles=("Example Title", "Example Title"),
+            local_authors=("Ada Example",),
+            target_authors=(stored,),
+            each_provider_authors=(("Ada Example",), ("Ada Example",)),
+        ),
+    )
+    try:
+        decided = store.decide(
+            "owner_entered",
+            {"kind": "list", "value": ["Ada Example"]},
+            destination="authors",
+        )
+        plan = store.plan(decided).plan
+        assert (plan.pre_value, plan.desired_value) == ([stored], ["Ada Example"])
+        assert store.service.apply(plan.plan_id).state == "verified"
+    finally:
+        store.close()

@@ -4609,6 +4609,29 @@ def _exact_work_identity_reading(
     )
 
 
+def target_search_authors(authors: TargetField) -> tuple[str, ...]:
+    """The library's authors in the form a search asks for them, or `()`.
+
+    None can be asked for where the field holds no value, names one person
+    twice, or holds a name with a character a title refuses, such as a
+    zero-width space (#3040). The stored value still stands, to be corrected.
+    """
+    if (
+        authors.state is not TargetFieldState.VALUE
+        or type(authors.value) is not tuple
+        or not all(type(value) is str for value in authors.value)
+    ):
+        return ()
+    names = tuple(
+        comparison_author(value) for value in cast("tuple[str, ...]", authors.value)
+    )
+    if any(names_no_value(name) for name in names) or len(
+        {title_key(name) for name in names}
+    ) != len(names):
+        return ()
+    return tuple(normalize_title(name) for name in names)
+
+
 def target_work_identity_context(
     target: TargetFacts,
 ) -> tuple[str, tuple[str, ...]] | None:
@@ -4617,29 +4640,14 @@ def target_work_identity_context(
         return None
     fields = {field.destination: field for field in target.fields}
     title = fields[TargetDestination.TITLE]
-    authors = fields[TargetDestination.AUTHORS]
+    authors = target_search_authors(fields[TargetDestination.AUTHORS])
     if (
         title.state is not TargetFieldState.VALUE
         or type(title.value) is not str
-        or authors.state is not TargetFieldState.VALUE
-        or type(authors.value) is not tuple
-        or not authors.value
-        or not all(type(value) is str for value in authors.value)
+        or not authors
     ):
         return None
-    normalized_title = normalize_title(title.value)
-    normalized_authors = tuple(
-        normalize_title(comparison_author(value))
-        for value in cast("tuple[str, ...]", authors.value)
-    )
-    if (
-        not normalized_title
-        or any(not value for value in normalized_authors)
-        or len({title_key(value) for value in normalized_authors})
-        != len(normalized_authors)
-    ):
-        return None
-    return normalized_title, normalized_authors
+    return normalize_title(title.value), authors
 
 
 def target_performance_claims(
@@ -4801,23 +4809,12 @@ def work_discovery_lane_payloads(
         return (WorkLanePayload(anchor[0], anchor[1], anchor_references, anchor=True),)
     values = {field.destination: field for field in fields}
     title = values[TargetDestination.TITLE]
-    authors = values[TargetDestination.AUTHORS]
-    complete_work = (
-        title.state is TargetFieldState.VALUE
-        and type(title.value) is str
-        and authors.state is TargetFieldState.VALUE
-        and type(authors.value) is tuple
-        and bool(authors.value)
-        and all(type(value) is str for value in authors.value)
-        and len(
-            {
-                title_key(comparison_author(cast("str", value)))
-                for value in authors.value
-            }
-        )
-        == len(authors.value)
-    )
-    if not complete_work:
+    authors = target_search_authors(values[TargetDestination.AUTHORS])
+    if (
+        title.state is not TargetFieldState.VALUE
+        or type(title.value) is not str
+        or not authors
+    ):
         # The one seam for the search fallbacks: an audiobook whose target
         # names no complete work asks with its companion EPUB's (#1468), and
         # an ebook whose target names no author with its EPUB's creators
@@ -4835,13 +4832,7 @@ def work_discovery_lane_payloads(
             else None
         )
         return tuple(value for value in (fallback, header) if value is not None)
-    # ``complete_work`` is exactly the conjunction that proved the title is a
-    # ``str`` and the authors are a non-empty tuple of ``str``.
-    normalized_title = normalize_title(cast("str", title.value))
-    normalized_authors = tuple(
-        normalize_title(comparison_author(value))
-        for value in cast("tuple[str, ...]", authors.value)
-    )
+    normalized_title = normalize_title(title.value)
     references = tuple(
         sorted(
             claim.reference
@@ -4850,9 +4841,7 @@ def work_discovery_lane_payloads(
         )
     )
     asserted = (
-        WorkLanePayload(normalized_title, normalized_authors, references)
-        if references
-        else None
+        WorkLanePayload(normalized_title, authors, references) if references else None
     )
     if discovery_titles is None:
         # An ebook asks its asserted lane and, from a Kindle file, its
@@ -4889,11 +4878,11 @@ def work_discovery_lane_payloads(
     )
     alternative = WorkLanePayload(
         surviving[0].title,
-        normalized_authors,
+        authors,
         alternative_references,
         surviving[0].basis,
     )
-    first = work_query_ladder(normalized_title, normalized_authors, audiobook=True)[:1]
+    first = work_query_ladder(normalized_title, authors, audiobook=True)[:1]
     # A title with no query rung (a bare position such as "Part II") cannot
     # be asked at all, so it collapses exactly as a series-equal one does.
     collapsed = not first or any(
@@ -6561,23 +6550,10 @@ def _target_backed_work_lookup(
         return False
     fields = {field.destination: field for field in target.fields}
     title = fields[TargetDestination.TITLE]
-    authors = fields[TargetDestination.AUTHORS]
     return (
         title.state is TargetFieldState.VALUE
         and type(title.value) is str
-        and authors.state is TargetFieldState.VALUE
-        and type(authors.value) is tuple
-        and bool(authors.value)
-        and all(type(value) is str for value in authors.value)
-        # The guard above establishes that this AUTHORS field holds strings
-        # rather than TargetSeries values.
-        and len(
-            {
-                title_key(comparison_author(value))
-                for value in cast("tuple[str, ...]", authors.value)
-            }
-        )
-        == len(authors.value)
+        and bool(target_search_authors(fields[TargetDestination.AUTHORS]))
     )
 
 
@@ -11197,6 +11173,7 @@ __all__ = [
     "TargetSeries",
     "provider_candidate_has_work_identity_veto",
     "provider_candidate_work_identity_contradiction",
+    "target_search_authors",
     "target_work_identity_context",
     "canonical_json",
     "canonical_texts",

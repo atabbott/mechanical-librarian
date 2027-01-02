@@ -230,6 +230,19 @@ adviser only when there is no other. An edition's own fields (ISBN, publisher,
 date, language) never read this proof, and item 5's list of several series
 keeps the strict proof.
 
+Proposed 2027-01-02, not yet accepted (#3084): a source may title the edition
+an ISBN names apart from its work. When an ebook's own ISBN lookup returns a
+record whose edition is titled as another book, no record that lookup returned
+proves the book, by any proof above or at any Book matching level
+(`edition_names_another_book`). The edition's title is this book's when it
+equals the library's title or the record's work title, has the same main title
+by the rules above, so that an added subtitle is no other title, puts a known
+series in front, or is only the name of a series the evidence gives the book.
+One such title among several is enough. A work titled in its first language
+beside a matching edition title therefore still proves the book, and so does a
+record that gives its edition no title. Another source's record proves the book
+as before, and the record the owner linked is the book whatever its title.
+
 This is not a would-admit relaxation of the scalar engine's abstention gate
 (ADR-0092). ADR-0092's closed relaxations lower one support threshold of a
 scalar field and are recorded beside an unchanged decision, and the would-admit

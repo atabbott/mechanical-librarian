@@ -89,8 +89,18 @@ from mechanical_librarian.domain.proposal_set import (
     ONE_WITNESS,
     LevelEvidence,
     names_another_book_than_the_link,
+    own_isbn_edition_is_another_book,
     owner_link_holds,
     provider_candidate_represents_target_series_work,
+)
+from mechanical_librarian.domain.record_titles import (
+    book_titles,
+    link_stands,
+    record_texts,
+    series_memberships,
+    series_names_alone,
+    stated_series,
+    target_text,
 )
 from mechanical_librarian.domain.work_identity import (
     WorkTitleTransformationFamily,
@@ -300,7 +310,7 @@ def record_proves_book(
     known to be the book, whatever the file's own identifiers name (#2893).
     """
     if (
-        _link_stands(report)
+        link_stands(report)
         and report_work_identity_context(report) is None
         and not owner_link_holds(report, provider.provider, candidate)
     ):
@@ -360,8 +370,10 @@ def decorated_isbn_proof(
     novels or stories; a series label in brackets or in front that is not one
     the record states, where it states any, or gives another position; a
     record any other lookup found. Where nothing is written differently,
-    main's proof decides alone. Where no label comes off, or the authors agree
-    only by `names_one_person`, the lookup must have found one work.
+    main's proof decides alone. No proof reads past another book's title on the
+    edition (`own_isbn_edition_is_another_book`). Where no label comes off, or
+    the authors agree only by `names_one_person`, the lookup must have found
+    one work.
     """
     context = report_work_identity_context(report)
     claims = provider_candidate_identity_title_claims(candidate)
@@ -372,6 +384,7 @@ def decorated_isbn_proof(
         or claims is None
         or candidate not in provider.candidates
         or not (lanes or _linked_by_identifier(report, provider, candidate))
+        or own_isbn_edition_is_another_book(report, provider, candidate)
     ):
         return False
     title, authors = context
@@ -528,7 +541,7 @@ def _names_another_book(report: MetadataReport, other: ProviderCandidate) -> boo
     context = report_work_identity_context(report)
     if context is None:
         return True
-    titles = frozenset(_record_texts(other, frozenset({ClaimKind.TITLE})))
+    titles = frozenset(record_texts(other, frozenset({ClaimKind.TITLE})))
     own = {
         claim.value
         for claim in other.claims
@@ -536,7 +549,7 @@ def _names_another_book(report: MetadataReport, other: ProviderCandidate) -> boo
         and claim.scope is ClaimScope.EDITION
         and claim.value in titles
     } or titles
-    series = frozenset(map(name_key, _stated_series(report)))
+    series = frozenset(map(name_key, stated_series(report)))
     main = f" {' '.join(read_title(context[0]).main)} "
     agree = {
         title: _main_title_agrees(
@@ -598,7 +611,7 @@ def _main_title_agrees(
     and without the series names in brackets the book's own title gives."""
     context = report_work_identity_context(report)
     titles = (
-        frozenset(_record_texts(candidate, frozenset({ClaimKind.TITLE})))
+        frozenset(record_texts(candidate, frozenset({ClaimKind.TITLE})))
         if only is None
         else {only}
     )
@@ -619,13 +632,13 @@ def _main_title_agrees(
                 if not label.bracket or volume_numbers_and_name(label.text)[0]
             ),
         )
-    subtitles = _record_texts(candidate, frozenset({ClaimKind.SUBTITLE}))
+    subtitles = record_texts(candidate, frozenset({ClaimKind.SUBTITLE}))
     records = [read_title(title, subtitles) for title in titles]
     memberships = (
-        *_series_memberships(candidate),
-        *((name, None) for name in _series_names(candidate)),
+        *series_memberships(candidate),
+        *((name, None) for name in series_names_alone(candidate)),
     )
-    series_names = _stated_series(report)
+    series_names = stated_series(report)
     return all(
         main_titles_agree(
             book,
@@ -640,30 +653,6 @@ def _main_title_agrees(
         _states_another_position(label.text, candidate)
         for title in (book, *records)
         for label in title.labels
-    )
-
-
-def _stated_series(report: MetadataReport) -> tuple[str, ...]:
-    """Every series name a source or the library gives this book."""
-    return tuple(
-        dict.fromkeys(
-            (
-                *(
-                    member.name
-                    for field in report.target.fields
-                    if field.destination is TargetDestination.SERIES
-                    and type(field.value) is tuple
-                    for member in field.value
-                    if type(member) is TargetSeries
-                ),
-                *(
-                    name
-                    for provider in field_evidence_providers(report)
-                    for candidate in provider.candidates
-                    for name in _record_texts(candidate, frozenset({ClaimKind.SERIES}))
-                ),
-            )
-        )
     )
 
 
@@ -759,8 +748,8 @@ def _labels_leave_title(
 
 
 def _record_series_keys(candidate: ProviderCandidate) -> frozenset[str]:
-    names = (name for name, _ in _series_memberships(candidate))
-    return frozenset(map(series_key, (*names, *_series_names(candidate))))
+    names = (name for name, _ in series_memberships(candidate))
+    return frozenset(map(series_key, (*names, *series_names_alone(candidate))))
 
 
 def _without_one_label(
@@ -827,7 +816,7 @@ def _names_records_series(label: str, candidate: ProviderCandidate) -> bool:
     or "Trilogy", as series values are; a position both state must be equal.
     """
     if ebook_series_decoration(
-        f"Title ({label})", _series_memberships(candidate), _series_names(candidate)
+        f"Title ({label})", series_memberships(candidate), series_names_alone(candidate)
     ):
         return True
     stripped = band_stripped_series(
@@ -845,7 +834,7 @@ def _states_another_position(label: str, candidate: ProviderCandidate) -> bool:
     outside that name, gives another number in digits or a list of them: "Tide
     Cycle No. 3" or "Tide Cycle 2 & 3" beside position 2."""
     text, agrees = title_key(label), []
-    for name, sequence in _series_memberships(candidate):
+    for name, sequence in series_memberships(candidate):
         words = series_key(name).split()
         if (
             sequence is None
@@ -893,12 +882,10 @@ def holds_several_books(
         if record_proves_book(report, provider, candidate, level)
     )
     titles = [*book_titles(report)]
-    descriptions = [_target_text(report, TargetDestination.DESCRIPTION)]
+    descriptions = [target_text(report, TargetDestination.DESCRIPTION)]
     for _, candidate in dict.fromkeys((*records, *proven)):
-        titles.extend(_record_texts(candidate, _TITLE_KINDS))
-        descriptions.extend(
-            _record_texts(candidate, frozenset({ClaimKind.DESCRIPTION}))
-        )
+        titles.extend(record_texts(candidate, _TITLE_KINDS))
+        descriptions.extend(record_texts(candidate, frozenset({ClaimKind.DESCRIPTION})))
     return any(_SEVERAL_BOOKS_TITLE.search(title) for title in titles) or any(
         _ONE_VOLUME.search(sentence) and _ITS_BOOKS.search(sentence)
         for text in descriptions
@@ -1110,10 +1097,6 @@ def own_identifier_lookup(
     )
 
 
-def _link_stands(report: MetadataReport) -> bool:
-    return report.owner_link is not None and report.owner_link.stands
-
-
 def _linked_by_identifier(
     report: MetadataReport, provider: ProviderObservation, candidate: ProviderCandidate
 ) -> bool:
@@ -1269,7 +1252,7 @@ def record_contradicts_book(
     claims = provider_candidate_identity_title_claims(candidate)
     return not (
         claims is not None
-        and series_position_title_agrees(title, _series_memberships(candidate))
+        and series_position_title_agrees(title, series_memberships(candidate))
         and (
             bool(creator_sequence_methods(claims[2], authors))
             or creators_agree(authors, claims[2])
@@ -1324,8 +1307,8 @@ def proven_record_refusal(
     if field == "series":
         title = (
             next(iter(book_titles(report)), None)
-            if _link_stands(report)
-            else _target_text(report, TargetDestination.TITLE)
+            if link_stands(report)
+            else target_text(report, TargetDestination.TITLE)
         )
         if (
             title is not None
@@ -1384,87 +1367,10 @@ _BRACKETED_SERIES_FAMILIES: Final = frozenset(
 )
 
 
-def _series_memberships(
-    candidate: ProviderCandidate,
-) -> tuple[tuple[str, str | None], ...]:
-    """Each series name a record states with the position right after it."""
-    ordered = sorted(candidate.claims, key=lambda claim: claim.raw_order)
-    return tuple(
-        (
-            name.value,
-            sequence.value
-            if sequence.state is FieldState.VALID and type(sequence.value) is str
-            else None,
-        )
-        for name, sequence in zip(ordered, ordered[1:], strict=False)
-        if name.kind is ClaimKind.SERIES
-        and name.state is FieldState.VALID
-        and type(name.value) is str
-        and name.value
-        and sequence.kind is ClaimKind.SERIES_SEQUENCE
-        and sequence.raw_order == name.raw_order + 1
-    )
-
-
-def _series_names(candidate: ProviderCandidate) -> tuple[str, ...]:
-    """Each series name a record states with no position after it."""
-    positioned = {name for name, _ in _series_memberships(candidate)}
-    return tuple(
-        claim.value
-        for claim in candidate.claims
-        if claim.kind is ClaimKind.SERIES
-        and claim.state is FieldState.VALID
-        and type(claim.value) is str
-        and claim.value
-        and claim.value not in positioned
-    )
-
-
 def first_refusal(reasons: Iterable[str]) -> str | None:
     """The reason a field records when none of its alternatives may fill it."""
     present = set(reasons)
     return next((reason for reason in REFUSAL_PRECEDENCE if reason in present), None)
-
-
-def book_titles(report: MetadataReport) -> tuple[str, ...]:
-    """The book's title and subtitle, or the linked work's title alone.
-
-    While the owner's link stands, the file's own may name another book
-    (ADR-0104, #2893).
-    """
-    if _link_stands(report):
-        context = report_work_identity_context(report)
-        return () if context is None else (context[0],)
-    return tuple(
-        text
-        for destination in (TargetDestination.TITLE, TargetDestination.SUBTITLE)
-        if (text := _target_text(report, destination)) is not None
-    )
-
-
-def _target_text(report: MetadataReport, destination: TargetDestination) -> str | None:
-    value = next(
-        (
-            field.value
-            for field in report.target.fields
-            if field.destination is destination
-            and field.state is TargetFieldState.VALUE
-        ),
-        None,
-    )
-    return value if type(value) is str and value else None
-
-
-def _record_texts(
-    candidate: ProviderCandidate, kinds: frozenset[ClaimKind]
-) -> tuple[str, ...]:
-    return tuple(
-        claim.value
-        for claim in candidate.claims
-        if claim.kind in kinds
-        and claim.state is FieldState.VALID
-        and type(claim.value) is str
-    )
 
 
 _TITLE_KINDS: Final = frozenset({ClaimKind.TITLE, ClaimKind.SUBTITLE})
@@ -1484,7 +1390,7 @@ def _translation_or_adaptation(
         return any(
             edition_label_holds(pattern, text, subtitle=kind is ClaimKind.SUBTITLE)
             for kind in _TITLE_KINDS
-            for text in _record_texts(candidate, frozenset({kind}))
+            for text in record_texts(candidate, frozenset({kind}))
         )
 
     if any(
@@ -1520,7 +1426,7 @@ def _names_part_of_book(report: MetadataReport, records: tuple[Record, ...]) -> 
         positions = _series_positions(candidate)
         if any(
             _names_part(text, positions)
-            for text in _record_texts(candidate, _TITLE_KINDS)
+            for text in record_texts(candidate, _TITLE_KINDS)
         ):
             return True
         texts.extend(
@@ -1586,7 +1492,7 @@ def author_grouping(
     )
     names = [value for value in authors if type(value) is str]
     for _, candidate in records:
-        names.extend(_record_texts(candidate, frozenset({ClaimKind.CREATOR})))
+        names.extend(record_texts(candidate, frozenset({ClaimKind.CREATOR})))
     series_words = _words(series)
     key = f" {' '.join(series_words)} "
     # "The Herronverse", "Herron Universe" and "Herron's Universe" run together.
@@ -1625,7 +1531,6 @@ __all__ = [
     "ProvenRecordField",
     "any_failed_lookup_kind",
     "author_grouping",
-    "book_titles",
     "decorated_isbn_proof",
     "failed_lookup_kind",
     "first_refusal",

@@ -48,11 +48,11 @@ from mechanical_librarian.domain.proposal_set import (
 )
 from mechanical_librarian.domain.proven_record import (
     Record,
-    book_titles,
     names_collection,
     proven_record_refusal,
     record_contradicts_book,
 )
+from mechanical_librarian.domain.record_titles import book_titles
 
 _APOSTROPHES: Final = str.maketrans("", "", "'\u2018\u2019\u02bc`")
 _WHOLE_NUMBER: Final = re.compile(r"[0-9]{1,4}(?:\.0{1,2})?")
@@ -371,9 +371,12 @@ def _read_title(title: str, names: frozenset[tuple[str, ...]]) -> _TitleReading:
     """
     parts = tuple(
         part
-        for part in _TITLE_PARTS.split(title.translate(_APOSTROPHES))
-        # A direction mark left after a bracket is no part of a title.
-        if without_format_characters(part).strip()
+        # A character that shows nothing is no part of a title, and a subtitle
+        # the library holds may have one that a title refuses (#3040).
+        for part in _TITLE_PARTS.split(
+            without_format_characters(title).translate(_APOSTROPHES)
+        )
+        if part.strip()
     )
     outside = tuple(_without_name(part, names) for part in parts)
     if all(words is None for words in outside):

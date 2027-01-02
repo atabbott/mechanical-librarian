@@ -1,0 +1,230 @@
+"""An edition titled as another book does not prove the book (#3084).
+
+Each report is an ebook whose own ISBN found the records given, read through
+the real proposal set and rich preview. Everything here is invented.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from mechanical_librarian.domain.description_advice import (
+    DescriptionAdviceInput,
+    DescriptionPreferences,
+)
+from mechanical_librarian.domain.metadata_report import (
+    ClaimKind,
+    ClaimScope,
+    MetadataReport,
+)
+from mechanical_librarian.domain.proposal_set import (
+    provider_candidate_level_admission,
+    provider_candidate_represents_target_work,
+)
+from mechanical_librarian.domain.proven_record import record_proves_book
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+from tests.support.owner_links import LINKED_AUTHOR, LINKED_TITLE
+from tests.support.proposal_evidence import _claim
+from tests.support.proven_record_reports import (
+    _ALL_FILLED,
+    _also_proven,
+    _candidate,
+    _ebook,
+    _filled,
+    _linked,
+    _preview,
+    _refusals,
+)
+
+_BOOK = "The Glass Harbour"
+_OTHER = "The Iron Gate"
+_SERIES = ("Tide Cycle", "2")
+_UNPROVED = "target_work_applicability_unproved"
+
+
+def _report(
+    work: str = _BOOK,
+    edition: str | None = _BOOK,
+    *,
+    title: str = _BOOK,
+    subtitle: str | None = None,
+    series: tuple[str, str | None] | None = _SERIES,
+) -> MetadataReport:
+    return _ebook(
+        _candidate("catalogue", title=work, edition_title=edition, series=series),
+        title=title,
+        subtitle=subtitle,
+        isbn_basis="package_metadata",
+    )
+
+
+def _proves(report: MetadataReport) -> bool:
+    provider = report.providers[0]
+    return record_proves_book(report, provider, provider.candidates[0])
+
+
+def test_an_edition_titled_as_another_book_fills_nothing() -> None:
+    assert _refusals(_preview(_report(edition=_OTHER)), _UNPROVED)
+
+
+@pytest.mark.parametrize(
+    ("work", "edition"),
+    (
+        (_BOOK, None),
+        (_BOOK, _BOOK),
+        ("Der gl\u00e4serne Hafen", _BOOK),
+        (_BOOK, "The Glass Harbour: A Novel of the Sea"),
+        (_BOOK, "The Glass Harbour: Stories"),
+        (_BOOK, "Glass Harbour"),
+        (_BOOK, "The Glass Harbour (Tide Cycle, Book 2)"),
+        (_BOOK, "Tide Cycle: The Glass Harbour"),
+        (_BOOK, "The Tide Cycle"),
+    ),
+    ids=(
+        "no_edition_title",
+        "same",
+        "first_language",
+        "subtitle",
+        "generic_subtitle",
+        "article",
+        "series_after",
+        "series_before",
+        "series_alone",
+    ),
+)
+def test_an_edition_titled_as_this_book_still_fills(
+    work: str, edition: str | None
+) -> None:
+    assert _filled(_preview(_report(work, edition))) == _ALL_FILLED
+
+
+@pytest.mark.parametrize(
+    "edition",
+    (
+        "The Glass Harbour Omnibus",
+        "The Glass Harbour: The Complete Collection",
+        "The Glass Harbour (Tide Cycle, Book 3)",
+        "The Glass Harbour: A Study Guide",
+        "Tide Cycle: The Iron Gate",
+        "Glass",
+    ),
+)
+def test_text_that_names_another_book_still_speaks_against_it(edition: str) -> None:
+    assert not _proves(_report(edition=edition))
+
+
+def test_any_edition_title_of_this_book_is_enough() -> None:
+    """A source may keep an edition's other titles beside its own."""
+    record = _candidate("catalogue", title=_BOOK, edition_title=_OTHER)
+    also = _claim(
+        "catalogue",
+        record.identity,
+        ClaimKind.TITLE,
+        _BOOK,
+        scope=ClaimScope.EDITION,
+        order=34,
+    )
+    both = replace(record, claims=(*record.claims, also))
+
+    assert _proves(_ebook(both, title=_BOOK, isbn_basis="package_metadata"))
+
+
+def test_punctuation_lost_from_the_works_title_names_no_other_book() -> None:
+    long = "The Glass Harbour: A Winter Story"
+
+    assert _proves(_report(long, "Glass Harbour A Winter Story", title=long))
+
+
+def test_the_looser_isbn_proof_does_not_read_past_the_edition() -> None:
+    """The library's title carries a label the work's does not (#2900)."""
+    title = "The Glass Harbour (Tide Cycle Book 2)"
+
+    assert _proves(_report(title=title))
+    assert not _proves(_report(edition=_OTHER, title=title))
+
+
+def test_one_such_record_spoils_the_lookup_that_returned_it() -> None:
+    report = _ebook(
+        _candidate("catalogue", title=_BOOK, edition_title=_BOOK),
+        title=_BOOK,
+        same_isbn=(
+            _candidate("catalogue", "edition-2", title=_BOOK, edition_title=_OTHER),
+        ),
+        isbn_basis="package_metadata",
+    )
+
+    assert _refusals(_preview(report), _UNPROVED)
+
+
+def test_another_sources_record_still_proves_the_book() -> None:
+    report = _also_proven(
+        _report(edition=_OTHER),
+        _candidate("second", "ol-1", title=_BOOK, series=_SERIES),
+    )
+
+    assert _filled(_preview(report)) == _ALL_FILLED
+
+
+@pytest.mark.parametrize("level", tuple(WorkIdentityLevel))
+def test_no_wider_book_matching_level_reads_past_the_edition(
+    level: WorkIdentityLevel,
+) -> None:
+    for edition, admitted in ((_BOOK, True), (_OTHER, False)):
+        report = _report(edition=edition)
+        provider = report.providers[0]
+        record = provider_candidate_level_admission(
+            report, provider, provider.candidates[0], level
+        )
+
+        if level is WorkIdentityLevel.IDENTIFIER:
+            assert record is None
+        else:
+            assert record is not None
+            assert (record.admission is not None) is admitted
+        assert (
+            provider_candidate_represents_target_work(
+                report, provider, provider.candidates[0]
+            )
+            is admitted
+        )
+
+
+def test_the_adviser_reads_no_description_of_another_book() -> None:
+    """Also where the book has a description and the adviser compares it."""
+    for edition, read in ((_BOOK, {"First.", "Second."}), (_OTHER, {"Second."})):
+        report = _also_proven(
+            _ebook(
+                _candidate(
+                    "catalogue",
+                    title=_BOOK,
+                    edition_title=edition,
+                    description="First.",
+                ),
+                title=_BOOK,
+                description="The library's own text.",
+                isbn_basis="package_metadata",
+            ),
+            _candidate("second", "ol-1", title=_BOOK, description="Second."),
+        )
+        advice = DescriptionAdviceInput.from_report(report, DescriptionPreferences())
+
+        assert set(advice.descriptions) == read
+
+
+def test_the_edition_the_owner_linked_is_the_book_whatever_its_title() -> None:
+    linked = _linked(
+        linked_isbn="9780140328721",
+        copy=_candidate(
+            "linked-copy",
+            title=LINKED_TITLE,
+            author=LINKED_AUTHOR,
+            edition_title=_OTHER,
+        ),
+    )
+    provider = next(
+        value for value in linked.providers if value.provider == "linked-copy"
+    )
+
+    assert record_proves_book(linked, provider, provider.candidates[0])
