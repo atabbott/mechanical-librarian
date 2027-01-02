@@ -154,7 +154,7 @@ BOOKS: tuple[DemoBook, ...] = (
         open_library_edition="OL9000000102M",
         open_library_cover=900000102,
         google_id="demo-frankenstein",
-        google_title="Frankenstein",
+        google_title="Frankenstein; or, The Modern Prometheus",
         art=CoverArt("circle", (28, 34, 40), (230, 226, 214), (120, 150, 140)),
         current_cover_size=(160, 240),
     ),
