@@ -423,6 +423,10 @@ describe('Library review ownership', () => {
       .mockResolvedValueOnce({ items: [], missingLineageCount: 0, sourceLedger: [] })
     renderRoute('/review/case-1?field=title&subview=evidence', { ...createHttp(), getEvidence })
     const more = await screen.findByRole('button', { name: 'Load more evidence' })
+    // The page first takes focus itself, a frame after it is ready.
+    await waitFor(() =>
+      expect(document.querySelector('#main-content [data-route-focus]')).toHaveFocus(),
+    )
     more.focus()
     await user.keyboard('{Enter}')
     await screen.findByRole('alert')

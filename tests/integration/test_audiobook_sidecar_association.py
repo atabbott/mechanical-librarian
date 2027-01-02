@@ -702,12 +702,9 @@ def test_an_echoed_opf_narrator_still_guards_a_disjoint_replacement(
     def withdrawn(report: MetadataReport, desired: list[str]) -> bool:
         return _withdrawn_audiobook_identity(
             _NARRATORS_REPLACE_IDENTITY,
-            None,
             [_NARRATOR],
             desired,
             report,
-            None,  # type: ignore[arg-type]  # read only by the title guard
-            series_preserved=False,
         )
 
     echo = _narrated(tmp_path, "echo", _NARRATOR)
@@ -797,12 +794,9 @@ def test_only_the_echoed_narrator_guards_in_its_place(
     def withdrawn(desired: list[str]) -> bool:
         return _withdrawn_audiobook_identity(
             _NARRATORS_REPLACE_IDENTITY,
-            None,
             [_NARRATOR, _OTHER_NARRATOR],
             desired,
             report,
-            None,  # type: ignore[arg-type]  # read only by the title guard
-            series_preserved=False,
         )
 
     assert _echoed(report) == [["contributor"]]

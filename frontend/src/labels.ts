@@ -174,6 +174,8 @@ const materialReasonLabels = {
   sources_agree_title: 'Independent sources agree on this title and no source gives another',
   current_title_most_stated:
     'Sources give the current title more often than any other, or other titles only add extra text to it. The current title is kept',
+  file_title_replaced:
+    'Sources give the current title more often than any other, or other titles only add extra text to it. The current title is kept',
   title_edition_named: 'The extra text names an edition. Choose the title yourself',
   title_is_series_name:
     'Without the extra text, the title would be only the series name. Choose the title yourself',

@@ -34,6 +34,16 @@ brackets are GitHub issues.
   skip without deciding, and advance after a confirmed answer while keeping
   the full field ribbon and editor (#3055, #2815).
 
+- **Derived regeneration required.** Automatic shortens a title that names a
+  series or volume number only once the library holds that series and number.
+  Before, a series write that was refused could leave the book with its series
+  nowhere (#3087). A leading number ("03 Ember"), a number in words and a title
+  that is only the series' name count too (#3086, #3098). Words such as
+  "Omnibus" stay while the series is empty, so a wrong series is not filled
+  after them, and a source title with another number leaves a series list to
+  you (#3097). A title Automatic wrote, or kept, no longer asks again at the
+  next read or once the series is filled (#3088, #3099). A title that starts
+  with a bracket no longer stops its book when a source lists several series.
 - **Derived regeneration required.** A source's description that holds both a
   line break and an accent, curly quote or long dash is kept. It was refused,
   and the book lost it. The upgrade reads the source answers it holds again,

@@ -172,6 +172,7 @@ def test_the_checkout_engine_is_mirrored_by_the_v40_table() -> None:
     # A policy-version bump on main must revisit the mirror (and the
     # relaxations, which run under it).
     assert a6.table_for(shadow_decision.DECISION_POLICY_VERSION) == "v40"
+    assert a6.table_for("deterministic-shadow-decision-policy-v51") == "v40"
     assert a6.table_for("deterministic-shadow-decision-policy-v50") == "v40"
     assert a6.table_for("deterministic-shadow-decision-policy-v49") == "v40"
     assert a6.table_for("deterministic-shadow-decision-policy-v45") == "v40"
@@ -190,7 +191,7 @@ def test_the_checkout_engine_is_mirrored_by_the_v40_table() -> None:
     assert a6.table_for("deterministic-shadow-decision-policy-v12") is None
     # Outside the mirrored range: a later engine is never read as v22.
     assert a6.table_for("deterministic-shadow-decision-policy-v21") is None
-    assert a6.table_for("deterministic-shadow-decision-policy-v52") is None
+    assert a6.table_for("deterministic-shadow-decision-policy-v53") is None
 
 
 def test_the_v38_table_passes_a_two_source_fill_of_an_empty_language() -> None:
@@ -245,6 +246,18 @@ def test_the_v40_table_passes_a_language_its_sources_contradict() -> None:
     )
     assert a6.relax(stated) == ("main_passes", None)
     unstated = _proposal(text, "language", [value])
+    assert a6.failing_checks(unstated, value, "v40", report_only=True) == (
+        "support_local",
+    )
+
+
+def test_the_v40_table_passes_a_title_only_its_file_contradicts() -> None:
+    """Only the reason the proposal states lifts local support (#3099)."""
+    text = Sentinels()
+    value = _work(text, assessment="preserves_target", local=0, correlations=1)
+    stated = _proposal(text, "title", [value], reasons=("file_title_replaced",))
+    assert a6.failing_checks(stated, value, "v40", report_only=True) == ()
+    unstated = _proposal(text, "title", [value])
     assert a6.failing_checks(unstated, value, "v40", report_only=True) == (
         "support_local",
     )

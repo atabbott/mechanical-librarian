@@ -123,10 +123,14 @@ _SCENARIOS: dict[str, Callable[[], tuple[MetadataReport, MetadataReport, str]]] 
         _title_report("Entered Work", "Current Title", ("Plain Work", "Other Work")),
         "title",
     ),
-    # An evidence-led title change; the owner accepts the ISBN title.
+    # An evidence-led title over an unrelated one; the owner accepts it.
     "e1": lambda: (
-        isbn_title_report(),
-        _retarget(isbn_title_report(), TargetDestination.TITLE, "Example Title"),
+        isbn_title_report(current="Working Name"),
+        _retarget(
+            isbn_title_report(current="Working Name"),
+            TargetDestination.TITLE,
+            "Example Title",
+        ),
         "title",
     ),
     # Genres: the owner enters another genre over the provider's.

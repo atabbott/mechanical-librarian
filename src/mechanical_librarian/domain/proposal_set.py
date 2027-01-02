@@ -49,6 +49,7 @@ from mechanical_librarian.domain.dropped_volume import (
     series_name_in_own_title,
     tail_numbers_a_volume,
     volume_labels,
+    volume_numbers_and_name,
 )
 from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
 from mechanical_librarian.domain.evidence_bounds import (
@@ -87,7 +88,11 @@ from mechanical_librarian.domain.field_value_comparison import (
 )
 from mechanical_librarian.domain.genre_list import GenreList, starter_genre_list
 from mechanical_librarian.domain.letter_case import single_case, title_single_case
-from mechanical_librarian.domain.main_title import added_text
+from mechanical_librarian.domain.main_title import (
+    added_text,
+    numbered_series,
+    read_title,
+)
 from mechanical_librarian.domain.main_title import name_key as series_name_key
 from mechanical_librarian.domain.metadata_policy import OPTION_CATALOGUE
 from mechanical_librarian.domain.metadata_report import (
@@ -162,6 +167,7 @@ from mechanical_librarian.domain.provider_value_language import (
     open_library_value_exclusion,
 )
 from mechanical_librarian.domain.script_spelling import PLAIN_LETTERS, standard_width
+from mechanical_librarian.domain.title_scope import same_scope
 from mechanical_librarian.domain.work_identity import (
     WorkTitleElectionMatch,
     WorkTitleTransformationFamily,
@@ -207,7 +213,7 @@ PROPOSAL_SCHEMA = "proposal-set-v9"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v73"
+POLICY_VERSION = "fixed-conservative-v74"
 # The ASIN grammar a stored value is read by: ten ASCII letters and digits, in
 # either case.
 _STORED_ASIN = re.compile(r"[A-Za-z0-9]{10}")
@@ -409,6 +415,9 @@ DECORATION_TIDY_TITLE_REASONS = frozenset(
 # The current title stays: the sources state it most, or only decorate it
 # (#2250, rule 2).
 CURRENT_TITLE_MOST_STATED_REASON = "current_title_most_stated"
+# Every source states the current title and only the file still holds the one
+# it replaced (#3099).
+FILE_TITLE_REPLACED_REASON = "file_title_replaced"
 # Never shorten a title over an edition or to the book's own series name.
 TITLE_EDITION_NAMED_REASON = "title_edition_named"
 TITLE_IS_SERIES_NAME_REASON = "title_is_series_name"
@@ -525,6 +534,7 @@ _OUTCOME_REASON_SETS: dict[ProposalOutcome, frozenset[tuple[str, ...]]] = {
             ("positive_preservation_evidence",),
             *((reason,) for reason in DECORATION_EQUIVALENT_TITLE_REASONS),
             (CURRENT_TITLE_MOST_STATED_REASON,),
+            (FILE_TITLE_REPLACED_REASON,),
             (CONTRIBUTOR_NAMES_WRITTEN_ALIKE_REASON,),
         }
     ),
@@ -2378,6 +2388,28 @@ def evaluate_report(
         title_associations,
         title_kept,
     )
+    if (
+        title_kept
+        and TargetDestination.TITLE in unresolved
+        and any(
+            value.assessment is ProposalAssessment.PRESERVES_TARGET
+            for value in results[TargetDestination.SERIES].alternatives
+        )
+        and all(
+            value.assessment is ProposalAssessment.PRESERVES_TARGET
+            for value in results[TargetDestination.SUBTITLE].alternatives
+        )
+        and not _bibliographic_combinations(
+            *_before_series_held(targets, results),
+            observed_by_destination,
+            title_associations,
+            title_kept,
+        )[1]
+    ):
+        # Filling the series never unsettles a title that is kept (#3088). One
+        # field without a safe combination leaves all three to the owner, so
+        # the series keeps its own result too. A subtitle on offer still asks.
+        unresolved = ()
     if title_before is not None and TargetDestination.TITLE in unresolved:
         # A written-form title no safe combination can carry is not decided:
         # the title goes back to what the elections before it left, with every
@@ -2618,6 +2650,10 @@ def _title_result(
         )
     if _written_form_drops_volume(report, targets, elected):
         elected, associations = result, {}
+    if keeps_disputed and elected.outcome is not ProposalOutcome.PROPOSE_CHANGE:
+        elected, associations = _replaced_file_title_election(
+            report, targets, result, elected, observations
+        ) or (elected, associations)
     return elected, associations, None if elected is result else result
 
 
@@ -5189,6 +5225,108 @@ def _added_text_title_election(
         and type(observation.value.value) is str
         and written_title_key(observation.value.value) in keys
     }
+
+
+def _replaced_file_title_election(
+    report: MetadataReport,
+    targets: Mapping[TargetDestination, TargetField],
+    result: ProposalResult,
+    elected: ProposalResult,
+    observations: tuple[_Observed, ...],
+) -> tuple[ProposalResult, dict[str, str]] | None:
+    """Keep an ebook's title that only the file's older title speaks against.
+
+    Automatic writes a title and the file keeps the one it replaced, so the next
+    read would ask about a title nothing new disputes (#3099). The title stays
+    when a record with the book's authors, found by its own ISBN, states it, or
+    the rules before kept it on two sources. Every other title must be this one
+    with text more or less. A file or source that gives another name, another
+    edition, or a series or number the library does not hold still asks.
+    """
+    target = targets[TargetDestination.TITLE]
+    preserving = tuple(
+        alternative
+        for alternative in result.alternatives
+        if alternative.assessment is ProposalAssessment.PRESERVES_TARGET
+    )
+    if (
+        report.audio is not None
+        or len(preserving) != 1
+        or target.state is not TargetFieldState.VALUE
+        or type(target.value) is not str
+    ):
+        return None
+    current = target.value
+    key = written_title_key(current)
+    titles = _written_titles(report, targets)
+    if not (
+        elected.outcome is ProposalOutcome.KEEP
+        and len(titles.supported.get(key, ())) > 1
+    ) and (not titles.isbn_backed.get(key) or set(titles.stated) != {key}):
+        return None
+    names_series = _book_series_names(report, targets)
+    series = targets[TargetDestination.SERIES]
+    held = (
+        cast("tuple[TargetSeries, ...]", series.value)
+        if series.state is TargetFieldState.VALUE
+        else ()
+    )
+    numbers = frozenset[str]().union(
+        *(label_numbers(value.sequence or "") for value in held)
+    )
+    replaced = {
+        claim.canonical
+        for claim in report.local_claims
+        if claim.kind is ClaimKind.TITLE
+        and claim.state is FieldState.VALID
+        and claim.canonical
+        and claim.basis != "target_metadata"
+        and written_title_key(claim.canonical) != key
+    }
+    if (
+        not replaced
+        or any(
+            not _one_title_longer(old, current)
+            or edition_named(old) != edition_named(current)
+            or not same_scope(old, current)
+            or (label_numbers(old) ^ label_numbers(current)) - numbers
+            or title_strip_series_label(
+                old, current, _stated_series_names(report), held
+            )
+            is not None
+            for old in replaced.union(
+                *(titles.spellings[other] for other in titles.stated if other != key)
+            )
+        )
+        or _written_form_material_variance(report, names_series)
+        or _linked_title_dissents(report, current, names_series)
+    ):
+        return None
+    return ProposalResult(
+        TargetDestination.TITLE,
+        ProposalOutcome.KEEP,
+        preserving,
+        None,
+        (FILE_TITLE_REPLACED_REASON,),
+        _dependencies(TargetDestination.TITLE),
+    ), {
+        observation.representation: preserving[0].alternative_id
+        for observation in observations
+        if observation.scope is preserving[0].scope
+        and type(observation.value.value) is str
+        and written_title_key(observation.value.value) == key
+    }
+
+
+def _one_title_longer(one: str, other: str) -> bool:
+    """Whether one title holds the other's words as one run, or both have one
+    main title beside their labels."""
+    one, other = (without_format_characters(title) for title in (one, other))
+    return (
+        any(True for _ in _word_runs(one, other))
+        or any(True for _ in _word_runs(other, one))
+        or read_title(one).main == read_title(other).main != ()
+    )
 
 
 def _rival_titles(
@@ -9942,6 +10080,16 @@ def strip_series_names(
 # An underscore then a space stands for a colon in some catalogue titles
 # ("Title_ A Saga Novel") and splits parts like one (#1616).
 _TITLE_PART_BOUNDARY = re.compile(r"[()\[\]]|:|_ | [-–—] |[,;]")
+# What parts one label from another; a comma stands inside one ("Saga, Book 4").
+_LABEL_BOUNDARY = re.compile(r"[()\[\]]|:|_ | [-–—] ")
+# Closing words a title may leave off a series name.
+_SERIES_KIND_WORDS = frozenset(
+    "chronicles cycle mysteries novels saga sequence series trilogy".split()
+)
+# Words a label may add to the series name it gives.
+_LABEL_WORDS = _SERIES_KIND_WORDS | frozenset(
+    "a adventure an in mystery novel novella of story tale the thriller".split()
+)
 _TITLE_ENCLOSURE = re.compile(r"\(([^()]*)\)|\[([^\[\]]*)\]")
 
 
@@ -9955,13 +10103,37 @@ def _part_key(text: str, key: Callable[[str], str]) -> str | None:
         return None
 
 
+def _label_keys(series_names: Iterable[str]) -> set[str]:
+    """The keys a label's words are read by: each series name, and the name less
+    a closing "Saga", "Cycle" or the like, which a title may leave out (#3086).
+    One word alone is no name: "Saltmarsh" is not "Saltmarsh Chronicles"."""
+    keys: set[str] = set()
+    for name in series_names:
+        if key := _part_key(name, series_name_equivalence_key):
+            keys.add(key)
+            words = key.split()
+            if len(words) > 2 and words[-1] in _SERIES_KIND_WORDS:
+                keys.add(" ".join(words[:-1]))
+    return keys
+
+
+def _numbers_a_volume(part: str) -> bool:
+    """Whether title text is a volume number and no more ("03", "3/3", "Book
+    Three"), or numbers a series it names ("Tide Cycle Book Three")."""
+    if not volume_numbers_and_name(part)[0]:
+        return False
+    numbered = numbered_series(part.strip())
+    return only_numbers_a_volume(part) or (numbered is not None and numbered[1])
+
+
 def _series_label_text(segment: str, keys: set[str], seen: dict[str, bool]) -> bool:
     """Whether removed title text is, or holds, a series label.
 
     It does when it, its enclosure-free form, an enclosure's content or any one
     part between separators and enclosures reads as a label by the closed
     series grammar or ends in another language's position
-    (`other_language_position`) or names a case series less any trailing position, or when
+    (`other_language_position`), is a volume number or numbers a series
+    (`_numbers_a_volume`), or names a case series less any trailing position, or when
     its words hold a case series name's words as one contiguous run. `seen`
     holds one call's verdict per part, so a part repeated across many removed
     texts of a crafted title is read once.
@@ -9977,10 +10149,12 @@ def _series_label_text(segment: str, keys: set[str], seen: dict[str, bool]) -> b
             seen[part] = bool(part.strip()) and (
                 series_label_segment(part)
                 or other_language_position(part)
+                or _numbers_a_volume(part)
                 or (
                     bool(keys)
                     and _part_key(
-                        _TRAILING_SERIES_POSITION.sub("", part),
+                        # One space at a time: the pattern is slow on a run.
+                        _TRAILING_SERIES_POSITION.sub("", " ".join(part.split())),
                         series_name_equivalence_key,
                     )
                     in keys
@@ -10073,24 +10247,74 @@ def _library_article_title(target: TargetField, bare: ProposalValue) -> str | No
     return next(iter(forms.values())) if len(forms) == 1 else None
 
 
+def _word_runs(current: str, desired: str) -> Iterator[tuple[str, str]]:
+    """The text before and after each place where a title's words hold another
+    title's words as one run: "03 " and "" for "03 Ember" and "Ember"."""
+    words = [
+        (found.group().casefold(), found.start(), found.end())
+        for found in re.finditer(r"\w+", current)
+    ]
+    wanted = re.findall(r"\w+", desired.casefold())
+    for first in range(len(words) - len(wanted) + 1 if wanted else 0):
+        run = words[first : first + len(wanted)]
+        if [word for word, _, _ in run] == wanted:
+            yield current[: run[0][1]], current[run[-1][2] :]
+
+
+def _held_elsewhere(
+    label: str, held: tuple[TargetSeries, ...], desired: str | None
+) -> bool:
+    """Whether the library's series, or the new title, say what one label says.
+
+    A series does when its name holds every word of the label's, or all but the
+    words a label adds ("Novel", "Saga"), and it holds each volume number the
+    label gives. A label that gives only a number names no series, so any series
+    with that number will do.
+    """
+    volumes, name = volume_numbers_and_name(label)
+    if desired is not None:
+        kept_volumes, kept_name = volume_numbers_and_name(desired)
+        if name <= kept_name and volumes <= kept_volumes:
+            return True
+    for series in held:
+        held_name = volume_numbers_and_name(series.name)[1]
+        if (
+            not name
+            or name <= held_name
+            or (held_name and held_name <= name <= held_name | _LABEL_WORDS)
+        ) and volumes <= label_numbers(series.sequence or ""):
+            return True
+    return False
+
+
 def title_strip_series_label(
-    current: object, desired: object, series_names: tuple[str, ...]
+    current: object,
+    desired: object,
+    series_names: tuple[str, ...],
+    held: tuple[TargetSeries, ...] = (),
 ) -> str | None:
-    """Name the series label a scalar title replacement deletes, if it deletes one.
+    """Name the series label a title replacement deletes and the library's series
+    do not hold, if it deletes one.
 
     `current` splits into ordered segments at each separator (a colon, an
     underscore then a space, a spaced dash, a comma or a semicolon) and each
     enclosure (parentheses or brackets).
-    `desired` must equal, under `title_identity_key`, one contiguous run of
-    those segments; the text before and the text after that run are removed,
-    and each deletes a series label when `_series_label_text` reads one in it.
-    The first such removed text is named, taking runs in order of their first
-    then last segment and each run's left side before its right. Every
-    non-contiguous
-    rewrite and every blank or unkeyable part names nothing, so the predicate
-    never raises on a valid title and never names text a caller cannot key
-    (#1252). A run stops growing once its normalized text outgrows the desired
-    key, so keying stays near linear in the breaks of a crafted title.
+    Where `desired` equals, under `title_identity_key`, one contiguous run of
+    those segments, the text before and the text after that run are removed.
+    Otherwise it may be a run of the words of `current`, as "Ember" is of "03
+    Ember" (#3098). Each removed text deletes a series label when
+    `_series_label_text` reads one in it. Where `desired` is no run at all, as
+    when the old title is only the series name (#3086), each label of `current`
+    that `desired` does not also give is deleted.
+
+    `held` are the series the library holds now. A label is kept when they say
+    what it says (`_held_elsewhere`). The first deleted label that they do not
+    hold is named, taking runs in order of their first then last segment and
+    each run's left side before its right. Text that is blank or unkeyable names
+    nothing, so the predicate never raises on a valid title and never names text
+    a caller cannot key (#1252). A run stops growing once its normalized text
+    outgrows the desired key, so keying stays near linear in the breaks of a
+    crafted title.
     """
     if type(current) is not str or type(desired) is not str:
         return None
@@ -10099,16 +10323,19 @@ def title_strip_series_label(
     wanted = _part_key(desired, title_identity_key)
     if not wanted:
         return None
-    removed = [
-        side
+    runs = [
+        (before, after)
         for before, _, after in _title_runs(current, frozenset({wanted}))
-        for side in (before, after)
-    ]
-    keys = {
-        key
-        for name in series_names
-        if (key := _part_key(name, series_name_equivalence_key))
-    }
+    ] or list(
+        _word_runs(
+            unicodedata.normalize("NFC", without_format_characters(current)), wanted
+        )
+    )
+    removed = [side for run in runs for side in run]
+    given = None
+    if not runs:
+        removed, given = _LABEL_BOUNDARY.split(current), desired
+    keys = _label_keys(series_names)
     seen: dict[str, bool] = {}
     for segment in removed:
         text = segment.strip()
@@ -10116,10 +10343,17 @@ def title_strip_series_label(
         named = (whole.group(1) or whole.group(2) or "").strip() if whole else text
         # The named text is keyed by callers, so text no key reads is no strip.
         if (
-            text
-            and _part_key(named, title_identity_key) is not None
-            and _series_label_text(text, keys, seen)
+            not text
+            or _part_key(named, title_identity_key) is None
+            or not _series_label_text(text, keys, seen)
         ):
+            continue
+        labels = [
+            part
+            for part in _LABEL_BOUNDARY.split(text)
+            if _series_label_text(part, keys, seen)
+        ]
+        if not all(_held_elsewhere(part, held, given) for part in labels or [text]):
             return named
     return None
 
@@ -10771,6 +11005,47 @@ def _bibliographic_combination_id(
                 }
             ).encode("utf-8")
         ).hexdigest()
+    )
+
+
+def _before_series_held(
+    targets: dict[TargetDestination, TargetField],
+    results: dict[TargetDestination, ProposalResult],
+) -> tuple[
+    dict[TargetDestination, TargetField], dict[TargetDestination, ProposalResult]
+]:
+    """The same evidence read while the library's series field was still empty."""
+    series = TargetDestination.SERIES
+    alternatives = tuple(
+        sorted(
+            (
+                ProposalAlternative.create(
+                    value.value,
+                    ProposalAssessment.FILLS_EMPTY,
+                    value.evidence_references,
+                    value.correlations,
+                    value.scope,
+                )
+                for value in results[series].alternatives
+            ),
+            key=lambda value: value.alternative_id,
+        )
+    )
+    return (
+        {**targets, series: TargetField(series, TargetFieldState.MISSING)},
+        {
+            **results,
+            series: ProposalResult(
+                series,
+                ProposalOutcome.UNRESOLVED_CHOICE,
+                alternatives,
+                None,
+                ("competing_evidence",),
+                _dependencies(series),
+            )
+            if alternatives
+            else results[series],
+        },
     )
 
 

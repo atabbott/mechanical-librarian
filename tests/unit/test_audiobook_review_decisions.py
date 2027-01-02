@@ -2604,7 +2604,7 @@ def test_title_strip_series_label_reads_exactly_one_removed_segment(
 
 @pytest.mark.parametrize("desired", ("Saltmarsh", "a"))
 @pytest.mark.parametrize(
-    "current", ("a:" * 256, "x()" * 170), ids=("separators", "enclosures")
+    "current", ("a:" * 256, "q()" * 170), ids=("separators", "enclosures")
 )
 def test_a_crafted_title_is_keyed_near_linearly_in_its_breaks(
     current, desired, monkeypatch
@@ -2624,6 +2624,26 @@ def test_a_crafted_title_is_keyed_near_linearly_in_its_breaks(
     assert title_strip_series_label(current, desired, ("Ember Saga",)) is None
     # Keying every pair of breaks would cost about breaks * breaks / 2 keys.
     assert 0 < keyed["count"] <= 8 * breaks
+
+
+@pytest.mark.parametrize("current", ("(a) " * 128, "(a)" * 170))
+def test_a_crafted_title_of_repeated_words_is_read_without_long_gaps(
+    current, monkeypatch
+):
+    """Each word of this title is a place the new title may stand. What is left
+    beside it is mostly gaps, which the position pattern takes long to read."""
+    read: list[str] = []
+    pattern = proposal_set._TRAILING_SERIES_POSITION
+
+    class Recorded:
+        def sub(self, replacement: str, text: str) -> str:
+            read.append(text)
+            return pattern.sub(replacement, text)
+
+    monkeypatch.setattr(proposal_set, "_TRAILING_SERIES_POSITION", Recorded())
+    assert title_strip_series_label(current.strip(), "a", ("Tide Cycle",)) is None
+    assert read
+    assert not any("  " in text for text in read)
 
 
 def test_a_two_sided_series_losing_strip_is_asked(monkeypatch):
@@ -2741,15 +2761,17 @@ def test_an_underscore_strip_deleting_an_unpreserved_series_label_is_asked(
     "variant,routing",
     (
         ("series_not_elected", _WITHHELD_TITLE),
-        ("series_elected", _REPLACED_TITLE),
+        ("series_elected", _WITHHELD_TITLE),
         ("series_populated", _REPLACED_TITLE),
     ),
 )
-def test_a_combined_title_strip_asks_unless_its_series_is_kept_or_elected(
+def test_a_combined_title_strip_asks_until_its_series_is_kept(
     variant, routing, monkeypatch
 ):
     """A sourced series binds the title into a combination with it, the shape
-    every real recording title replacement takes, and the guard reads it."""
+    every real recording title replacement takes, and the guard reads it. A
+    series the same read fills is not in the library yet, and its write may be
+    refused, so the title still waits (#3087)."""
     report = synthetic_audiobook_bibliographic_report(
         **_SERIES_STRIP,
         source_series=("Saltmarsh Chronicles", "1"),

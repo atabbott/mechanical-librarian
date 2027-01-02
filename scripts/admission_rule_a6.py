@@ -54,7 +54,10 @@ from pathlib import Path
 from typing import Literal, cast
 
 from mechanical_librarian.domain import shadow_decision
-from mechanical_librarian.domain.proposal_set import LANGUAGE_SOURCES_CONTRADICT_REASON
+from mechanical_librarian.domain.proposal_set import (
+    FILE_TITLE_REPLACED_REASON,
+    LANGUAGE_SOURCES_CONTRADICT_REASON,
+)
 from mechanical_librarian.domain.shadow_review_actions import PolicyAction, _action_id
 
 # Direct execution puts scripts/ on sys.path and the ledger aliases itself
@@ -531,9 +534,11 @@ def table_for(version: str) -> Table | None:
     another book than the linked one, and counts no source of such a book as
     corroboration (#3014, #2936), v49 and v50 leave an ASIN of another version
     of a recording to the owner (#3059, #3079), v50 also widens the proof of an
-    ebook's record outside these clauses (#3075), and the checkout's v51 widens
-    only the title reason sets the clauses read (#3076) and changes the series a
-    fill writes and which ones ask (#3074), so all keep the v40 table.
+    ebook's record outside these clauses (#3075), v51 widens only the title
+    reason sets the clauses read (#3076) and changes the series a fill writes
+    and which ones ask (#3074), and the checkout's v52 keeps a title without
+    local support only for a reason no earlier source states (#3099), so all
+    keep the v40 table.
     """
     matched = _ENGINE.match(version)
     if matched is None:
@@ -547,7 +552,7 @@ def table_for(version: str) -> Table | None:
         return "v23"
     if number in {38, 39}:
         return "v38"
-    if 40 <= number <= 51:
+    if 40 <= number <= 52:
         return "v40"
     return None
 
@@ -576,6 +581,14 @@ def source_language_replacement(proposal: Proposal) -> bool:
     contradict the current language (#2256)."""
     return proposal.destination == "language" and proposal.reasons == (
         LANGUAGE_SOURCES_CONTRADICT_REASON,
+    )
+
+
+def kept_title(proposal: Proposal) -> bool:
+    """v52's exception to local support: only the file's older title speaks
+    against the title the library holds (#3099)."""
+    return proposal.destination == "title" and proposal.reasons == (
+        FILE_TITLE_REPLACED_REASON,
     )
 
 
@@ -645,6 +658,7 @@ def failing_checks(
                 and source_language_fill(proposal, candidate)
             )
             and not (table == "v40" and source_language_replacement(proposal))
+            and not (table == "v40" and kept_title(proposal))
             and candidate.local != (0 if proposal.consensus_title else 1)
         ):
             failing.add("support_local")

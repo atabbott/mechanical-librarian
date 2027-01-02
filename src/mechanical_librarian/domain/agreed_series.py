@@ -22,7 +22,6 @@ from math import isfinite
 from typing import Final, Literal
 
 from mechanical_librarian.domain.dropped_volume import stated_number
-from mechanical_librarian.domain.edition_words import DRAMATIZED, edition_kind
 from mechanical_librarian.domain.field_value_comparison import (
     without_format_characters,
 )
@@ -49,9 +48,13 @@ from mechanical_librarian.domain.proposal_set import (
 from mechanical_librarian.domain.proven_record import (
     Record,
     book_titles,
-    names_collection,
     proven_record_refusal,
     record_contradicts_book,
+)
+from mechanical_librarian.domain.title_scope import (
+    names_collection,
+    names_other_edition,
+    says_several_books,
 )
 
 _APOSTROPHES: Final = str.maketrans("", "", "'\u2018\u2019\u02bc`")
@@ -75,18 +78,6 @@ _NOT_WHOLE: Final = re.compile(
 # A year a title gives, as an award does; no series number reaches it.
 _YEAR: Final = re.compile(r"(?:1[5-9]|20)[0-9]{2}")
 _ORDINAL: Final = re.compile(r"([0-9]{1,4})(?:st|nd|rd|th)")
-# What a series name sets apart as a label: "Tide (Alternate Split)".
-_LABEL_PARTS: Final = re.compile(r"[:,;()\[\]]|\s[-\u2013\u2014]\s")
-# The closed words that name a dramatised edition anywhere in a series name,
-# and those that name an adapted, dramatised or split one as its label.
-_DRAMATISED: Final = re.compile(
-    r"\bdramati[sz](?:ed|ations?)\b|\bgraphic\s?audio\b", re.IGNORECASE
-)
-_EDITION_LABEL: Final = re.compile(
-    r"\badapt(?:ed|ations?)\b|\bfull[ -]cast\b|\b(?:audio|radio)\s+(?:dramas?|plays?)\b"
-    r"|\bsplit(?:[ -](?:editions?|volumes?|versions?)){0,2}\s*$",
-    re.IGNORECASE,
-)
 _AUTHOR_UNIVERSE: Final = re.compile(r"(?:verse|universe)$", re.IGNORECASE)
 
 
@@ -200,12 +191,60 @@ def title_gives_another_number(report: MetadataReport, series: TargetSeries) -> 
     )
 
 
-def names_other_edition(name: str) -> bool:
-    """Whether a series name says it lists a dramatised, adapted or split
-    edition of the books, by closed words alone (ADR-0119, #3074)."""
-    return _DRAMATISED.search(name) is not None or any(
-        _EDITION_LABEL.search(label) is not None or edition_kind(label) == DRAMATIZED
-        for label in _LABEL_PARTS.split(name)[1:]
+def source_title_gives_another_number(
+    report: MetadataReport,
+    offered: tuple[TargetSeries, ...],
+    level: LevelEvidence | None,
+) -> bool:
+    """Whether a record that may be this book names an offered series with
+    another number in its title, as "Glass Harbour (Tide Cycle Book 3)" does
+    beside Tide Cycle #2 (#3097). It need not list the series itself."""
+    titles = [
+        text
+        for provider in field_evidence_providers(report)
+        for candidate in (
+            provider.candidates if level is None else level.candidates(provider)
+        )
+        if not record_contradicts_book(report, provider, candidate, level)
+        for text in _titles(candidate)
+    ]
+    return any(
+        _read_title(
+            text,
+            frozenset({_bare_name(bibliographic_tokens(_plain(series.name)))}),
+        ).numbers
+        - {_number(series.sequence)}
+        for series in offered
+        if (series.sequence or "").strip()
+        for text in titles
+    )
+
+
+def title_hides_another_book(report: MetadataReport, current: str, new: str) -> bool:
+    """Whether a new title drops the words that leave the series to the owner:
+    those of a volume of several books, or of an ebook's other edition (#3097).
+
+    They matter while the series is empty and a source gives one: once the title
+    is written nothing else says that the series may be another book's.
+    """
+    return (
+        any(
+            field.destination is TargetDestination.SERIES
+            and field.state is not TargetFieldState.VALUE
+            for field in report.target.fields
+        )
+        and any(
+            _series_claims(candidate)
+            for provider in field_evidence_providers(report)
+            for candidate in provider.candidates
+        )
+        and any(
+            says(current) and not says(new)
+            for says in (
+                says_several_books,
+                *(() if report.audio is not None else (names_other_edition,)),
+            )
+        )
     )
 
 
@@ -222,6 +261,8 @@ def numbers_book_within_itself(
         _key(name)
         for title in book_titles(report)
         for name in (title, _TITLE_PARTS.split(title)[0])
+        # A title may open with a bracket: "(Un)Spoken".
+        if name.strip()
     }
     return any(
         _number(series.sequence) == 1 and _key(series.name) in own for series in offered
@@ -452,4 +493,10 @@ def _word_number(word: str) -> Decimal | None:
     return Decimal(int(stated)) if stated is not None and isfinite(stated) else None
 
 
-__all__ = ["AgreedSeries", "agreed_series", "title_gives_another_number"]
+__all__ = [
+    "AgreedSeries",
+    "agreed_series",
+    "source_title_gives_another_number",
+    "title_gives_another_number",
+    "title_hides_another_book",
+]
