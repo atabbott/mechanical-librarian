@@ -48,6 +48,7 @@ _NUMBER_WORD: Final = (
     r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve"
     r"|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)"
 )
+_CARDINAL: Final = re.compile(_NUMBER_WORD)
 # The closed words by which text beside a title names a piece of the book, a set
 # of books, or a book about it or made from it.
 _ANOTHER_BOOK: Final = re.compile(
@@ -159,9 +160,9 @@ _WHOLE_SERIES: Final = re.compile(
     r"(?:the )?(?:complete|collected) (?P<name>.+)", re.IGNORECASE
 )
 # One volume's number, however it is marked: "Vol. 02", "Book Two",
-# "Volume II", "#2".
+# "Volume II", "#2". "No One" holds no number.
 _MARKED_NUMBER: Final = re.compile(
-    r"(?:\b(?:volume|vol|book|bk|no)\b\.?\s*#?|#)\s*"
+    r"(?:\b(?:volume|vol|book|bk|no(?=[\s.#]*[0-9]))\b\.?\s*#?|#)\s*"
     rf"(?P<number>[0-9]{{1,3}}|[ivx]+|{_NUMBER_WORD})\b",
     re.IGNORECASE,
 )
@@ -470,14 +471,16 @@ def _every_word(title: str) -> tuple[str, ...]:
 
 
 def _numbers_by_value(text: str) -> list[str]:
-    """The words of a text, each number as digits: "2" for "02", "two" and "II"."""
-    words = _key(text).split()
+    """The words of a text, each number as digits: "2" for "02", "two" and "II".
+    An ordinal stays a word: "First Light" is not "One Light"."""
     return [
-        word
-        if (number := stated_number(word)) is None
-        or (set(word) <= set("ivxlcdm") and not roman_numeral(word.upper()))
-        else str(int(number))
-        for word in words
+        str(int(number))
+        if (
+            word.isdecimal() or _CARDINAL.fullmatch(word) or roman_numeral(word.upper())
+        )
+        and (number := stated_number(word)) is not None
+        else word
+        for word in _key(text).split()
     ]
 
 

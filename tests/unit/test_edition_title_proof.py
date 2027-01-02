@@ -140,6 +140,7 @@ def test_other_ways_to_write_this_title_are_no_other_title(edition: str) -> None
         ("Tide Cycle 2", True),
         ("Tide Cycle, Vol. 02", True),
         ("Tide Cycle, Book Two", True),
+        ("Tide Cycle, No. 2", True),
         ("Tide Cycle, Volume II", True),
         ("Tide Cycle II", True),
         ("Tide Cycle, Vol. 3", False),
@@ -157,6 +158,16 @@ def test_a_volume_number_is_read_however_it_is_written(
     title = "Tide Cycle, Vol. 2"
 
     assert _proves(_report(title, edition, title=title)) is proves
+
+
+@pytest.mark.parametrize(
+    ("title", "edition"),
+    (("First Light", "One Light"), ("Seven", "The Seventh"), ("No One", "One")),
+)
+def test_a_word_that_is_no_volume_number_is_compared_as_it_is(
+    title: str, edition: str
+) -> None:
+    assert not _proves(_report(title, edition, title=title))
 
 
 def test_numbers_given_in_words_are_compared_in_their_places_too() -> None:
