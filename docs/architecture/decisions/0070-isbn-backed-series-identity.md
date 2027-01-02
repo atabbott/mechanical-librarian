@@ -235,17 +235,19 @@ an ISBN names apart from its work. When an ebook's own ISBN lookup returns a
 record whose edition is titled as another book, no record that lookup returned
 proves the book, by any proof above or at any Book matching level
 (`edition_names_another_book`). The edition's title is this book's when it has
-the same main title as the library's title or the record's work title, however
-it is punctuated and whatever series, edition or plain subtitle stands around
-it. It is also this book's when it is only the name of a series the evidence
-gives the book, since sources often file a volume that way; a first book that
-shares its series' name is accepted with it. An omnibus, another volume, a study
-guide, or a series with another book's name after it is another book. One
-matching title among several is enough. So a work titled in its first language
-beside a matching edition title still proves the book, and so does a record that
-gives its edition no title. Another source's record proves the book as before,
-and the record the owner linked is the book whatever its title. An edition
-titled as several books still stops a list of series, as ADR-0119 says.
+the same main title as the library's title or the record's work title, with
+only a series, an edition or a plain subtitle beside it. An article filed last,
+a dash for a colon and "Vol. 2" for "Volume 2" are not compared. It is also
+this book's when it is only the name of a series the evidence gives the book,
+since sources often file a volume that way; a first book that shares its
+series' name is accepted with it. An omnibus, a counted or complete collection,
+another volume, a guide to the book, or a series with another book's name after
+it is another book. One matching title among several is enough. So a work
+titled in its first language beside a matching edition title still proves the
+book, and so does a record that gives its edition no title. Another source's
+record proves the book as before, and the record the owner linked is the book
+whatever its title. An edition titled as several books still stops a list of
+series, as ADR-0119 says.
 
 This is not a would-admit relaxation of the scalar engine's abstention gate
 (ADR-0092). ADR-0092's closed relaxations lower one support threshold of a

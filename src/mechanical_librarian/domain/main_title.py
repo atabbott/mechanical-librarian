@@ -22,6 +22,7 @@ from typing import Final
 
 from mechanical_librarian.domain.dropped_volume import (
     labels_number_two_volumes,
+    only_numbers_a_volume,
     volume_numbers_and_name,
 )
 from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
@@ -45,6 +46,7 @@ _NUMBER_WORD: Final = (
     r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve"
     r"|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)"
 )
+_NUMBER_WORDS: Final = tuple(_NUMBER_WORD.strip("(?:)").split("|"))
 # The closed words by which text beside a title names a piece of the book, a set
 # of books, or a book about it or made from it.
 _ANOTHER_BOOK: Final = re.compile(
@@ -136,11 +138,25 @@ _A_SET: Final = (
     r"|set|editions?)\b)"
 )
 _PLAIN_SUBTITLE: Final = re.compile(
-    r"\b(?:cookbook|notebook|script|anthology|compendium|making of"
-    r"|(?:visual|official|series) guide|graphic(?! (?:novel|adaptation|edition)s?\b)"
+    r"\b(?:cookbook|notebook|anthology|compendium|visual guide"
+    r"|making of(?! the (?:film|movie|series|show)\b)"
+    r"|graphic(?! (?:novel|adaptation|edition)s?\b)"
     r"|(?:and )?(?:other )?(?:short )?(?:stories|tales)"
-    rf"|(?:complete|collected)(?!{_A_SET})"
-    rf"|(?<!complete )(?<!collected )collections?)\b",
+    rf"|(?:complete|collected)(?!{_A_SET})|collections?)\b",
+    re.IGNORECASE,
+)
+# A collection that says it is a set: "Three Book Collection", "The Complete
+# Tide Collection".
+_COUNTED_SET: Final = re.compile(
+    rf"\b(?:{_NUMBER_WORD}|[0-9]+|books?|novels?|novellas?|volumes?|complete"
+    r"|collected)(?:[\s\-]+[\w']+){0,3}?[\s\-]+(?:collections?|anthology"
+    r"|compendium)\b",
+    re.IGNORECASE,
+)
+# One volume's number, however it is marked: "Vol. 02", "Book Two", "#2".
+_MARKED_NUMBER: Final = re.compile(
+    r"(?:\b(?:volume|vol|book|bk|no)\b\.?\s*#?|#)\s*"
+    rf"(?P<number>[0-9]{{1,3}}|{_NUMBER_WORD})\b",
     re.IGNORECASE,
 )
 # "Glass Harbour, The", as catalogues file a title.
@@ -348,6 +364,7 @@ def main_titles_agree(
         or max(len(book.labels), len(record.labels)) > _MAX_LABELS
         or work_title_has_variant_marker(book.whole)
         or work_title_has_variant_marker(record.whole)
+        or _numbers_change_places(book.whole, record.whole)
     ):
         return False
     own, theirs = _only_on(book, record), _only_on(record, book)
@@ -414,18 +431,15 @@ def edition_title_agrees(
     (`_PLAIN_SUBTITLE`). An omnibus, another volume, a study guide or a story
     told apart only by its subtitle is still another book.
     """
-    volume = volume_numbers_and_name(title)
-    if _every_word(title) == _every_word(edition) or (
-        all(volume) and volume == volume_numbers_and_name(edition)
-    ):
+    if _every_word(title) == _every_word(edition):
         return True
     known = frozenset(
         map(name_key, (*series_names, *(name for name, _ in memberships)))
     )
     return any(
         main_titles_agree(
-            _without_plain_subtitles(read_title(one, subtitles), known),
-            _without_plain_subtitles(read_title(other), known),
+            _without_plain_subtitles(read_title(one, subtitles), known, memberships),
+            _without_plain_subtitles(read_title(other), known, memberships),
             memberships=memberships,
             series_names=series_names,
             book_subtitle_needed=False,
@@ -438,9 +452,28 @@ def edition_title_agrees(
 
 
 def _every_word(title: str) -> tuple[str, ...]:
-    """Every word of a title but its article, in front or filed last."""
-    words = _key(_article_first(title)).split()
+    """Every word of a title in order but its article, in front or filed last,
+    with a volume's number alone: "tide cycle 2" for "Tide Cycle, Vol. 02"."""
+
+    def number(found: re.Match[str]) -> str:
+        said = found["number"].lower()
+        return f" {_NUMBER_WORDS.index(said) + 1 if said in _NUMBER_WORDS else said} "
+
+    words = [
+        str(int(word)) if re.fullmatch(r"[0-9]{1,3}", word) else word
+        for word in _key(_MARKED_NUMBER.sub(number, _article_first(title))).split()
+    ]
     return tuple(words[1:] if words[1:] and words[0] in _ARTICLES else words)
+
+
+def _numbers_change_places(one: str, other: str) -> bool:
+    """Whether two titles give the same numbers in another order: "Year 2, Vol.
+    3" is not "Year 3, Vol. 2"."""
+    found, others = (
+        [word for word in _every_word(title) if word.isdecimal()]
+        for title in (one, other)
+    )
+    return found != others and sorted(found) == sorted(others)
 
 
 def _article_first(title: str) -> str:
@@ -449,34 +482,51 @@ def _article_first(title: str) -> str:
 
 def _ways_written(title: str, known: frozenset[str]) -> tuple[str, ...]:
     """The title as it is, with a colon for a dash or for the comma before an
-    edition or "A Novel", and with a known series in front put in brackets."""
-    text = re.sub(r"\s+[-\u2013\u2014]\s+", ": ", _article_first(title))
+    edition or "A Novel", and with a known series or a volume's number in front
+    put in brackets."""
+    text = re.sub(
+        r"\s+[-\u2013\u2014/]\s+|\s*[;\u2014]\s*", ": ", _article_first(title)
+    )
     name, comma, rest = text.rpartition(",")
     if comma and _says_no_name(rest.strip()):
         text = f"{name}: {rest.strip()}"
     ways = [title, text]
     front, colon, rest = text.partition(":")
     series = _names_a_series(Label(_numbered(front.strip()), True), known)
-    if colon and rest.strip() and series and series <= known:
+    if (
+        colon
+        and rest.strip()
+        and (only_numbers_a_volume(front) or (series and series <= known))
+    ):
         ways.append(f"{rest.strip()} ({front.strip()})")
     return tuple(dict.fromkeys(ways))
 
 
 def _without_plain_subtitles(
-    title: TitleReading, known: frozenset[str]
+    title: TitleReading, known: frozenset[str], memberships: Memberships
 ) -> TitleReading:
     """The title without text `_another_book` refuses that only names a known
-    series or is a plain subtitle. A title that is itself a series keeps it:
+    series, gives the number the record gives, or is a plain subtitle. A title
+    that is itself a series keeps the last:
     "Tide Cycle: Collected Tales" may be another book than "Tide Cycle"."""
     main = name_key(" ".join(title.main))
+    positions = {
+        volume_numbers_and_name(f"Book {position}")[0]
+        for _, position in memberships
+        if position is not None
+    }
 
     def plain(label: Label) -> bool:
-        if title_key(label.text) in GENERIC_SUBTITLES:
+        if title_key(label.text) in GENERIC_SUBTITLES or (
+            only_numbers_a_volume(label.text)
+            and volume_numbers_and_name(label.text)[0] in positions
+        ):
             return True
         return main not in known and (
             name_key(label.text) in known
             or (
                 _another_book(label.text, main)
+                and _COUNTED_SET.search(label.text) is None
                 and not _another_book(_PLAIN_SUBTITLE.sub(" ", label.text), main)
             )
         )

@@ -120,6 +120,9 @@ def test_an_edition_titled_as_this_book_still_fills(
         "The Glass Harbour: The Complete Manual",
         "The Glass Harbour: Stories from the Coast",
         "The Glass Harbour: The Saltwater Collection",
+        "The Glass Harbour; A Novel",
+        "The Glass Harbour (Book 2)",
+        "Book 2: The Glass Harbour",
     ),
 )
 def test_other_ways_to_write_this_title_are_no_other_title(edition: str) -> None:
@@ -132,7 +135,13 @@ def test_other_ways_to_write_this_title_are_no_other_title(edition: str) -> None
         ("Tide Cycle, Volume 2", True),
         ("Tide Cycle 2", True),
         ("Tide Cycle, Vol. 02", True),
+        ("Tide Cycle, Book Two", True),
         ("Tide Cycle, Vol. 3", False),
+        ("Tide Cycle Omnibus, Vol. 2", False),
+        ("Tide Cycle, Vol. 2 (Omnibus)", False),
+        ("Tide Cycle Box Set 2", False),
+        ("Tide Cycle Collection, Vol. 2", False),
+        ("Tide Cycle Part 2", False),
     ),
 )
 def test_a_volume_number_is_read_however_it_is_written(
@@ -143,6 +152,14 @@ def test_a_volume_number_is_read_however_it_is_written(
     assert _proves(_report(title, edition, title=title)) is proves
 
 
+@pytest.mark.parametrize("mark", ("", ":"))
+def test_two_numbers_are_compared_in_their_places(mark: str) -> None:
+    title = f"Tide Cycle{mark} Year 1, Vol. 2"
+
+    assert _proves(_report(title, "Tide Cycle, Year 1, Volume 2", title=title))
+    assert not _proves(_report(title, f"Tide Cycle{mark} Year 2, Vol. 1", title=title))
+
+
 @pytest.mark.parametrize(
     "edition",
     (
@@ -151,6 +168,14 @@ def test_a_volume_number_is_read_however_it_is_written(
         "The Glass Harbour (Tide Cycle, Book 3)",
         "The Glass Harbour: A Study Guide",
         "The Glass Harbour: The Collected Works",
+        "The Glass Harbour: Three Book Collection",
+        "The Glass Harbour: The Three-Book Collection",
+        "The Glass Harbour: 3 Book Collection",
+        "The Glass Harbour: The Novel Collection",
+        "The Glass Harbour: The Official Guide",
+        "The Glass Harbour: The Making of the Film",
+        "The Glass Harbour (Book 3)",
+        "Book 3: The Glass Harbour",
         "The Glass Harbour: The Graphic Novel",
         "The Glass Harbour: Books 1-3",
         "Tide Cycle, Book 3: The Glass Harbour",
