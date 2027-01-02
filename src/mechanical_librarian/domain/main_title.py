@@ -15,17 +15,20 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import product
 from typing import Final
 
 from mechanical_librarian.domain.dropped_volume import (
     labels_number_two_volumes,
+    only_numbers_a_volume,
+    stated_number,
     volume_numbers_and_name,
 )
 from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
 from mechanical_librarian.domain.field_value_comparison import marketing_copy
+from mechanical_librarian.domain.letter_case import roman_numeral
 from mechanical_librarian.domain.work_identity import (
     WorkTitleTransformationFamily,
     direct_work_title_election_matches,
@@ -45,6 +48,7 @@ _NUMBER_WORD: Final = (
     r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve"
     r"|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)"
 )
+_CARDINAL: Final = re.compile(_NUMBER_WORD)
 # The closed words by which text beside a title names a piece of the book, a set
 # of books, or a book about it or made from it.
 _ANOTHER_BOOK: Final = re.compile(
@@ -127,6 +131,44 @@ _ANOTHER_FORM: Final = re.compile(
     r"\b(?:large(?:r)? (?:print|type)|annotated|edici[o\u00f3]n|edi[c\u00e7][a\u00e3]o"
     r"|edizione|[e\u00e9]dition|ausgabe|editie|bilingual|the (?:stage )?play)\b",
     re.IGNORECASE,
+)
+# Words `_another_book` refuses that a plain subtitle also uses: "A Practical
+# Cookbook", "Collected Poems", "Stories from the Coast". "The Complete
+# Collection", "The Collected Works" and "The Graphic Novel" stay another book.
+_A_SET: Final = (
+    r"(?= (?:[\w'\-]+ ){0,3}(?:collections?|series|saga|works|novels|books|trilogy"
+    r"|set|editions?)\b)"
+)
+_PLAIN_SUBTITLE: Final = re.compile(
+    r"\b(?:cookbook|notebook|anthology|compendium|visual guide"
+    r"|making of(?! the (?:film|movie|series|show)\b)"
+    r"|graphic(?! (?:novel|adaptation|edition)s?\b)"
+    r"|(?:and )?(?:other )?(?:short )?(?:stories|tales)"
+    rf"|(?:complete|collected)(?!{_A_SET})|collections?)\b",
+    re.IGNORECASE,
+)
+# A collection that says it is a set: "Three Book Collection", "The Complete
+# Tide Collection".
+_COUNTED_SET: Final = re.compile(
+    rf"\b(?:{_NUMBER_WORD}|[0-9]+|books?|novels?|novellas?|volumes?|complete"
+    r"|collected)(?:[\s\-]+[\w']+){0,3}?[\s\-]+(?:collections?|anthology"
+    r"|compendium)\b",
+    re.IGNORECASE,
+)
+# "The Complete Tide Cycle": every volume of the series it names.
+_WHOLE_SERIES: Final = re.compile(
+    r"(?:the )?(?:complete|collected) (?P<name>.+)", re.IGNORECASE
+)
+# One volume's number, however it is marked: "Vol. 02", "Book Two",
+# "Volume II", "#2". "No One" holds no number.
+_MARKED_NUMBER: Final = re.compile(
+    r"(?:\b(?:volume|vol|book|bk|no(?=[\s.#]*[0-9]))\b\.?\s*#?|#)\s*"
+    rf"(?P<number>[0-9]{{1,3}}|[ivx]+|{_NUMBER_WORD})\b",
+    re.IGNORECASE,
+)
+# "Glass Harbour, The", as catalogues file a title.
+_FILED_ARTICLE: Final = re.compile(
+    r"(?P<name>[^:(\[]+?),\s*(?P<article>the|an?)(?=\s*(?:$|[:(\[]))", re.IGNORECASE
 )
 # An ISBN, a year or a file's own tag, which name no book and no series.
 _BARE_TAG: Final = re.compile(
@@ -337,6 +379,10 @@ def main_titles_agree(
     known = listed | _label_series(book) | _label_series(record)
     main = name_key(" ".join(book.main))
     if any(
+        _numbers_change_places(left.text, right.text)
+        for left in own
+        for right in theirs
+    ) or any(
         _another_book(label.text, main)
         for label in (*own, *theirs)
         if not (label.bracket and _a_volumes_series(label.text, memberships))
@@ -375,6 +421,139 @@ def main_titles_agree(
         and stated
         and any(_names_a_series(label, known) - stated for label in own)
     )
+
+
+def edition_title_agrees(
+    title: str,
+    edition: str,
+    *,
+    subtitles: tuple[str, ...] = (),
+    memberships: Memberships,
+    series_names: tuple[str, ...],
+) -> bool:
+    """Whether a source's title for an edition is this title, however it is
+    written and whatever plain text stands around it (#3084).
+
+    `main_titles_agree` grants proof, so it refuses where it cannot tell. Here
+    a refusal says the edition is another book, so more is read as one title:
+    an article filed last, a dash for a colon, a known series in front, a volume
+    written "Vol. 2" or "2", and the words of a plain subtitle
+    (`_PLAIN_SUBTITLE`). An omnibus, another volume, a study guide or a story
+    told apart only by its subtitle is still another book.
+    """
+    if _every_word(title) == _every_word(edition):
+        return True
+    known = frozenset(
+        map(name_key, (*series_names, *(name for name, _ in memberships)))
+    )
+    return any(
+        main_titles_agree(
+            _without_plain_subtitles(read_title(one, subtitles), known, memberships),
+            _without_plain_subtitles(read_title(other), known, memberships),
+            memberships=memberships,
+            series_names=series_names,
+            book_subtitle_needed=False,
+            for_series=False,
+        )
+        for one, other in product(
+            _ways_written(title, known), _ways_written(edition, known)
+        )
+    )
+
+
+def _every_word(title: str) -> tuple[str, ...]:
+    """Every word of a title in order but its article, in front or filed last,
+    with a volume's number alone: "tide cycle 2" for "Tide Cycle, Vol. 02"."""
+    words = _numbers_by_value(
+        _MARKED_NUMBER.sub(r" \g<number> ", _article_first(title))
+    )
+    return tuple(words[1:] if words[1:] and words[0] in _ARTICLES else words)
+
+
+def _numbers_by_value(text: str) -> list[str]:
+    """The words of a text, each number as digits: "2" for "02", "two" and "II".
+    An ordinal stays a word: "First Light" is not "One Light"."""
+    return [
+        str(int(number))
+        if (
+            word.isdecimal() or _CARDINAL.fullmatch(word) or roman_numeral(word.upper())
+        )
+        and (number := stated_number(word)) is not None
+        else word
+        for word in _key(text).split()
+    ]
+
+
+def _numbers_change_places(one: str, other: str) -> bool:
+    """Whether two labels give the same words and numbers, the numbers in
+    another order: "Year 2, Vol. 3" is not "Year 3, Vol. 2"."""
+    words, others = _numbers_by_value(one), _numbers_by_value(other)
+    return (
+        words != others
+        and [word for word in words if not word.isdecimal()]
+        == [word for word in others if not word.isdecimal()]
+        and sorted(words) == sorted(others)
+    )
+
+
+def _article_first(title: str) -> str:
+    return _FILED_ARTICLE.sub(r"\g<article> \g<name>", title, count=1)
+
+
+def _ways_written(title: str, known: frozenset[str]) -> tuple[str, ...]:
+    """The title as it is, with a colon for a dash or for the mark before an
+    edition or "A Novel", and with a known series or a volume's number in front
+    put in brackets."""
+    text = re.sub(r"\s+[-\u2013]\s+|\s*\u2014\s*", ": ", _article_first(title))
+    # "The Salt Road / The Iron Gate" is two books in one volume.
+    parts = re.split(r"\s*[,;/]\s*(?=[^,;/]*$)", text, maxsplit=1)
+    if parts[1:] and _says_no_name(parts[1]):
+        text = ": ".join(parts)
+    ways = [title, text]
+    front, colon, rest = text.partition(":")
+    series = _names_a_series(Label(_numbered(front.strip()), True), known)
+    if (
+        colon
+        and rest.strip()
+        and (_MARKED_NUMBER.fullmatch(front.strip()) or (series and series <= known))
+    ):
+        ways.append(f"{rest.strip()} ({front.strip()})")
+    return tuple(dict.fromkeys(ways))
+
+
+def _without_plain_subtitles(
+    title: TitleReading, known: frozenset[str], memberships: Memberships
+) -> TitleReading:
+    """The title without text `_another_book` refuses that only names a known
+    series, gives the number the record gives, or is a plain subtitle. A title
+    that is itself a series keeps the last:
+    "Tide Cycle: Collected Tales" may be another book than "Tide Cycle"."""
+    main = name_key(" ".join(title.main))
+    positions = {
+        volume_numbers_and_name(f"Book {position}")[0]
+        for _, position in memberships
+        if position is not None
+    }
+
+    def plain(label: Label) -> bool:
+        if title_key(label.text) in GENERIC_SUBTITLES or (
+            only_numbers_a_volume(label.text)
+            and volume_numbers_and_name(label.text)[0] in positions
+        ):
+            return True
+        whole = _WHOLE_SERIES.fullmatch(label.text.strip())
+        if whole and name_key(whole["name"]) in known:
+            return False
+        return main not in known and (
+            name_key(label.text) in known
+            or (
+                _another_book(label.text, main)
+                and _COUNTED_SET.search(label.text) is None
+                and not _another_book(_PLAIN_SUBTITLE.sub(" ", label.text), main)
+            )
+        )
+
+    return replace(title, labels=tuple(x for x in title.labels if not plain(x)))
 
 
 @dataclass(frozen=True, slots=True)

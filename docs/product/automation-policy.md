@@ -290,9 +290,10 @@ own ISBN, the series rule of
 a record also proves an ebook with the same main title and authors, however
 names are written and whatever subtitle, series or kind of book either gives,
 unless it names a volume, part, collection, guide or adaptation (#2900, #2998,
-#3075). Another series in the title leaves Series to you. A record that agrees
-but proves nothing neither helps nor blocks, and one the book's own ISBN or
-ASIN lookup returned never counts as another work (for empty genres, one naming
+#3075). None proves it when the lookup found an edition titled as another book
+(#3084). Another series in the title leaves Series to you. A record that agrees
+but proves nothing neither helps nor blocks, and one the book's own ISBN or ASIN
+lookup returned never counts as another work (for empty genres, one naming
 another work competes only if it proves the book). "Culture Book 8" agrees with
 a record of that series and position. A failed lookup the value depends on
 leaves the field to you, and so does:

@@ -21,6 +21,14 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** A source record found by an ebook's own
+  ISBN no longer fills the description, genres or series when the source titles
+  that edition as another book. A subtitle or series around the title, or a work
+  titled in its original language, still fills (#3084).
+- A book whose author in Audiobookshelf holds a hidden character, such as a
+  zero-width space, is now prepared instead of stopping. No source is searched
+  by that author until you correct it. A hidden character in the subtitle or a
+  series name no longer stops a book either (#3040).
 - A WebP cover of up to 3800 by 3800 pixels is now read; the limit was about
   3100 by 3100. Pillow is updated to 13.1.0, which fixes security faults in
   reading and resizing images (#2906).

@@ -42,6 +42,7 @@ from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     ProviderEvidenceKind,
     ProviderQueryKind,
+    ProviderStatus,
 )
 from mechanical_librarian.domain.work_identity_levels import (
     WorkIdentityLevel,
@@ -209,6 +210,7 @@ def test_a_listed_edition_is_never_verified_or_plausible() -> None:
     )
     lane = SimpleNamespace(
         kind=ProviderQueryKind.ISBN,
+        status=ProviderStatus.CANDIDATES,
         candidates=(
             SimpleNamespace(edition_identity=_ISBN_EDITION, work_identity=_BOOK),
         ),

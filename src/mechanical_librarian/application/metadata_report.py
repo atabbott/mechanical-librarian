@@ -193,6 +193,7 @@ from mechanical_librarian.domain.metadata_report import (
     starvation_backed,
     surviving_discovery_titles,
     target_performance_claims,
+    target_search_authors,
     target_work_identity_context,
     title_key,
     validate_provider_access_time,
@@ -216,7 +217,6 @@ from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
     WorkQuery,
     WorkTitleTransformationLineage,
-    comparison_author,
     replay_provider_work_identity_admission,
     work_query_ladder,
 )
@@ -3526,32 +3526,18 @@ def metadata_lookup(
         return MetadataLookup(ProviderQueryKind.NONE, local_claims)
     fields = {field.destination: field for field in target.fields}
     title = fields[TargetDestination.TITLE]
-    authors = fields[TargetDestination.AUTHORS]
+    authors = target_search_authors(fields[TargetDestination.AUTHORS])
     if (
         title.state is not TargetFieldState.VALUE
         or type(title.value) is not str
-        or authors.state is not TargetFieldState.VALUE
-        or type(authors.value) is not tuple
-        or not authors.value
-        or any(type(value) is not str for value in authors.value)
-        or len(
-            {
-                # Reached only once every author entry is a ``str``.
-                title_key(comparison_author(cast("str", value)))
-                for value in authors.value
-            }
-        )
-        != len(authors.value)
+        or not authors
     ):
         return MetadataLookup(ProviderQueryKind.NONE, local_claims)
     return MetadataLookup(
         ProviderQueryKind.WORK,
         local_claims,
         normalize_title(title.value),
-        tuple(
-            normalize_title(comparison_author(cast("str", value)))
-            for value in authors.value
-        ),
+        authors,
     )
 
 
