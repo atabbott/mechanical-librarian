@@ -121,7 +121,7 @@ def test_an_edition_titled_as_this_book_still_fills(
         "The Glass Harbour: Stories from the Coast",
         "The Glass Harbour: The Saltwater Collection",
         "The Glass Harbour; A Novel",
-        "The Glass Harbour / A Novel",
+        "The Glass Harbour / A Thriller",
         "The Glass Harbour (Book 2)",
         "Book 2: The Glass Harbour",
     ),
