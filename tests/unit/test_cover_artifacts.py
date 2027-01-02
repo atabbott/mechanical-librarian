@@ -152,11 +152,21 @@ def test_real_decoder_child_rejects_pixel_and_decompression_bombs(
     assert CoverSourceState.OVERSIZED == raised.value.state
 
 
-@pytest.mark.parametrize("kind", ("JPEG", "PNG"))
-def test_real_decoder_child_decodes_an_image_at_the_pixel_bound(kind: str) -> None:
-    # 4,096 by 4,096 is exactly the 16,777,216-pixel bound the decoder states.
-    artifact = decode_cover(_image(kind, (4096, 4096))).artifact
-    assert (4096, 4096) == (artifact.width, artifact.height)
+@pytest.mark.parametrize(
+    ("kind", "side"),
+    (
+        # 4,096 by 4,096 is exactly the 16,777,216-pixel bound the decoder states.
+        pytest.param("JPEG", 4096, id="jpeg"),
+        pytest.param("PNG", 4096, id="png"),
+        # A WebP at the bound can need more than the child's memory.
+        pytest.param("WEBP", 3800, id="webp"),
+    ),
+)
+def test_real_decoder_child_decodes_an_image_of_the_stated_size(
+    kind: str, side: int
+) -> None:
+    artifact = decode_cover(_image(kind, (side, side))).artifact
+    assert (side, side) == (artifact.width, artifact.height)
 
 
 @pytest.mark.skipif(
@@ -164,10 +174,29 @@ def test_real_decoder_child_decodes_an_image_at_the_pixel_bound(kind: str) -> No
     reason="the address-space limit is enforced on Linux only",
 )
 def test_real_decoder_child_calls_pixels_past_its_memory_oversized() -> None:
-    # A WebP at the pixel bound needs more than the child's address space.
-    with pytest.raises(CoverDecodeRejected) as raised:
-        decode_cover(_image("WEBP", (4096, 4096)))
-    assert CoverSourceState.OVERSIZED == raised.value.state
+    # The child keeps an address-space limit that is already lower than its
+    # own, so the real decoder runs out here at a size it otherwise reads.
+    # Measured with Pillow 13.1.0: `oversized` from 184 to 248 MiB; below that
+    # libwebp itself runs out, which the child reports as a decode failure.
+    probe = (
+        "import resource\n"
+        "resource.setrlimit(resource.RLIMIT_AS, (216 * 1024 * 1024,) * 2)\n"
+        "from mechanical_librarian.bootstrap import cover_child\n"
+        "raise SystemExit(cover_child.main())\n"
+    )
+
+    def state(size: tuple[int, int]) -> object:
+        completed = subprocess.run(
+            [sys.executable, "-I", "-c", probe],
+            input=_image("WEBP", size),
+            capture_output=True,
+            check=True,
+            timeout=30,
+        )
+        return json.loads(completed.stdout)["state"]
+
+    assert "retrieved" == state((640, 960))
+    assert "oversized" == state((4096, 4096))
 
 
 def test_accepts_static_webp_and_rejects_multiframe_input() -> None:

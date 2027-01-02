@@ -392,15 +392,11 @@ def load_population(database: Path, artifacts: Path, limit: int) -> Population:
                 unprepared += 1
                 continue
 
-            def read_preview(
-                artifact: str, variant: str, report_id: str = report_id
-            ) -> bytes:
-                return store.read_preview_digest(
-                    reader._reader.preview_digest(report_id, artifact, variant)
-                )
-
             try:
-                packet = prepare_cover_packet(document, read_preview)
+                packet = prepare_cover_packet(
+                    document,
+                    lambda _original, digest: store.read_preview_digest(digest),
+                )
             except (MetadataReportError, OSError, ValueError):
                 unprepared += 1
                 continue

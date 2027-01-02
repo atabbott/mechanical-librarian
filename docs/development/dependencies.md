@@ -114,8 +114,9 @@ licence files.
   ([parsers](../architecture/parser-confinement.md)); byte and pixel
   caps bound the input first. An image whose decoded pixels do not fit the
   address space answers `oversized`: JPEG and PNG fit at the 16,777,216-pixel
-  cap, but a WebP fits only up to about 10 million pixels (3100 by 3100 reads,
-  3200 by 3200 does not), so a larger one is not read.
+  cap, and so does a WebP of up to about 14 million pixels (3800 by 3800).
+  Between that and the cap a WebP may not fit, and is then not read: it
+  answers `oversized`, or `decode_failed` when libwebp itself runs out.
   `application/cover_packet_semantics.py` only decodes one digest-verified,
   report-bound preview and treats
   decompression-bomb and unidentified-image errors as rejection. Pillow gets no

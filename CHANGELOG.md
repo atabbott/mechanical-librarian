@@ -21,6 +21,9 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- A WebP cover of up to 3800 by 3800 pixels is now read; the limit was about
+  3100 by 3100. Pillow is updated to 13.1.0, which fixes security faults in
+  reading and resizing images (#2906).
 - **Derived regeneration required.** An ebook with no series now gets every
   series a source lists for it, with their numbers, where it used to ask. It
   still asks when their lists conflict, when a series is named after the author

@@ -119,7 +119,11 @@ def prepare_cover_packet(
     report_document: str,
     read_preview: Callable[[str, str], bytes],
 ) -> PreparedCoverPacket:
-    """Project exact report-bound previews into one deterministic private packet."""
+    """Project exact report-bound previews into one deterministic private packet.
+
+    ``read_preview`` takes an original's artifact id and the digest of the
+    preview the report binds to it.
+    """
     report = MetadataReport.from_json(report_document)
     # A retained original is the owner's way back, never a reviewer's input:
     # it is never sent to a reviewer (#1363, ADR-0093).
@@ -163,7 +167,9 @@ def prepare_cover_packet(
         artifact = source.artifact
         if artifact is None or artifact.preview_variant != PREVIEW_VARIANT:
             raise ValueError("cover packet preview is unbound")
-        key = (artifact.artifact_id, artifact.preview_variant)
+        # By the digest this report binds: another report of the same original
+        # may bind other PNG bytes of the same pixels (#2906).
+        key = (artifact.artifact_id, artifact.preview_digest)
         if key not in artifact_payloads:
             payload = read_preview(*key)
             if type(payload) is not bytes:

@@ -349,7 +349,7 @@ def _report_bound_candidate_sources(
         artifact = source.artifact
         assert artifact is not None
         normalized = normalize_cover_preview(
-            read_preview(artifact.artifact_id, artifact.preview_variant),
+            read_preview(artifact.artifact_id, artifact.preview_digest),
             source_sha256=artifact.preview_digest,
         )
         if normalized.digest != candidate["transport_sha256"]:

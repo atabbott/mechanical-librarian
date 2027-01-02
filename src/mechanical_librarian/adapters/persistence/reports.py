@@ -417,22 +417,6 @@ class SQLiteReportRepository(ConnectionScoped):
         except sqlite3.Error as error:
             raise MetadataReportError("persisted cover is unavailable") from error
 
-    @local_operation
-    def preview_digest_for_artifact(
-        self, artifact_id: str, preview_variant: str
-    ) -> str:
-        """Resolve the one immutable preview identity shared by report references."""
-        try:
-            rows = self._connection.execute(
-                "SELECT DISTINCT preview_digest FROM metadata_report_cover_references WHERE artifact_id=? AND preview_variant=?",
-                (artifact_id, preview_variant),
-            ).fetchall()
-        except sqlite3.Error as error:
-            raise MetadataReportError("persisted cover is unavailable") from error
-        if len(rows) != 1 or type(rows[0][0]) is not str:
-            raise MetadataReportError("persisted cover is unavailable")
-        return rows[0][0]
-
     def artifact_reference_check(self, store: Path) -> Callable[[str], bool]:
         """`artifact_is_referenced` for one sweep of the artifact store at
         `store`. A held restore point's lists name only the store beside the
