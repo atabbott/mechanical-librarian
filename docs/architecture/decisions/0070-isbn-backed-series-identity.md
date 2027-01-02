@@ -232,22 +232,20 @@ keeps the strict proof.
 
 Proposed 2027-01-02, not yet accepted (#3084): a source may title the edition
 an ISBN names apart from its work. When an ebook's own ISBN lookup returns a
-record whose edition is titled as another book, no record that lookup returned
-proves the book, by any proof above or at any Book matching level
+record whose edition is titled as another book, no record from that lookup
+proves the book, by any proof or Book matching level
 (`edition_names_another_book`). The edition's title is this book's when it has
-the same main title as the library's title or the record's work title, with
-only a series, an edition or a plain subtitle beside it. An article filed last,
-a dash for a colon and "Vol. 2" for "Volume 2" are not compared. It is also
-this book's when it is only the name of a series the evidence gives the book,
-since sources often file a volume that way; a first book that shares its
-series' name is accepted with it. An omnibus, a counted or complete collection,
-another volume, a guide to the book, or a series with another book's name after
-it is another book. One matching title among several is enough. So a work
-titled in its first language beside a matching edition title still proves the
-book, and so does a record that gives its edition no title. Another source's
-record proves the book as before, and the record the owner linked is the book
-whatever its title. An edition titled as several books still stops a list of
-series, as ADR-0119 says.
+the main title of the library's title or of the record's work, with only a
+series, an edition or a plain subtitle beside it, however its article,
+punctuation or volume number is written. It is also this book's when it is only
+the name of the book's own series, as sources often file a volume; a first book
+that shares its series' name is accepted with it. An omnibus, a complete or
+counted collection, another volume, a guide to the book, or a series with
+another book's name is another book. One matching title among several is
+enough, so a work titled in its first language beside a matching edition title
+still proves the book. So does a record that gives its edition no title,
+another source's record, and the record the owner linked. An edition titled as
+several books still stops a list of series, as ADR-0119 says.
 
 This is not a would-admit relaxation of the scalar engine's abstention gate
 (ADR-0092). ADR-0092's closed relaxations lower one support threshold of a
