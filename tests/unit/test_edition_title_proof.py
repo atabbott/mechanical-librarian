@@ -36,6 +36,7 @@ from tests.support.proven_record_reports import (
     _linked,
     _preview,
     _refusals,
+    _with_series,
 )
 
 _BOOK = "The Glass Harbour"
@@ -103,11 +104,60 @@ def test_an_edition_titled_as_this_book_still_fills(
 @pytest.mark.parametrize(
     "edition",
     (
+        "Glass Harbour, The",
+        "Glass Harbour, The: A Novel",
+        "Tide Cycle, Book 2: The Glass Harbour",
+        "Tide Cycle #2: The Glass Harbour",
+        "Tide Cycle 2 - The Glass Harbour",
+        "Tide Cycle - The Glass Harbour",
+        "The Glass Harbour - A Novel",
+        "The Glass Harbour - Tide Cycle 2",
+        "The Glass Harbour, Revised Edition",
+        "The Glass Harbour: The Tide Cycle Trilogy",
+        "The Glass Harbour: A Practical Cookbook",
+        "The Glass Harbour: A Visual Guide",
+        "The Glass Harbour: Collected Poems",
+        "The Glass Harbour: The Complete Manual",
+        "The Glass Harbour: Stories from the Coast",
+        "The Glass Harbour: The Saltwater Collection",
+    ),
+)
+def test_other_ways_to_write_this_title_are_no_other_title(edition: str) -> None:
+    assert _proves(_report(edition=edition))
+
+
+@pytest.mark.parametrize(
+    ("edition", "proves"),
+    (
+        ("Tide Cycle, Volume 2", True),
+        ("Tide Cycle 2", True),
+        ("Tide Cycle, Vol. 02", True),
+        ("Tide Cycle, Vol. 3", False),
+    ),
+)
+def test_a_volume_number_is_read_however_it_is_written(
+    edition: str, proves: bool
+) -> None:
+    title = "Tide Cycle, Vol. 2"
+
+    assert _proves(_report(title, edition, title=title)) is proves
+
+
+@pytest.mark.parametrize(
+    "edition",
+    (
         "The Glass Harbour Omnibus",
         "The Glass Harbour: The Complete Collection",
         "The Glass Harbour (Tide Cycle, Book 3)",
         "The Glass Harbour: A Study Guide",
+        "The Glass Harbour: The Collected Works",
+        "The Glass Harbour: The Graphic Novel",
+        "The Glass Harbour: Books 1-3",
+        "Tide Cycle, Book 3: The Glass Harbour",
         "Tide Cycle: The Iron Gate",
+        "Tide Cycle - The Iron Gate",
+        "The Tide Cycle Trilogy",
+        "Tide Cycle Novels",
         "Glass",
     ),
 )
@@ -189,6 +239,46 @@ def test_no_wider_book_matching_level_reads_past_the_edition(
             )
             is admitted
         )
+
+
+@pytest.mark.parametrize("author", ("Mick Herron", "MICK HERRON"))
+@pytest.mark.parametrize(
+    "level",
+    (WorkIdentityLevel.TITLE_AND_CREATOR_EXACT, WorkIdentityLevel.TITLE_AND_CREATOR),
+)
+def test_an_author_named_twice_does_not_hide_the_edition(
+    level: WorkIdentityLevel, author: str
+) -> None:
+    for edition, admitted in ((_BOOK, True), (_OTHER, False)):
+        report = _ebook(
+            _candidate("catalogue", title=_BOOK, edition_title=edition),
+            title=_BOOK,
+            authors=("Mick Herron", author),
+            isbn_basis="package_metadata",
+        )
+        provider = report.providers[0]
+        record = provider_candidate_level_admission(
+            report, provider, provider.candidates[0], level
+        )
+
+        assert record is not None
+        assert (record.admission is not None) is admitted
+
+
+@pytest.mark.parametrize(
+    "edition", ("The Glass Harbour Omnibus", "Tide Cycle: Books 1-2")
+)
+def test_an_edition_of_several_books_still_stops_a_series_list(edition: str) -> None:
+    """It proves nothing, and still says the book may be several (ADR-0119)."""
+    several = _with_series(
+        _candidate("second", "ol-1", title=_BOOK),
+        ("Tide Cycle", "2"),
+        ("Salt World", "5"),
+    )
+    for title, outcome in ((_BOOK, "projected"), (edition, "abstain")):
+        report = _also_proven(_report(edition=title, series=None), several)
+
+        assert _preview(report)["series"][0] == outcome
 
 
 def test_the_adviser_reads_no_description_of_another_book() -> None:

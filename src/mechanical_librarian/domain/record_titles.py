@@ -8,15 +8,9 @@ book's title (`edition_names_another_book`, #3084).
 from __future__ import annotations
 
 import re
-from dataclasses import replace
 
 from mechanical_librarian.domain.main_title import (
-    Memberships,
-    TitleReading,
-    main_titles_agree,
-    name_key,
-    read_title,
-    titled_series_first,
+    edition_title_agrees,
 )
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
@@ -31,7 +25,7 @@ from mechanical_librarian.domain.metadata_report import (
     report_work_identity_context,
 )
 from mechanical_librarian.domain.work_identity import _closed_equal
-from mechanical_librarian.domain.written_form import GENERIC_SUBTITLES, title_key
+from mechanical_librarian.domain.written_form import title_key
 
 
 def link_stands(report: MetadataReport) -> bool:
@@ -146,7 +140,7 @@ def edition_names_another_book(
 
     A source can state one title for the work and one for the edition. The
     edition is this book's where any title it states is the book's or one the
-    record gives the work, by `_one_books_titles`, or is only the name of a
+    record gives the work (`edition_title_agrees`), or is only the name of a
     series the evidence gives the book ("Tide Cycle" for "The Salt Road"), as
     sources often file a volume. So a work titled in its first language beside
     an edition of this title says nothing against the book, and neither does a
@@ -163,67 +157,38 @@ def edition_names_another_book(
         )
         for scope in (ClaimScope.EDITION, ClaimScope.WORK)
     )
-    context = report_work_identity_context(report)
-    if not editions or context is None:
+    # The title alone: the library's authors may name no one a search can ask
+    # for, and a wider Book matching level still compares them.
+    book = book_titles(report)
+    if not editions or not book:
         return False
-    names = (context[0], *works)
+    names = (book[0], *works)
     if any(_closed_equal(edition, name) for edition in editions for name in names):
         return False
     series_names = stated_series(report)
-    series = frozenset(map(name_key, series_names))
+    series = {_plain_name(name) for name in series_names}
     memberships = (
         *series_memberships(candidate),
         *((name, None) for name in series_names_alone(candidate)),
     )
-    books = (
-        read_title(context[0], book_titles(report)[1:]),
-        *map(read_title, works),
-    )
     return not any(
-        (not edition.labels and name_key(" ".join(edition.main)) in series)
+        _plain_name(edition) in series
         or any(
-            _one_books_titles(book, edition, series_names, memberships)
-            for book in books
+            edition_title_agrees(
+                name,
+                edition,
+                subtitles=book[1:] if index == 0 else (),
+                memberships=memberships,
+                series_names=series_names,
+            )
+            for index, name in enumerate(names)
         )
-        or any(
-            titled_series_first(*pair, series)
-            for name in names
-            for pair in ((edition.whole, name), (name, edition.whole))
-        )
-        for edition in map(read_title, editions)
+        for edition in editions
     )
 
 
-def _one_books_titles(
-    book: TitleReading,
-    edition: TitleReading,
-    series_names: tuple[str, ...],
-    memberships: Memberships,
-) -> bool:
-    """Whether an edition's title is the book's with other text around it or
-    other punctuation: "The Glass Harbour: A Novel", "Glass Harbour: Stories"."""
-    return _words(book) == _words(edition) or main_titles_agree(
-        _without_generic_subtitle(book),
-        _without_generic_subtitle(edition),
-        memberships=memberships,
-        series_names=series_names,
-        book_subtitle_needed=False,
-        for_series=False,
-    )
-
-
-def _words(title: TitleReading) -> tuple[str, ...]:
-    """Every word of a title but a leading article."""
-    words = tuple(re.findall(r"\w+", title_key(title.whole)))
-    return words[1:] if title.article and words[:1] == (title.article,) else words
-
-
-def _without_generic_subtitle(title: TitleReading) -> TitleReading:
-    return replace(
-        title,
-        labels=tuple(
-            label
-            for label in title.labels
-            if title_key(label.text) not in GENERIC_SUBTITLES
-        ),
-    )
+def _plain_name(name: str) -> tuple[str, ...]:
+    """A name's words without a leading "The". "Tide Cycle Trilogy" is not
+    "Tide Cycle": it may be the set."""
+    words = tuple(re.findall(r"\w+", title_key(name)))
+    return words[1:] if words[1:] and words[0] == "the" else words

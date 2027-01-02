@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import product
 from typing import Final
@@ -127,6 +127,25 @@ _ANOTHER_FORM: Final = re.compile(
     r"\b(?:large(?:r)? (?:print|type)|annotated|edici[o\u00f3]n|edi[c\u00e7][a\u00e3]o"
     r"|edizione|[e\u00e9]dition|ausgabe|editie|bilingual|the (?:stage )?play)\b",
     re.IGNORECASE,
+)
+# Words `_another_book` refuses that a plain subtitle also uses: "A Practical
+# Cookbook", "Collected Poems", "Stories from the Coast". "The Complete
+# Collection", "The Collected Works" and "The Graphic Novel" stay another book.
+_A_SET: Final = (
+    r"(?= (?:[\w'\-]+ ){0,3}(?:collections?|series|saga|works|novels|books|trilogy"
+    r"|set|editions?)\b)"
+)
+_PLAIN_SUBTITLE: Final = re.compile(
+    r"\b(?:cookbook|notebook|script|anthology|compendium|making of"
+    r"|(?:visual|official|series) guide|graphic(?! (?:novel|adaptation|edition)s?\b)"
+    r"|(?:and )?(?:other )?(?:short )?(?:stories|tales)"
+    rf"|(?:complete|collected)(?!{_A_SET})"
+    rf"|(?<!complete )(?<!collected )collections?)\b",
+    re.IGNORECASE,
+)
+# "Glass Harbour, The", as catalogues file a title.
+_FILED_ARTICLE: Final = re.compile(
+    r"(?P<name>[^:(\[]+?),\s*(?P<article>the|an?)(?=\s*(?:$|[:(\[]))", re.IGNORECASE
 )
 # An ISBN, a year or a file's own tag, which name no book and no series.
 _BARE_TAG: Final = re.compile(
@@ -375,6 +394,94 @@ def main_titles_agree(
         and stated
         and any(_names_a_series(label, known) - stated for label in own)
     )
+
+
+def edition_title_agrees(
+    title: str,
+    edition: str,
+    *,
+    subtitles: tuple[str, ...] = (),
+    memberships: Memberships,
+    series_names: tuple[str, ...],
+) -> bool:
+    """Whether a source's title for an edition is this title, however it is
+    written and whatever plain text stands around it (#3084).
+
+    `main_titles_agree` grants proof, so it refuses where it cannot tell. Here
+    a refusal says the edition is another book, so more is read as one title:
+    an article filed last, a dash for a colon, a known series in front, a volume
+    written "Vol. 2" or "2", and the words of a plain subtitle
+    (`_PLAIN_SUBTITLE`). An omnibus, another volume, a study guide or a story
+    told apart only by its subtitle is still another book.
+    """
+    volume = volume_numbers_and_name(title)
+    if _every_word(title) == _every_word(edition) or (
+        all(volume) and volume == volume_numbers_and_name(edition)
+    ):
+        return True
+    known = frozenset(
+        map(name_key, (*series_names, *(name for name, _ in memberships)))
+    )
+    return any(
+        main_titles_agree(
+            _without_plain_subtitles(read_title(one, subtitles), known),
+            _without_plain_subtitles(read_title(other), known),
+            memberships=memberships,
+            series_names=series_names,
+            book_subtitle_needed=False,
+            for_series=False,
+        )
+        for one, other in product(
+            _ways_written(title, known), _ways_written(edition, known)
+        )
+    )
+
+
+def _every_word(title: str) -> tuple[str, ...]:
+    """Every word of a title but its article, in front or filed last."""
+    words = _key(_article_first(title)).split()
+    return tuple(words[1:] if words[1:] and words[0] in _ARTICLES else words)
+
+
+def _article_first(title: str) -> str:
+    return _FILED_ARTICLE.sub(r"\g<article> \g<name>", title, count=1)
+
+
+def _ways_written(title: str, known: frozenset[str]) -> tuple[str, ...]:
+    """The title as it is, with a colon for a dash or for the comma before an
+    edition or "A Novel", and with a known series in front put in brackets."""
+    text = re.sub(r"\s+[-\u2013\u2014]\s+", ": ", _article_first(title))
+    name, comma, rest = text.rpartition(",")
+    if comma and _says_no_name(rest.strip()):
+        text = f"{name}: {rest.strip()}"
+    ways = [title, text]
+    front, colon, rest = text.partition(":")
+    series = _names_a_series(Label(_numbered(front.strip()), True), known)
+    if colon and rest.strip() and series and series <= known:
+        ways.append(f"{rest.strip()} ({front.strip()})")
+    return tuple(dict.fromkeys(ways))
+
+
+def _without_plain_subtitles(
+    title: TitleReading, known: frozenset[str]
+) -> TitleReading:
+    """The title without text `_another_book` refuses that only names a known
+    series or is a plain subtitle. A title that is itself a series keeps it:
+    "Tide Cycle: Collected Tales" may be another book than "Tide Cycle"."""
+    main = name_key(" ".join(title.main))
+
+    def plain(label: Label) -> bool:
+        if title_key(label.text) in GENERIC_SUBTITLES:
+            return True
+        return main not in known and (
+            name_key(label.text) in known
+            or (
+                _another_book(label.text, main)
+                and not _another_book(_PLAIN_SUBTITLE.sub(" ", label.text), main)
+            )
+        )
+
+    return replace(title, labels=tuple(x for x in title.labels if not plain(x)))
 
 
 @dataclass(frozen=True, slots=True)

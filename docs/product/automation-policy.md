@@ -290,9 +290,10 @@ own ISBN, the series rule of
 a record also proves an ebook with the same main title and authors, however
 names are written and whatever subtitle, series or kind of book either gives,
 unless it names a volume, part, collection, guide or adaptation (#2900, #2998,
-#3075). Another series in the title leaves Series to you. A record that agrees
-but proves nothing neither helps nor blocks, and one the book's own ISBN or
-ASIN lookup returned never counts as another work (for empty genres, one naming
+#3075). None proves it when the lookup found an edition titled as another book
+(#3084). Another series in the title leaves Series to you. A record that agrees
+but proves nothing neither helps nor blocks, and one the book's own ISBN or ASIN
+lookup returned never counts as another work (for empty genres, one naming
 another work competes only if it proves the book). "Culture Book 8" agrees with
 a record of that series and position. A failed lookup the value depends on
 leaves the field to you, and so does:
@@ -526,10 +527,9 @@ ISBN and the same complete, ordered authors. The book's title must also equal
 the source's work title or only edition title, or add to the work title one
 parenthesised series name the same record states
 ([ADR-0070](../architecture/decisions/0070-isbn-backed-series-identity.md)).
-For an ebook, no record qualifies when that lookup found an edition titled as
-another book. Every record that lookup returned must qualify, except for an
-empty field offered one series ([Empty fields](#empty-fields)). A list of
-several is written only when every record giving it passes this stricter rule.
+Every record that lookup returned must qualify, except for an empty field
+offered one series ([Empty fields](#empty-fields)). A list of several is written
+only when every record giving it passes this stricter rule.
 
 Audiobook Add keeps current memberships; Replace refuses conflicting numbers.
 

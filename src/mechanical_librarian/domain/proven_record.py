@@ -867,7 +867,9 @@ def holds_several_books(
     offered series give it one book's number (ADR-0119, #3074).
 
     The book, the cited records and every other record proven to be this book
-    are read, because the source that says so need not list the series.
+    are read, because the source that says so need not list the series. So is a
+    record of the book's own ISBN that its edition's title keeps from proving
+    it: "The Glass Harbour Omnibus" is such a title (#3084).
     """
     if not any(
         _ONE_POSITION.fullmatch((member.sequence or "").strip()) for member in offered
@@ -880,6 +882,7 @@ def holds_several_books(
             provider.candidates if level is None else level.candidates(provider)
         )
         if record_proves_book(report, provider, candidate, level)
+        or own_isbn_edition_is_another_book(report, provider, candidate)
     )
     titles = [*book_titles(report)]
     descriptions = [target_text(report, TargetDestination.DESCRIPTION)]

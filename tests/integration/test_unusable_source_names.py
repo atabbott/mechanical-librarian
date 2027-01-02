@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
     TargetField,
     TargetFieldState,
+    TargetSeries,
 )
 from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
@@ -244,10 +246,32 @@ def test_an_audiobook_with_such_an_author_is_still_found_by_its_asin(odd: str) -
 
 
 @pytest.mark.parametrize("odd", _ODD, ids=_ODD_IDS)
-def test_a_library_subtitle_with_a_hidden_character_stops_nothing(odd: str) -> None:
-    report = _ebook(_candidate("catalogue"), subtitle=f"A {odd} Novel")
+@pytest.mark.parametrize("source", ["Real Tigers", "The Real Tigers", "Reel Tigers"])
+def test_a_library_subtitle_or_series_with_a_hidden_character_stops_nothing(
+    source: str, odd: str
+) -> None:
+    """Each is compared with every title a source offers in the title's place."""
+    record = _candidate("catalogue", title=source)
+    plain = _offered(_ebook(record), "title")
 
-    assert _filled(_preview(report)) == _ALL_FILLED
+    assert _offered(_ebook(record, subtitle=f"A {odd} Novel"), "title") == plain
+    report = _ebook(record)
+    fields = tuple(
+        TargetField(
+            TargetDestination.SERIES, TargetFieldState.VALUE, (TargetSeries(odd, "3"),)
+        )
+        if field.destination is TargetDestination.SERIES
+        else field
+        for field in report.target.fields
+    )
+    held = MetadataReport.create(
+        target=replace(report.target, fields=fields),
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=report.providers,
+    )
+    assert _offered(held, "title") == plain
 
 
 @pytest.mark.parametrize("odd", _ODD, ids=_ODD_IDS)

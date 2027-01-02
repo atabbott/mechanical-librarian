@@ -11212,6 +11212,11 @@ def _selected_bibliographic_value(
 
 
 def bibliographic_tokens(value: str) -> tuple[str, ...]:
+    if names_no_value(value):
+        # A stored subtitle or series may hold a character no title can (#3040).
+        value = without_format_characters(value)
+        if names_no_value(value):
+            return ()
     return tuple(
         token.casefold()
         for token in re.findall(
