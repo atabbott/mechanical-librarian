@@ -169,9 +169,8 @@ def test_every_job_is_bounded_and_the_source_job_gates_before_it_tests() -> None
     assert "  dependency-review:\n" in workflow
     assert workflow.count("runs-on: ubuntu-26.04") == 12
     assert (
-        "  fast-source:\n    runs-on: ubuntu-26.04\n    timeout-minutes: 25\n"
+        "  fast-source:\n    runs-on: ubuntu-26.04\n    timeout-minutes: 30\n"
     ) in workflow
-    assert workflow.count("timeout-minutes: 25") == 1
     assert (
         "  protected-browser:\n    name: browser shard ${{ matrix.shard }} of 3\n"
         "    runs-on: ubuntu-26.04\n    timeout-minutes: 15\n"
@@ -185,14 +184,14 @@ def test_every_job_is_bounded_and_the_source_job_gates_before_it_tests() -> None
         "  container-lifecycle:\n    runs-on: ubuntu-26.04\n    timeout-minutes: 20\n"
     ) in workflow
     assert workflow.count("timeout-minutes: 20") == 1
-    assert "timeout-minutes: 30" not in workflow
     assert workflow.count("timeout-minutes: 5\n") == 2
     for shard in (2, 3, 4):
         assert (
             f"  fast-source-{shard}:\n    runs-on: ubuntu-26.04\n"
-            "    timeout-minutes: 22\n"
+            "    timeout-minutes: 30\n"
         ) in workflow
-    assert workflow.count("timeout-minutes: 22") == 3
+    # No other job may run as long as the four that hold the fast tier (#3101).
+    assert workflow.count("timeout-minutes: 30") == 4
     assert workflow.count("timeout-minutes: 10") == 2
     # The three commands CONTRIBUTING.md documents as reproducing this job.
     # `ruff format --check` is the backend's line-width contract, so a tree
