@@ -8781,7 +8781,7 @@ def _assert_retained_decoration_automatic_value(component, option, keep, *, appl
             # that series (#3087).
             assert title_row is None
         elif component == "series":
-            # Only the file's longer title speaks against the kept one (#3099).
+            # The decorated title is the kept one with its series beside it.
             assert title_row is not None
             kept = AutomaticDecision.from_json(title_row[0])
             assert kept.outcome == "keep_current"
