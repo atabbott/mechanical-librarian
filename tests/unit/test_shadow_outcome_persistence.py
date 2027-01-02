@@ -8776,7 +8776,11 @@ def _assert_retained_decoration_automatic_value(component, option, keep, *, appl
         title_row = repository._connection.execute(
             "SELECT document FROM automatic_decisions WHERE destination='title'"
         ).fetchone()
-        if not keep:
+        if component == "series":
+            # The title gives up "The Sequence" only once the library holds
+            # that series (#3087).
+            assert title_row is None
+        elif not keep:
             assert title_row is not None
             title_decision = AutomaticDecision.from_json(title_row[0])
             assert (

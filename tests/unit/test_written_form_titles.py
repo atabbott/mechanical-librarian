@@ -825,7 +825,8 @@ def test_the_books_own_longer_form_does_not_outvote_two_sources(content_title):
 
 
 def test_one_source_keeps_the_title_the_books_own_page_only_adds_to() -> None:
-    """Rule 2 needs two sources here; added text needs one (#3076)."""
+    """Rule 2 needs two sources here; added text needs one (#3076), and the
+    record found by the book's ISBN settles it alone (#3099)."""
     result = _title(
         current="Example Title",
         titles=("Example Title",),
@@ -834,7 +835,7 @@ def test_one_source_keeps_the_title_the_books_own_page_only_adds_to() -> None:
 
     assert (result.outcome, result.reasons) == (
         ProposalOutcome.KEEP,
-        ("current_title_most_stated",),
+        ("file_title_replaced",),
     )
 
 

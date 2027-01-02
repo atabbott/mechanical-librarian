@@ -45,6 +45,7 @@ from tests.support.audiobook_reports import (
     recorded_dispatch,
     synthetic_audiobook_bibliographic_report,
 )
+from tests.support.automatic_title import automatic_decisions
 from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.owner_values import OwnerStore
 from tests.support.proposal_evidence import (
@@ -54,6 +55,7 @@ from tests.support.proposal_evidence import (
     _report,
     consensus_local_title,
 )
+from tests.support.title_and_series import audiobook, ebook, read_again
 
 ASIN = "B0SYNE7P1K"
 BARE = "Ember Tide Protocol"
@@ -339,6 +341,39 @@ def test_a_title_held_for_its_series_is_written_once_the_series_is_set(
     store.publish(report)
     assert _asks_for_the_title(store)
     store.publish(_title_with_a_series_label(medium, True))
+    decision = _title_decision(store)
+    assert decision is not None
+    assert decision.outcome == "candidate"
+    store.close()
+
+
+@pytest.mark.parametrize("medium", ["ebook", "audiobook"])
+def test_a_refused_series_write_leaves_the_series_in_the_title(
+    tmp_path: Path, medium: str
+) -> None:
+    """One read fills the series and offers the title without it. The title is
+    not written beside the fill, so a refused fill loses nothing, and the title
+    is tidied once the library reads the series back (#3087)."""
+    title, plain = "Low Water (Tide Cycle Book 2)", "Low Water"
+    stated = ("Tide Cycle", "2")
+    report = (
+        ebook(title, plain, plain, series=((stated,), (stated,)))
+        if medium == "ebook"
+        else audiobook(title, plain, series=stated)
+    )
+    store = _automatic_store(tmp_path, report)
+    store.publish(report)
+    (fill,) = automatic_decisions(store, "series")
+    assert fill.outcome == "candidate"
+    assert _asks_for_the_title(store)
+
+    operation = store.plan(fill)
+    store.target.fail_next = True
+    assert store.service.apply(operation.plan.plan_id).state != "verified"
+    assert _title_decision(store) is None
+    assert _asks_for_the_title(store)
+
+    store.publish(read_again(report, series=(TargetSeries(*stated),)))
     decision = _title_decision(store)
     assert decision is not None
     assert decision.outcome == "candidate"

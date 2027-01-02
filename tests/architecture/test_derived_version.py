@@ -332,6 +332,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # outside ASCII is read instead of refused, so the same answers decide
     # differently (#3091).
     94: ("f92d1de2513efe2986b82c35c730e693b064f35a48f01ddb44718bdeb4aebb3c", 3091),
+    # A title gives up a series only once the library holds it, and a title
+    # Automatic wrote no longer asks again (#3087, #3099;
+    # fixed-conservative-v74, deterministic-shadow-decision-policy-v52).
+    95: ("62fbf0788f2a8568674524cceb8aa9f14c911bef874b153f3289303792b8f3aa", 3087),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

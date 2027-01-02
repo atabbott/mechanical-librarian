@@ -99,21 +99,21 @@ def test_an_ignored_series_is_kept_for_the_title_decision_alone(
     # The decision preview reads this packet, so it names the title the
     # stored decision does, as on Ask me (#2722).
     asked_case = ReviewCase.create(ask, ignored.report)
+    # A book whose title nothing disputes has no title decision on either side.
     asked_title = {
-        value.destination: value
+        value.destination: (value.recommendation, value.reason_code)
         for value in decide_shadow_packet(
             ShadowReviewPacket.create(
                 asked_case, ask, ignored.report, include_policy_ignored=True
             )
         ).decisions
-    }["title"]
+    }.get("title")
     decided_title = {
-        value.destination: value for value in decide_shadow_packet(decision).decisions
-    }["title"]
-    assert (decided_title.recommendation, decided_title.reason_code) == (
-        asked_title.recommendation,
-        asked_title.reason_code,
-    )
+        value.destination: (value.recommendation, value.reason_code)
+        for value in decide_shadow_packet(decision).decisions
+    }.get("title")
+    assert decided_title == asked_title
+    assert (decided_title is None) is (seed == 242)
     (offered,) = (
         value for value in decision.proposals if value["destination"] == "series"
     )

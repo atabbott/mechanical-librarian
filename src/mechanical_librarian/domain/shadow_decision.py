@@ -25,8 +25,10 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import (
     _TITLE_PART_BOUNDARY,
+    CURRENT_TITLE_MOST_STATED_REASON,
     DECORATION_TIDY_TITLE_REASONS,
     EVIDENCE_LED_TITLE_REASON,
+    FILE_TITLE_REPLACED_REASON,
     LANGUAGE_SOURCES_CONTRADICT_REASON,
     PROVIDER_CONSENSUS_TITLE_REASONS,
     mark_stripped_letters,
@@ -48,7 +50,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
 )
 
 DECISION_SET_SCHEMA = "shadow-decision-set-v1"
-DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v51"
+DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v52"
 MAX_DECISION_SET_BYTES = 1_048_576
 
 _SUPPORTED_DESTINATIONS = frozenset(
@@ -333,7 +335,11 @@ _RULE_TABLE = {
         "media": ["audiobook", "ebook"],
         "identity": "audiobook_title_replace",
         "label_carried_by": "elected_automatic_subtitle_split",
-        "removed_segment": "either_side_of_one_contiguous_kept_run",
+        "removed_segment": [
+            "either_side_of_one_contiguous_kept_run",
+            "either_side_of_one_kept_word_run",
+            "every_part_when_nothing_is_kept",
+        ],
         "part_boundary": [
             "parenthesis_or_bracket",
             "colon",
@@ -346,8 +352,11 @@ _RULE_TABLE = {
             "case_series_name_in_any_part",
             "case_series_name_word_run",
             "case_subtitle_series_label_name",
+            "case_series_name_less_its_kind_word",
+            "volume_number",
         ],
-        "series_preserved_by": ["populated_target", "elected_automatic_fill"],
+        # A fill of the same read is a separate write, so it keeps nothing yet.
+        "series_preserved_by": ["populated_target_with_name_and_number"],
         "otherwise": "ask",
     },
     "audiobook_narrator_cast": {
@@ -359,6 +368,10 @@ _RULE_TABLE = {
     "candidate": {
         "compiler_admission_required": True,
         "local_evidence_required_except": ["authors"],
+        "kept_title_without_local_evidence": [
+            "proposal_keeps_it_as_the_most_stated_and_two_independent_providers",
+            "only_the_replaced_file_title_differs",
+        ],
         "language_fill_without_local_evidence": "sole_candidate_and_two_independent_providers",
         # An audiobook's witnesses are the sources confirmed for its
         # recording, Audible and Audnexus counting once (#2992).
@@ -1066,6 +1079,15 @@ def _candidate_is_eligible(
         and len(reasons) == 1
         and reasons[0] in DECORATION_TIDY_TITLE_REASONS
     )
+    # The sources settle a kept title without the file, which still holds the
+    # one that Automatic has just replaced (#3099).
+    kept_title = destination == "title" and (
+        reasons == [FILE_TITLE_REPLACED_REASON]
+        or (
+            reasons == [CURRENT_TITLE_MOST_STATED_REASON]
+            and support["independent_provider_correlations"] >= 2
+        )
+    )
     if _degraded_candidate_reason(proposal, candidate) is not None:
         return False
     recording_support = summary["recording_support"]
@@ -1120,6 +1142,7 @@ def _candidate_is_eligible(
             and not field_support
             and not decoration_tidy_title
             and not independent_title
+            and not kept_title
             and not source_language_fill
             and not source_language_replacement
             and support["local_evidence"] != (0 if provider_consensus_title else 1)

@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import InitVar, dataclass
 from typing import Final, Literal, cast
 
 from mechanical_librarian.domain import audiobook_decision_qualification
+from mechanical_librarian.domain.agreed_series import title_hides_another_book
 from mechanical_librarian.domain.audio_inspection import AudioInspectionField
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
@@ -33,6 +35,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
     TargetField,
     TargetFieldState,
+    TargetSeries,
     canonical_texts,
     echoed_target_values,
 )
@@ -284,6 +287,7 @@ _REASON_CODES = _RICH_REASON_CODES | frozenset(
         "isbn_title_material_conflict",
         "no_eligible_action",
         "target_only_preservation",
+        "title_drops_edition",
         "title_drops_series",
         "unique_supported_candidate",
         "unique_supported_preservation",
@@ -494,22 +498,27 @@ def _title_strip_unkept_series(
     carried_subtitle: object,
     report: MetadataReport,
     proposal: ProposalSet,
-    *,
-    series_preserved: bool,
 ) -> bool:
     """Whether a new title deletes a series label the book keeps nowhere else.
 
-    The title, in a combination or not, removes a label while the same outcome
-    set leaves the series unpopulated and unfilled. A subtitle the same
-    decision writes that is the removed segment moves the label and keeps it
-    (#1252). Both media ask then (#2992).
+    The title, in a combination or not, removes a label that the library's own
+    series do not hold. A series this read only fills does not count: it is a
+    separate write, which may be refused, and the next read tidies the title
+    once the library holds it (#3087). A subtitle the same decision writes that
+    is the removed segment moves the label and keeps it (#1252). Both media ask
+    then (#2992).
     """
+    series = canonical_target_fields(report.target.fields)[TargetDestination.SERIES]
     removed = title_strip_series_label(
-        current, desired, strip_series_names(report, proposal)
+        current,
+        desired,
+        strip_series_names(report, proposal),
+        cast("tuple[TargetSeries, ...]", series.value)
+        if series.state is TargetFieldState.VALUE
+        else (),
     )
     return not (
         removed is None
-        or series_preserved
         or (
             type(carried_subtitle) is str
             and title_identity_key(carried_subtitle) == title_identity_key(removed)
@@ -517,34 +526,43 @@ def _title_strip_unkept_series(
     )
 
 
+def _title_loss(
+    current: object,
+    desired: object,
+    carried_subtitle: object,
+    report: MetadataReport,
+    proposal: ProposalSet,
+    destinations: Mapping[str, str],
+) -> str | None:
+    """Why Automatic may not write a new title for what it leaves out, or None.
+
+    It loses a series, or the words that say the book is several in one volume
+    or another edition, which keep Automatic from filling the series (#3097).
+    """
+    if _title_strip_unkept_series(current, desired, carried_subtitle, report, proposal):
+        return "title_drops_series"
+    if (
+        destinations["series"] == "automatic"
+        and type(current) is str
+        and type(desired) is str
+        and title_hides_another_book(report, current, desired)
+    ):
+        return "title_drops_edition"
+    return None
+
+
 def _withdrawn_audiobook_identity(
     identity: str | None,
-    carried_subtitle: object,
     current: object,
     desired: object,
     report: MetadataReport,
-    proposal: ProposalSet,
-    *,
-    series_preserved: bool,
 ) -> bool:
-    """Whether a qualified recording effect must reach the owner instead.
+    """Whether a qualified narrator replacement must reach the owner instead.
 
-    Both guards only withdraw an identity, so the field is asked and never
-    gains authority: a title replacement that `_title_strip_unkept_series`
-    flags, and a narrator replacement whose cast shares nobody with the
-    recording's own file credits (#1252).
+    Its cast shares nobody with the recording's own file credits. The guard only
+    withdraws an identity, so the field is asked and never gains authority
+    (#1252).
     """
-    if identity is None:
-        return False
-    if identity.endswith(":audiobook_title_replace"):
-        return _title_strip_unkept_series(
-            current,
-            desired,
-            carried_subtitle,
-            report,
-            proposal,
-            series_preserved=series_preserved,
-        )
     if identity == _NARRATORS_REPLACE_IDENTITY and type(desired) in {list, tuple}:
         # An `.opf` or `.nfo` narrator withheld as Audiobookshelf's record
         # echoed back still guards: the guard only refuses, so it reads the
@@ -788,7 +806,6 @@ class _RichRouting:
     rich: dict[str, RichFieldPreview]
     rich_fields: tuple[tuple[str, str], ...]
     rich_routes: dict[str, tuple[str, str | None]]
-    series_preserved: bool
     carried_subtitle: object
 
 
@@ -892,11 +909,6 @@ def _rich_routing(
             rich_option = None if identity is None else identity.split(":", 1)[1]
         rich_destination = _kindle_destination(report, rich_destination)
         rich_routes[rich_category] = (rich_destination, rich_option)
-    series_preserved = bool(current_values["series"]) or (
-        rich_routes["series"][0] == "automatic"
-        and rich["series"].outcome == "projected"
-        and rich["series"].source_candidate_id is not None
-    )
     # A paired layout moves a stripped title segment into the subtitle fill
     # the same outcome set elects, so that segment is carried, not deleted.
     split_subtitle = (
@@ -938,7 +950,6 @@ def _rich_routing(
         rich=rich,
         rich_fields=rich_fields,
         rich_routes=rich_routes,
-        series_preserved=series_preserved,
         carried_subtitle=carried_subtitle,
     )
 
@@ -993,10 +1004,10 @@ def _decision_policy_route(
     report: MetadataReport,
     proposal: ProposalSet,
     media_kind: str,
-) -> tuple[str | None, str | None, str, bool]:
+) -> tuple[str | None, str | None, str, str | None]:
     """The governing policy category, option and destination for a decision, and
-    whether its new title is withheld so as not to lose the book's series."""
-    drops_series = False
+    why its new title is withheld for what it leaves out, if it is."""
+    title_loss: str | None = None
     category: str | None = _POLICY_CATEGORY_BY_DESTINATION.get(decision.destination)
     policy_option: str | None
     if decision.proposal_id in routed.independent_title:
@@ -1036,7 +1047,8 @@ def _decision_policy_route(
         and decision.destination == "title"
         and decision.recommendation == "recommend_candidate"
         and policy_destination == "automatic"
-        and _title_strip_unkept_series(
+    ):
+        title_loss = _title_loss(
             current_values["title"],
             next(
                 (
@@ -1052,10 +1064,8 @@ def _decision_policy_route(
             None,
             report,
             proposal,
-            series_preserved=routing.series_preserved,
+            destinations,
         )
-    ):
-        drops_series = True
     if media_kind == "audiobook":
         category = _POLICY_CATEGORY_BY_DESTINATION.get(decision.destination)
         policy_option = None if category is None else options[category]
@@ -1085,26 +1095,29 @@ def _decision_policy_route(
         identity = _audiobook_policy_identity(
             decision.destination, category, policy_option, current, desired
         )
-        if policy_destination == "automatic" and _withdrawn_audiobook_identity(
-            identity,
-            routing.carried_subtitle,
-            current,
-            desired,
-            report,
-            proposal,
-            series_preserved=routing.series_preserved,
-        ):
-            identity = None
-            drops_series = decision.destination == "title"
+        if policy_destination == "automatic":
+            if identity is not None and identity.endswith(":audiobook_title_replace"):
+                title_loss = _title_loss(
+                    current,
+                    desired,
+                    routing.carried_subtitle,
+                    report,
+                    proposal,
+                    destinations,
+                )
+            if title_loss is not None or _withdrawn_audiobook_identity(
+                identity, current, desired, report
+            ):
+                identity = None
         if identity is not None:
             category, policy_option = identity.split(":", 1)
         admitted = admitted_audiobook_identity(report)
-        if not (drops_series and admitted):
+        if title_loss is None or not admitted:
             policy_destination = _audiobook_destination(
                 identity if admitted else None, policy_destination
             )
     policy_destination = _kindle_destination(report, policy_destination)
-    return category, policy_option, policy_destination, drops_series
+    return category, policy_option, policy_destination, title_loss
 
 
 def _title_without_authority(
@@ -1433,7 +1446,7 @@ class ShadowOutcomeSet:
         for decision in decisions.decisions:
             if decision.destination in routing.rich_destinations:
                 continue
-            category, policy_option, policy_destination, drops_series = (
+            category, policy_option, policy_destination, title_loss = (
                 _decision_policy_route(
                     decision,
                     routed=routed,
@@ -1452,8 +1465,8 @@ class ShadowOutcomeSet:
                 category=category,
                 policy_option=policy_option,
                 policy_destination=policy_destination,
-                withheld="title_drops_series"
-                if drops_series and policy_destination == "automatic"
+                withheld=title_loss
+                if title_loss is not None and policy_destination == "automatic"
                 else "no_eligible_action"
                 if _title_without_authority(
                     decision,

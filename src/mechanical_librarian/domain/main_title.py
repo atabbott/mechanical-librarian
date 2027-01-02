@@ -428,7 +428,7 @@ def added_text(
             own_words.extend([label.text] if story else ())
             continue
         names = _names_a_series(label, known)
-        if names and (names <= known or _numbered_series(label.text) is not None):
+        if names and (names <= known or numbered_series(label.text) is not None):
             numbers = volume_numbers_and_name(label.text)[0]
             series.extend((name, numbers) for name in names)
         else:
@@ -447,7 +447,7 @@ def _named_in_passing(text: str, known: frozenset[str]) -> tuple[frozenset[str],
         sold = _RANK_OR_SCREEN.sub("", text) if marketing_copy(text) else ""
         return named, (
             _PLACED_IN_A_SERIES.search(sold) is not None
-            or _numbered_series(sold.strip()) is not None
+            or numbered_series(sold.strip()) is not None
         )
     rest = f" {_key(kind['name'])} "
     for name in named:
@@ -539,7 +539,7 @@ def _names_a_series(label: Label, known: frozenset[str]) -> frozenset[str]:
     text = label.text.strip()
     if _says_no_name(text):
         return frozenset()
-    found = _numbered_series(text)
+    found = numbered_series(text)
     if found is not None:
         key, marked = found
         if key and (marked or label.bracket or key in known):
@@ -548,7 +548,7 @@ def _names_a_series(label: Label, known: frozenset[str]) -> frozenset[str]:
     return frozenset({key}) if label.bracket or key in known else frozenset()
 
 
-def _numbered_series(text: str) -> tuple[str, bool] | None:
+def numbered_series(text: str) -> tuple[str, bool] | None:
     """The series a label numbers, and whether a word or "#" says so."""
     found = _SERIES_THEN_NUMBER.fullmatch(text) or _NUMBER_THEN_SERIES.fullmatch(text)
     if found is None:
@@ -598,6 +598,7 @@ __all__ = [
     "added_text",
     "main_titles_agree",
     "name_key",
+    "numbered_series",
     "read_title",
     "series_key",
     "titled_series_first",

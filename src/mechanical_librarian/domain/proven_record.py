@@ -868,6 +868,12 @@ def names_collection(text: str) -> bool:
     return _COLLECTION.search(text) is not None
 
 
+def says_several_books(title: str) -> bool:
+    """Whether a title says the book is several in one volume, by the closed
+    words that leave a series to the owner."""
+    return names_collection(title) or _SEVERAL_BOOKS_TITLE.search(title) is not None
+
+
 def holds_several_books(
     report: MetadataReport,
     records: tuple[Record, ...],
@@ -1633,6 +1639,7 @@ __all__ = [
     "item_languages",
     "main_title_isbn_proof",
     "names_collection",
+    "says_several_books",
     "own_identifier_lookup",
     "proof_records",
     "proven_record_refusal",

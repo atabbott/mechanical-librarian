@@ -21,6 +21,7 @@ from mechanical_librarian.domain.agreed_series import (
     lists_numbered_apart,
     names_other_edition,
     numbers_book_within_itself,
+    source_title_gives_another_number,
     title_gives_another_number,
 )
 from mechanical_librarian.domain.audiobook_decision_qualification import (
@@ -2169,6 +2170,7 @@ def _whole_list_refusal(
         if other.alternative_id != candidate.alternative_id
     ) or (
         any(title_gives_another_number(report, series) for series in offered)
+        or source_title_gives_another_number(report, offered, level)
         or lists_numbered_apart(records, offered)
     ):
         return "series_conflicting_membership"

@@ -732,6 +732,40 @@ copy, with every title written or kept read against the sources.
 shadow decision policy to `deterministic-shadow-decision-policy-v51`.
 **Derived regeneration required**; no clean rebuild.
 
+### A title waits for its series, and then stays settled (#3087)
+
+- Status: proposed
+
+These rules hold for every title Automatic may write, on both media unless
+they say otherwise.
+
+1. *Wait.* A title that gives up a series label is written only once the
+   library holds that series, with every number the label gives. A series
+   filled by the same read does not count, because it is a separate write that
+   can be refused. The next read finds it and writes the title. Until then the
+   title asks. A subtitle written by the same decision may carry the label
+   instead.
+2. *What a label is.* Beside the labels read before, it is a leading volume
+   number ("03 Ember"), a number in words ("Book Three"), a series name without
+   its closing "Saga", "Cycle" or the like, and a whole title that is only the
+   series' name.
+3. *Words that guard the series.* While the series is empty and a source gives
+   one, a title that loses words such as "Omnibus", "Box Set" or "Books 1 and
+   2" asks, and on an ebook "Full Cast" too. Without them the next read could
+   fill a series that belongs to another book.
+4. *Stay.* A title that is kept stays kept when only the series beside it is
+   filled. An ebook's title also stays when only the file's older title speaks
+   against it. That needs a record with the book's authors, found by its own
+   ISBN, and no source with another title. It still asks when a source or the
+   file gives another name, number or edition.
+
+**Evidence.** Two reads in a row over invented titles on both media, and a
+replay of two reads over a full library copy before the merge.
+
+**Versions.** The proposal policy moves to `fixed-conservative-v74` and the
+shadow decision policy to `deterministic-shadow-decision-policy-v52`.
+**Derived regeneration required**; no clean rebuild.
+
 ## Consequences
 
 ### Positive

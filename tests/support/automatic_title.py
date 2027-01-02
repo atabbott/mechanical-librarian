@@ -93,7 +93,8 @@ def automatic_decisions(store: OwnerStore, destination: str) -> list[AutomaticDe
 def queued_write(
     store: OwnerStore, destination: str = "title"
 ) -> AutomaticDecision | None:
-    """The automatic decision the scheduler would write next."""
+    """The automatic decision the scheduler would write next. Keeping the
+    current value is a decision with nothing to write."""
     pending = {
         json.loads(document)["decision_id"]
         for document in store.repository.pending_field_effect_decision_documents(32)
@@ -101,7 +102,7 @@ def queued_write(
     queued = [
         value
         for value in automatic_decisions(store, destination)
-        if value.decision_id in pending
+        if value.decision_id in pending and value.outcome != "keep_current"
     ]
     return queued[-1] if queued else None
 

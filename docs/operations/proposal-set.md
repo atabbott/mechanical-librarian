@@ -316,6 +316,13 @@ sources state the current title, one of them found by the book's own ISBN, and
 only one source states any other, that source's records count for nothing here
 and the title is kept (`current_title_most_stated`, #2999).
 
+An ebook's title that only its file's older title speaks against is kept
+(`file_title_replaced`, #3099), as after Automatic wrote it. A record with the
+book's authors, found by its own ISBN, states the title and no source states
+another. The file's title is the same one with text more or less. A file that
+gives another name or edition, or a series or number the library does not hold,
+still asks. Filling the series does not unsettle a title that is kept (#3088).
+
 Authors left unresolved after the contributor-display election are decided by
 the same comparison on both media. The current names are kept, including
 when a source names the same people in another order
